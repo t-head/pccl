@@ -22,10 +22,12 @@ extern getNcclGin_t getNcclGin_v13;
 extern getNcclGin_t getNcclGin_v11;
 extern getNcclGin_t getNcclGin_v12;
 extern getNcclGin_t getNcclGin_v13;
+extern getNcclGin_t getNcclRma_v13;
 NCCL_PARAM(GinPluginRefCount, "GIN_PLUGIN_REF_COUNT", 0);
 #define NCCL_GIN_VERSION_COUNT 3
 int ncclGinVersion[NCCL_GIN_VERSION_COUNT] = {13, 12, 11};
 getNcclGin_t* getNcclGin[NCCL_GIN_VERSION_COUNT] = {getNcclGin_v13, getNcclGin_v12, getNcclGin_v11};
+getNcclGin_t* getNcclRma[NCCL_GIN_VERSION_COUNT] = {getNcclRma_v13, getNcclGin_v12, getNcclGin_v11};
 
 #define NCCL_GIN_NUM_INTERNAL_PLUGINS 1
 
@@ -44,6 +46,8 @@ typedef struct ginPluginLib {
   ncclGin_t* ncclGin;                           // Pointer to the ncclGin_t structure
   int ncclGinVersion;                           // Version of the nccl gin plugin
   ncclGinPluginState_t ncclGinPluginState;      // State of the nccl gin plugin
+  ncclGin_t* ncclRma;                           // Pointer to the ncclGin_t structure for RMA
+  ncclGinPluginState_t ncclRmaPluginState;      // State of the nccl gin rma plugin
   int ncclGinPluginRefCount;                    // Reference count for the nccl gin plugin
   int ginPhysDevs;                              // pcclGin - number of physical devices
 } ginPluginLib_t;
@@ -62,13 +66,25 @@ static ncclResult_t ncclGinPluginUnload(ginPluginLib_t* pluginLib) {
     pluginLib->dlHandle = NULL;
     pluginLib->ncclGin = NULL;
     pluginLib->ncclGinPluginState = ncclGinPluginStateLoadReady;
+    pluginLib->ncclRma = NULL;
+    pluginLib->ncclRmaPluginState = ncclGinPluginStateLoadReady;
     pluginLib->ncclGinPluginRefCount = 0;
     pluginLib->ginPhysDevs = 0;
   }
   return ncclSuccess;
 }
 
+static ncclResult_t ncclGinPluginUnloadUnused(ginPluginLib_t* pluginLib) {
+  ncclGinPluginState_t ginState = pluginLib->ncclGinPluginState;
+  ncclGinPluginState_t rmaState = pluginLib->ncclRmaPluginState;
+  NCCLCHECK(ncclGinPluginUnload(pluginLib));
+  if (ginState < ncclGinPluginStateLoadReady) pluginLib->ncclGinPluginState = ginState;
+  if (rmaState < ncclGinPluginStateLoadReady) pluginLib->ncclRmaPluginState = rmaState;
+  return ncclSuccess;
+}
+
 static ncclResult_t ncclGinPluginLoad(ginPluginLib_t* pluginLib) {
+  bool ginDisabled = pluginLib->ncclGinPluginState == ncclGinPluginStateDisabled;
   // Open library. NET plugin dlHandle should be already set.
   if (pluginLib->dlHandle == NULL) {
     pluginLib->dlHandle = ncclOpenGinPluginLib(pluginLib->name);
@@ -77,15 +93,30 @@ static ncclResult_t ncclGinPluginLoad(ginPluginLib_t* pluginLib) {
 
   // load gin
   for (int i = 0; i < NCCL_GIN_VERSION_COUNT; i++) {
+    bool legacyInUse = false;
+    if (ncclGinVersion[i] < 13) {
+      for (int p = 0; p < pluginCount; p++) {
+        if (&ginPluginLibs[p] != pluginLib && ginPluginLibs[p].dlHandle != nullptr &&
+            ginPluginLibs[p].ncclGinVersion == ncclGinVersion[i] && ginPluginLibs[p].ncclGin != nullptr) {
+          legacyInUse = true;
+          break;
+        }
+      }
+    }
+    if (legacyInUse) continue;
     pluginLib->ncclGinVersion = ncclGinVersion[i];
     pluginLib->ncclGin = getNcclGin[i](pluginLib->dlHandle);
-    if (pluginLib->ncclGin) break;
+    pluginLib->ncclRma = getNcclRma[i](pluginLib->dlHandle);
+    if (pluginLib->ncclGin || pluginLib->ncclRma) break;
   }
 
-  if (pluginLib->ncclGin == nullptr)
+  if (ginDisabled)
+    pluginLib->ncclGinPluginState = ncclGinPluginStateDisabled;
+  else if (pluginLib->ncclGin == nullptr)
     pluginLib->ncclGinPluginState = ncclGinPluginStateLoadFailed;
   else
     pluginLib->ncclGinPluginState = ncclGinPluginStateInitReady;
+  pluginLib->ncclRmaPluginState = pluginLib->ncclRma ? ncclGinPluginStateInitReady : ncclGinPluginStateLoadFailed;
 
   INFO(NCCL_INIT|NCCL_NET, "Successfully loaded external gin plugin %s",
        (ncclPluginLibPaths[ncclPluginTypeGin] ? ncclPluginLibPaths[ncclPluginTypeGin] : pluginLib->name));
@@ -97,6 +128,7 @@ fail:
   }
   pluginLib->dlHandle = nullptr;
   pluginLib->ncclGinPluginState = ncclGinPluginStateLoadFailed;
+  pluginLib->ncclRmaPluginState = ncclGinPluginStateLoadFailed;
   goto exit;
 }
 
@@ -106,18 +138,46 @@ static ncclResult_t ncclGinPluginInit(struct pcclComm* comm, ginPluginLib_t* plu
   if (pluginLib->ncclGinPluginState >= ncclGinPluginStateInitReady && pluginLib->ncclGin) {
     if (pluginLib->ncclGin->init(&comm->ginContext, comm->commHash, ncclDebugLogForPlugin) != ncclSuccess) {
       pluginLib->ncclGinPluginState = ncclGinPluginStateDisabled;
+      comm->ginContext = nullptr;
     }
   }
   if (pluginLib->ncclGinPluginState == ncclGinPluginStateInitReady && pluginLib->ncclGin) {
     if (pluginLib->ncclGin->devices(&ndev) != ncclSuccess || ndev <= 0) {
       pluginLib->ncclGinPluginState = ncclGinPluginStateDisabled;
-      }
+      NCCLCHECK(pluginLib->ncclGin->finalize(comm->ginContext));
+      comm->ginContext = nullptr;
+    }
     else {
       pluginLib->ginPhysDevs = ndev;
       pluginLib->ncclGinPluginState = ncclGinPluginStateEnabled;
     }
   }
 
+  return ncclSuccess;
+}
+
+static ncclResult_t ncclRmaPluginInit(struct pcclComm* comm, ginPluginLib_t* pluginLib) {
+  int ndev;
+  // Initialize RMA plugin
+  if (pluginLib->ncclRmaPluginState >= ncclGinPluginStateInitReady && pluginLib->ncclRma) {
+    if (pluginLib->ncclRma->init(&comm->rmaGinContext, comm->commHash, ncclDebugLogForPlugin) != ncclSuccess) {
+      pluginLib->ncclRmaPluginState = ncclGinPluginStateDisabled;
+      comm->rmaGinContext = nullptr;
+    }
+  }
+  if (pluginLib->ncclRmaPluginState == ncclGinPluginStateInitReady && pluginLib->ncclRma) {
+    ncclNetProperties_v12_t props = {};
+    if (pluginLib->ncclRma->devices(&ndev) != ncclSuccess || ndev <= 0 ||
+        pluginLib->ncclRma->getProperties(0, &props) != ncclSuccess ||
+        props.netDeviceType != NCCL_NET_DEVICE_GIN_PROXY) {
+      pluginLib->ncclRmaPluginState = ncclGinPluginStateDisabled;
+      NCCLCHECK(pluginLib->ncclRma->finalize(comm->rmaGinContext));
+      comm->rmaGinContext = nullptr;
+    }
+    else {
+      pluginLib->ncclRmaPluginState = ncclGinPluginStateEnabled;
+    }
+  }
   return ncclSuccess;
 }
 
@@ -129,10 +189,10 @@ static ncclResult_t ncclGinPluginAssignToComm(struct pcclComm* comm, int pluginI
     comm->sharedRes->ginState.ncclGin = ginPluginLibs[pluginIndex].ncclGin;
     comm->sharedRes->ginState.ginVersion = ginPluginLibs[pluginIndex].ncclGinVersion;
     comm->ginPluginIndex = pluginIndex;
+    ginPluginLibs[pluginIndex].ncclGinPluginRefCount++;
     NCCLCHECK(setLocalGinType(comm));
+    *isAssigned = true;
   }
-  ginPluginLibs[pluginIndex].ncclGinPluginRefCount++;
-  *isAssigned = true;
   return ncclSuccess;
 }
 
@@ -201,6 +261,9 @@ static void initPluginLibsOnceFunc() {
   if (pluginCounter < NCCL_GIN_MAX_PLUGINS - NCCL_GIN_NUM_INTERNAL_PLUGINS &&
       (ginPluginLibs[pluginCounter].dlHandle = ncclGetNetPluginLib(ncclPluginTypeGin)) != NULL) {
     ginPluginLibs[pluginCounter].ncclGinPluginState = ncclGinPluginStateLoadReady;
+    if (ncclPluginLibPaths[ncclPluginTypeGin]) {
+      snprintf(ginPluginLibs[pluginCounter].name, MAX_STR_LEN, "%s", ncclPluginLibPaths[ncclPluginTypeGin]);
+    }
     pluginCounter++;
   }
 
@@ -208,22 +271,32 @@ static void initPluginLibsOnceFunc() {
   ginPluginLibs[pluginCounter].ncclGin = &ncclGinIb;
   ginPluginLibs[pluginCounter].ncclGinPluginState = ncclGinPluginStateInitReady;
   ginPluginLibs[pluginCounter].ncclGinVersion = ncclGinVersion[0];
+  ginPluginLibs[pluginCounter].ncclRma = &ncclGinIbProxy;
+  ginPluginLibs[pluginCounter].ncclRmaPluginState = ncclGinPluginStateInitReady;
   pluginCounter++;
 
   pluginCount = pluginCounter;
 }
 
-static ncclResult_t ncclGinPluginFinalize(struct pcclComm* comm, int pluginIndex) {
-  if (ginPluginLibs[pluginIndex].ncclGin && ginPluginLibs[pluginIndex].ncclGinPluginState == ncclGinPluginStateEnabled) NCCLCHECK(ginPluginLibs[pluginIndex].ncclGin->finalize(comm->ginContext));
-  ginPluginLibs[pluginIndex].ncclGinPluginRefCount--;
-  if (pluginIndex < (pluginCount - NCCL_GIN_NUM_INTERNAL_PLUGINS)) {
-    NCCLCHECK(ncclGinPluginUnload(&ginPluginLibs[pluginIndex]));
+static ncclResult_t ncclGinPluginFinalize(int* pluginIndex, void** context, bool rma) {
+  int index = *pluginIndex;
+  if (index < 0 || index >= pluginCount) return ncclSuccess;
+  ginPluginLib_t* pluginLib = &ginPluginLibs[index];
+  ncclGin_t* plugin = rma ? pluginLib->ncclRma : pluginLib->ncclGin;
+  NCCLCHECK(plugin->finalize(*context));
+  *context = nullptr;
+  *pluginIndex = -1;
+  pluginLib->ncclGinPluginRefCount--;
+  if (index < (pluginCount - NCCL_GIN_NUM_INTERNAL_PLUGINS)) {
+    NCCLCHECK(ncclGinPluginUnload(pluginLib));
   }
   return ncclSuccess;
 }
 
 ncclResult_t ncclGinInit(struct pcclComm* comm) {
   bool ncclGinPluginInitialized = false;
+  comm->ginPluginIndex = -1;
+  comm->rmaPluginIndex = -1;
   std::call_once(initPluginLibsOnceFlag, initPluginLibsOnceFunc);
   std::lock_guard<std::mutex> lock(ginPluginMutex);
   for (int pluginIndex = 0; pluginIndex < pluginCount; pluginIndex++) {
@@ -237,30 +310,58 @@ ncclResult_t ncclGinInit(struct pcclComm* comm) {
         bool isAssigned = false;
         NCCLCHECK(ncclGinPluginAssignToComm(comm, pluginIndex, &isAssigned));
         if (isAssigned) {
-          // If one external plugin is assigned to a comm, then disable all other external plugins
-          ncclGinPluginDisableOtherExternal(pluginIndex);
           ncclGinPluginInitialized = true;
           break;
         } else {
-          ncclGinPluginFinalize(comm, pluginIndex);
+          NCCLCHECK(ncclGinPluginFinalize(&comm->ginPluginIndex, &comm->ginContext, false));
         }
       }
     }
+    ginPluginLib_t* pluginLib = &ginPluginLibs[pluginIndex];
+    if (pluginLib->ncclGinVersion < 13 && pluginLib->ncclGinPluginState == ncclGinPluginStateDisabled) {
+      NCCLCHECK(ncclGinPluginUnloadUnused(pluginLib));
+    }
   }
   if (!ncclGinPluginInitialized) INFO(NCCL_INIT|NCCL_NET, "Failed to initialize any GIN plugin");
+
+  for (int pluginIndex = 0; pluginIndex < pluginCount; pluginIndex++) {
+    ginPluginLib_t* pluginLib = &ginPluginLibs[pluginIndex];
+    if (pluginIndex < (pluginCount - NCCL_GIN_NUM_INTERNAL_PLUGINS) &&
+        pluginLib->ncclRmaPluginState == ncclGinPluginStateLoadReady) {
+      NCCLCHECK(ncclGinPluginLoad(pluginLib));
+    }
+    if (pluginLib->ncclRmaPluginState >= ncclGinPluginStateInitReady) {
+      NCCLCHECK(ncclRmaPluginInit(comm, pluginLib));
+      if (pluginLib->ncclRmaPluginState == ncclGinPluginStateEnabled) {
+        INFO(NCCL_INIT|NCCL_NET, "Assigned RMA plugin %s to comm", pluginLib->ncclRma->name);
+        comm->rmaState.rmaProxyState.ncclGin = pluginLib->ncclRma;
+        comm->rmaPluginIndex = pluginIndex;
+        pluginLib->ncclGinPluginRefCount++;
+        break;
+      }
+    }
+    if (pluginLib->ncclGinVersion < 13) NCCLCHECK(ncclGinPluginUnloadUnused(pluginLib));
+  }
+  if (comm->rmaPluginIndex < 0) INFO(NCCL_INIT|NCCL_NET, "Failed to initialize any RMA plugin");
+  for (int pluginIndex = 0; pluginIndex < (pluginCount - NCCL_GIN_NUM_INTERNAL_PLUGINS); pluginIndex++) {
+    NCCLCHECK(ncclGinPluginUnloadUnused(&ginPluginLibs[pluginIndex]));
+  }
+  if (ncclGinPluginInitialized) NCCLCHECK(ncclGinPluginDisableOtherExternal(comm->ginPluginIndex));
   return ncclSuccess;
 }
 
 ncclResult_t ncclGinInitFromParent(struct pcclComm* comm, struct pcclComm* parent) {
   comm->ginContext = parent->ginContext;
+  comm->rmaGinContext = parent->rmaGinContext;
   comm->ginPluginIndex = parent->ginPluginIndex;
+  comm->rmaPluginIndex = parent->rmaPluginIndex;
   return ncclSuccess;
 }
 
 ncclResult_t ncclGinFinalize(struct pcclComm* comm) {
-  int pluginIndex = comm->ginPluginIndex;
   std::lock_guard<std::mutex> lock(ginPluginMutex);
-  NCCLCHECK(ncclGinPluginFinalize(comm, pluginIndex));
+  NCCLCHECK(ncclGinPluginFinalize(&comm->rmaPluginIndex, &comm->rmaGinContext, true));
+  NCCLCHECK(ncclGinPluginFinalize(&comm->ginPluginIndex, &comm->ginContext, false));
   return ncclSuccess;
 }
 
