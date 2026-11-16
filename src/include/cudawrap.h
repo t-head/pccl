@@ -18,6 +18,7 @@
 extern bool ncclCudaLaunchBlocking; // initialized by ncclCudaLibraryInit()
 // Is cuMem API usage enabled
 extern int ncclCuMemEnable();
+extern bool ncclCuMemHostEnable();
 // Handle type used for cuMemCreate()
 extern HGmemAllocationHandleType ncclHgMemHandleType;
 
