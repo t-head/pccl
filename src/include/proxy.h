@@ -285,6 +285,7 @@ struct ncclProxyState {
   int buffSizes[NCCL_NUM_PROTOCOLS];
   volatile uint32_t* abortFlag;
   bool directMode;
+  bool cuMemHostEnabled;
   ncclNet_t* ncclNet;
   int useU2mmHost;
   int useU2mmDev;

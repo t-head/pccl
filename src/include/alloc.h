@@ -30,6 +30,93 @@ constexpr size_t ncclSizeOfT() { return sizeof(T); }
 template<>
 constexpr size_t ncclSizeOfT<void>() { return 1; }
 
+#if PCCL_HGGC_VERSION >= PCCL_HGGC_DRIVER_VERSION(2, 3, 0)
+static inline ncclResult_t ncclHgMemHostAlloc(void** ptr, HGmemGenericAllocationHandle* handlep, size_t size, uint64_t* pPinnedMemUsed) {
+  ncclResult_t result = ncclSuccess;
+  size_t granularity = 0;
+  HGdevice currentDev;
+  HGmemAllocationProp prop = {};
+  HGmemAccessDesc accessDesc = {};
+  HGmemGenericAllocationHandle handle;
+  int hggcDev;
+  int cpuNumaNodeId = -1;
+  HGmemAllocationHandleType type = HG_MEM_HANDLE_TYPE_POSIX_FILE_DESCRIPTOR;
+  bool addressReserved = false;
+  bool mapped = false;
+
+  HGGCCHECK(hggcGetDevice(&hggcDev));
+  HGCHECK(hgDeviceGet(&currentDev, hggcDev));
+  HGCHECK(hgDeviceGetAttribute(&cpuNumaNodeId, HG_DEVICE_ATTRIBUTE_HOST_NUMA_ID, currentDev));
+  if (cpuNumaNodeId < 0) cpuNumaNodeId = 0;
+  prop.location.type = HG_MEM_LOCATION_TYPE_HOST_NUMA;
+  prop.type = HG_MEM_ALLOCATION_TYPE_PINNED;
+  prop.requestedHandleTypes = type;
+  prop.location.id = cpuNumaNodeId;
+  HGCHECK(hgMemGetAllocationGranularity(&granularity, &prop, HG_MEM_ALLOC_GRANULARITY_MINIMUM));
+  ALIGN_SIZE(size, granularity);
+  HGCHECK(hgMemCreate(&handle, size, &prop, 0));
+  HGCHECKGOTO(hgMemAddressReserve((HGdeviceptr*)ptr, size, granularity, 0, 0), result, fail);
+  addressReserved = true;
+  HGCHECKGOTO(hgMemMap((HGdeviceptr)*ptr, size, 0, handle, 0), result, fail);
+  mapped = true;
+  accessDesc.location.type = HG_MEM_LOCATION_TYPE_DEVICE;
+  accessDesc.location.id = hggcDev;
+  accessDesc.flags = HG_MEM_ACCESS_FLAGS_PROT_READWRITE;
+  HGCHECKGOTO(hgMemSetAccess((HGdeviceptr)*ptr, size, &accessDesc, 1), result, fail);
+
+  accessDesc.location.type = HG_MEM_LOCATION_TYPE_HOST_NUMA;
+  accessDesc.location.id = cpuNumaNodeId;
+  accessDesc.flags = HG_MEM_ACCESS_FLAGS_PROT_READWRITE;
+  HGCHECKGOTO(hgMemSetAccess((HGdeviceptr)*ptr, size, &accessDesc, 1), result, fail);
+
+  if (handlep) *handlep = handle;
+  if (result == ncclSuccess && pPinnedMemUsed) *pPinnedMemUsed += size;
+  INFO(NCCL_ALLOC, "HGMEM Host Alloc Size %zi pointer %p handle %llx numa %d dev %d granularity %zu", size, *ptr, handle, cpuNumaNodeId, hggcDev, granularity);
+ret:
+  return result;
+fail:
+  if (mapped) HGCHECKIGNORE(hgMemUnmap((HGdeviceptr)*ptr, size));
+  if (addressReserved) HGCHECKIGNORE(hgMemAddressFree((HGdeviceptr)*ptr, size));
+  HGCHECKIGNORE(hgMemRelease(handle));
+  goto ret;
+}
+
+static inline ncclResult_t ncclHgMemHostFree(void* ptr) {
+  if (ptr == NULL) return ncclSuccess;
+  ncclResult_t result = ncclSuccess;
+  HGmemGenericAllocationHandle handle;
+  size_t size = 0;
+
+  HGCHECK(hgMemRetainAllocationHandle(&handle, ptr));
+  HGCHECK(hgMemRelease(handle));
+  HGCHECK(hgMemGetAddressRange(NULL, &size, (HGdeviceptr)ptr));
+  TRACE(NCCL_ALLOC, "HGMEM Host Free Size %zi pointer %p handle %llx", size, ptr, handle);
+  HGCHECK(hgMemUnmap((HGdeviceptr)ptr, size));
+  HGCHECKGOTO(hgMemRelease(handle), result, fail);
+  HGCHECK(hgMemAddressFree((HGdeviceptr)ptr, size));
+ret:
+  return result;
+fail:
+  HGCHECKIGNORE(hgMemAddressFree((HGdeviceptr)ptr, size));
+  goto ret;
+}
+#else
+static inline ncclResult_t ncclHgMemHostAlloc(void** ptr, void* handlep, size_t size, uint64_t* pPinnedMemUsed) {
+  (void)ptr;
+  (void)handlep;
+  (void)size;
+  (void)pPinnedMemUsed;
+  ERROR("HGMEM Host is not supported prior to T-Head SAIL SDK 2.3.0");
+  return ncclInternalError;
+}
+
+static inline ncclResult_t ncclHgMemHostFree(void* ptr) {
+  (void)ptr;
+  ERROR("HGMEM Host is not supported prior to T-Head SAIL SDK 2.3.0");
+  return ncclInternalError;
+}
+#endif
+
 enum {
   MEM_NORMAL = 0,       // normal ppu mem alloc & free mode.
   MEM_U2MM = 1,         // u2mm mem alloc & free mode.

@@ -10,6 +10,7 @@
 #define NCCL_SHM_H_
 
 #include "pccl_internal.h"
+#include <hggc.h>
 
 ncclResult_t ncclShmOpen(char* shmPath, const int shmSize, void** shmPtr, void** devShmPtr, int create);
 ncclResult_t ncclShmUnlink(const char* shmname);
@@ -25,14 +26,26 @@ struct shmLegacyIpc {
   size_t shmSize;
 };
 
+struct shmCuIpc {
+  union {
+    HGmemFabricHandle handle;
+    HGmemGenericAllocationHandle data;
+  };
+  void* ptr;
+  size_t size;
+};
+
 struct shmIpcDesc {
-  struct shmLegacyIpc shmli;
+  union {
+    struct shmLegacyIpc shmli;
+    struct shmCuIpc shmci;
+  };
   bool legacy;
 };
 
 typedef struct shmIpcDesc ncclShmIpcDesc_t;
 
-ncclResult_t ncclShmAllocateShareableBuffer(size_t size, bool legacy, ncclShmIpcDesc_t *descOut, void **hptr, void **dptr);
+ncclResult_t ncclShmAllocateShareableBuffer(size_t size, bool legacy, ncclShmIpcDesc_t *descOut, void **hptr, void **dptr, uint64_t* pPinnedMemUsed);
 ncclResult_t ncclShmImportShareableBuffer(ncclComm_t comm, int proxyRank, ncclShmIpcDesc_t *desc, void **hptr, void **dptr, ncclShmIpcDesc_t *descOut);
 ncclResult_t ncclShmIpcClose(ncclShmIpcDesc_t *desc);
 #endif

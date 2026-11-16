@@ -61,6 +61,7 @@ struct ncclPeerInfo {
   bool cuMemGdrSupport;
   bool rmaPlatformSupport;
   uint8_t okiEnable;
+  bool cuMemHostSupport;
 };
 
 #define PCCL_SAME_PID(MYINFO, PEERINFO) \
