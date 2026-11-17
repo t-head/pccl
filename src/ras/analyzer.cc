@@ -291,9 +291,12 @@ static bool formatCompactRankList(const std::vector<int>& sortedRanks, char* out
 enum { EDGE_OK = 0, EDGE_ERROR = 1, EDGE_WARN = 2, EDGE_INFO = 3 };
 
 static int classifyEdge(uint64_t producerStep, uint64_t consumerStep,
-                        uint64_t producerHead, uint64_t consumerTail) {
+                        uint64_t producerHead, uint64_t consumerTail, bool headTailValid = true) {
   if (producerStep != consumerStep) return EDGE_ERROR;
-  if (producerHead != 0 && consumerTail != 0 && producerHead != consumerTail) return EDGE_WARN;
+  if (!headTailValid) return EDGE_OK;
+  bool headActive = (int64_t)producerHead > (int64_t)consumerStep;
+  bool tailActive = (int64_t)consumerTail > (int64_t)producerStep;
+  if (headActive && tailActive && producerHead != consumerTail) return EDGE_WARN;
   return EDGE_OK;
 }
 
@@ -302,8 +305,10 @@ static int checkEdgeStepHeadTail(FILE* fp, EnsureHeaderFn ensureHeader,
                                   int srcRank, int dstRank,
                                   uint64_t producerStep, uint64_t consumerStep,
                                   uint64_t producerHead, uint64_t consumerTail,
-                                  const char* prodLabel, const char* consLabel) {
-  if (producerStep != consumerStep) {
+                                  const char* prodLabel, const char* consLabel, bool headTailValid = true) {
+  int classification = classifyEdge(producerStep, consumerStep, producerHead, consumerTail, headTailValid);
+  if (fp == nullptr) return classification;
+  if (classification == EDGE_ERROR) {
     ensureHeader();
     long delta = (long)((int64_t)consumerStep - (int64_t)producerStep);
     fprintf(fp, "    [ERROR] rank%d -> rank%d : %s=%ld %s=%ld (delta=%+ld)\n",
@@ -311,11 +316,12 @@ static int checkEdgeStepHeadTail(FILE* fp, EnsureHeaderFn ensureHeader,
             consLabel, (long)consumerStep, delta);
     return EDGE_ERROR;
   }
+  if (!headTailValid) return EDGE_OK;
   // Use signed comparison: head/tail can be negative (initialized to -NCCL_STEPS
   // in shared mode for flow control credit accounting).
   bool headActive = ((int64_t)producerHead > (int64_t)consumerStep);
   bool tailActive = ((int64_t)consumerTail > (int64_t)producerStep);
-  if (headActive && tailActive && producerHead != consumerTail) {
+  if (classification == EDGE_WARN) {
     ensureHeader();
     fprintf(fp, "    [WARN]  rank%d -> rank%d : head/tail mismatch (head=%ld tail=%ld), "
                 "kernel in-flight, possible anomaly\n",
