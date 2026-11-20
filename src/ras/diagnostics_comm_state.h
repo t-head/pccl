@@ -11,7 +11,7 @@
 #include "ras_wire.h"
 
 // Record layout version, independent of the rough text dump version.
-#define RAS_DIAG_COMM_STATE_WIRE_VERSION 0x00020002u
+#define RAS_DIAG_COMM_STATE_WIRE_VERSION 0x00020003u
 #define RAS_DIAG_COMM_STATE_MAX_CONNS 2
 
 enum rasDiagnosticsCommStateRecordType {

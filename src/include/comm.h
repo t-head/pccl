@@ -174,6 +174,9 @@ struct alignas(16) ncclWorkList {
 struct ncclTaskColl {
   struct ncclTaskColl* next;
   ncclFunc_t func;
+  // Host-only identity of the retained work; offset is relative to the plan work buffer.
+  uint32_t workOffset;
+  uint64_t seqNumber;
   void const* sendbuff;
   void* recvbuff;
   size_t count;
@@ -336,6 +339,8 @@ struct ncclKernelPlanner {
   };
 
   size_t collBytesTotal;
+  // Group-local cursor; only real launches commit it to comm->collectiveSeq.
+  uint64_t nextCollectiveSeq;
   struct Peer* peers/*[nRanks]*/;
   int nTasksColl;
   int nTasksP2p;
@@ -411,6 +416,13 @@ typedef enum ncclGroupTaskType {
 
 struct KernelInfoMonitor {
   ncclDevKernelArgs1K kernelArgs;
+  // Only in-args collective works can be retained by this fixed-size record.
+  struct WorkSequence {
+    uint64_t seqNumber;
+    uint32_t workOffset;
+  };
+  WorkSequence workSequences[sizeof(ncclDevKernelArgs1K) / sizeof(ncclDevWorkColl)];
+  int nWorkSequences;
 };
 
 struct pcclComm {
@@ -677,7 +689,11 @@ struct pcclComm {
   void* ginContext;       // per-comm GIN plugin instance context
   int ginPluginIndex;     // index into ginPluginLibs[] in plugin/gin.cc
 
+  // Next collective sequence after groups committed for execution; excludes simulation.
+  uint64_t collectiveSeq;
   KernelInfoMonitor* kernelInfoMonitorPtr = NULL;
+  int kernelHistoryLock = 0;
+  uint64_t ringMinTrackedKernel = 0; // Unsupported launches invalidate older device start markers.
   uint64_t kernelNum = 0;
   uint64_t channelKernelIdx[MAXCHANNELS]; // begin from 1
   uint64_t channelWorks[MAXCHANNELS];

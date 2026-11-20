@@ -644,6 +644,12 @@ static ncclResult_t groupLaunch(struct ncclAsyncJob *job_, ncclSimInfo_t* simInf
   }
 
   if ((!simInfo) && groupCommHeadMain[ncclGroupTaskTypeCollective] != nullptr) {
+    // Simulation discards its provisional sequence numbers. Commit before any
+    // launch so a partially executed group cannot reuse them after an error.
+    for (ncclComm_t comm = groupCommHeadMain[ncclGroupTaskTypeCollective]; comm;
+         comm = comm->groupNext[ncclGroupTaskTypeCollective]) {
+      comm->collectiveSeq = comm->planner.nextCollectiveSeq;
+    }
     NCCLCHECKGOTO(doLaunches(groupCommHeadMain[ncclGroupTaskTypeCollective]), ret, fail);
   }
 
