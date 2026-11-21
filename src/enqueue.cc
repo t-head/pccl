@@ -357,29 +357,34 @@ ncclResult_t ncclTasksRegAndEnqueue(ncclComm_t comm) {
 }
 
 ncclResult_t saveDevKernelArgs(ncclComm_t comm, struct ncclKernelPlan* plan) {
-  pcclHistoryGuard historyGuard(&comm->kernelHistoryLock, true);
-  KernelInfoMonitor* kernelInfoMonitorPtr = comm->kernelInfoMonitorPtr + comm->kernelNum % pcclDevKernelArgsFifoDepth();
-  // A fixed-size symmetric argument can be larger than the monitor record.
-  memcpy(&kernelInfoMonitorPtr->kernelArgs, plan->kernelArgs,
-         std::min(plan->kernelArgsSize, sizeof(kernelInfoMonitorPtr->kernelArgs)));
-  kernelInfoMonitorPtr->nWorkSequences = 0;
-  // Submission has already assigned every task's sequence. Retain the association
-  // with the arguments here; host callbacks must not modify monitor records.
-  if (!plan->persistent && !plan->isSymColl && plan->workStorageType == ncclDevWorkStorageTypeArgs) {
-    size_t workBase = sizeof(ncclDevKernelArgs) + plan->nWorkBatches * sizeof(ncclDevWorkBatch);
-    for (auto* task = ncclIntruQueueHead(&plan->collTaskQueue); task; task = task->next) {
-      size_t workOffset = workBase + task->workOffset;
-      if (workOffset + sizeof(ncclDevWorkColl) > sizeof(kernelInfoMonitorPtr->kernelArgs)) continue;
-      if (kernelInfoMonitorPtr->nWorkSequences ==
-          int(sizeof(kernelInfoMonitorPtr->workSequences) / sizeof(kernelInfoMonitorPtr->workSequences[0]))) break;
-      kernelInfoMonitorPtr->workSequences[kernelInfoMonitorPtr->nWorkSequences++] =
-          {task->seqNumber, (uint32_t)workOffset};
+  pcclHistoryGuard historyGuard(&comm->kernelHistoryLock);
+  if (historyGuard.lock) {
+    KernelInfoMonitor* kernelInfoMonitorPtr = comm->kernelInfoMonitorPtr + comm->kernelNum % pcclDevKernelArgsFifoDepth();
+    // A fixed-size symmetric argument can be larger than the monitor record.
+    memcpy(&kernelInfoMonitorPtr->kernelArgs, plan->kernelArgs,
+           std::min(plan->kernelArgsSize, sizeof(kernelInfoMonitorPtr->kernelArgs)));
+    kernelInfoMonitorPtr->nWorkSequences = 0;
+    // Submission has already assigned every task's sequence. Retain the association
+    // with the arguments here; host callbacks must not modify monitor records.
+    if (!plan->persistent && !plan->isSymColl && plan->workStorageType == ncclDevWorkStorageTypeArgs) {
+      size_t workBase = sizeof(ncclDevKernelArgs) + plan->nWorkBatches * sizeof(ncclDevWorkBatch);
+      for (auto* task = ncclIntruQueueHead(&plan->collTaskQueue); task; task = task->next) {
+        size_t workOffset = workBase + task->workOffset;
+        if (workOffset + sizeof(ncclDevWorkColl) > sizeof(kernelInfoMonitorPtr->kernelArgs)) continue;
+        if (kernelInfoMonitorPtr->nWorkSequences ==
+            int(sizeof(kernelInfoMonitorPtr->workSequences) / sizeof(kernelInfoMonitorPtr->workSequences[0]))) break;
+        kernelInfoMonitorPtr->workSequences[kernelInfoMonitorPtr->nWorkSequences++] =
+            {task->seqNumber, (uint32_t)workOffset};
+      }
     }
   }
-  comm->kernelNum++;
+  // Diagnostics must never delay submission. A skipped record is detected by
+  // its slot's kernelIdx; execution numbering must advance even without it.
+  uint64_t kernelIndex = __atomic_load_n(&comm->kernelNum, __ATOMIC_RELAXED) + 1;
+  __atomic_store_n(&comm->kernelNum, kernelIndex, __ATOMIC_RELEASE);
   for (int i = 0; i < MAXCHANNELS; i++) {
     if (plan->channelMask & (1L << i)) {
-      __atomic_store_n(&comm->channelKernelIdx[i], comm->kernelNum, __ATOMIC_RELEASE);
+      __atomic_store_n(&comm->channelKernelIdx[i], kernelIndex, __ATOMIC_RELEASE);
     }
   }
   return ncclSuccess;
@@ -399,10 +404,12 @@ ncclResult_t ncclLaunchKernel(ncclComm_t comm, struct ncclKernelPlan* plan) {
   struct pcclHgtxInfo hgtxKernelInfo = pcclHgtxInfo(comm->hgtxMessage);
 
   // External/symmetric/graph kernels do not publish this native execution
-  // marker. Do not keep attributing their counters to an earlier native work.
-  if (plan->usingExtKernel || plan->isSymColl || plan->persistent) {
-    pcclHistoryGuard guard(&comm->kernelHistoryLock, true);
-    __atomic_store_n(&comm->ringMinTrackedKernel, comm->kernelNum + 1, __ATOMIC_RELEASE);
+  // marker. Once earlier native work completes, its counters cannot be attributed
+  // through this boundary. Unfinished native work still precedes the queued launch.
+  // kernelNum has a single submission-side writer; readers only need the atomic boundary.
+  if (comm->hostDevComm.comm.stateMonitorLevel &&
+      (plan->usingExtKernel || plan->isSymColl || plan->persistent)) {
+    __atomic_store_n(&comm->ringDiagStartIndex, comm->kernelNum + 1, __ATOMIC_RELEASE);
   }
 
   if (plan->usingExtKernel) {

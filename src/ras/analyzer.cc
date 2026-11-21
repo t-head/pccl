@@ -283,7 +283,10 @@ static int classifyEdge(uint64_t producerStep, uint64_t consumerStep,
                         uint64_t producerHead, uint64_t consumerTail, bool headTailValid = true) {
   if (producerStep != consumerStep) return EDGE_ERROR;
   if (!headTailValid) return EDGE_OK;
-  bool headActive = (int64_t)producerHead > (int64_t)consumerStep;
+  // A published tail beyond the saved step is already a useful backlog clue
+  // when the receiver has not consumed its first slice. A head below the saved
+  // step (including constructor credit adjustments) still has no such meaning.
+  bool headActive = (int64_t)producerHead >= (int64_t)consumerStep;
   bool tailActive = (int64_t)consumerTail > (int64_t)producerStep;
   if (headActive && tailActive && producerHead != consumerTail) return EDGE_WARN;
   return EDGE_OK;
@@ -632,24 +635,26 @@ static std::vector<std::string> ringGraphReasons(const ringGraphResult& result) 
 // A null output stream collects the identical results without printing details.
 static ringGraphResult analyzeRingGraph(FILE* fp, const analyzerRankEntry* ranks, int nRanks, int expectedRanks) {
   ringGraphResult result;
-  std::map<int, int> channelCount, nonRingCount;
+  struct ChannelCoverage { int present = 0; int nonRing = 0; };
+  std::map<int, ChannelCoverage> channels;
   std::vector<ringTimeoutSource> timeouts;
   for (int r = 0; r < nRanks; r++) {
     for (const auto& view : ranks[r].rh->channels) {
       const auto* dc = view.state;
-      channelCount[view.channelId]++;
-      if (dc->ringExcluded == 1) nonRingCount[view.channelId]++;
+      auto& coverage = channels[view.channelId];
+      coverage.present++;
+      if (dc->ringExcluded == 1) coverage.nonRing++;
       // Collect once; a different work's timeout is context only.
       if (dc->devHangReportedKernelIdxValid && dc->devCompletedKernelIdxValid &&
           dc->devHangReportedKernelIdx > dc->devCompletedKernelIdx && dc->devHangReportedKernelIdx <= dc->workFifoTail)
         timeouts.push_back({r, view.channelId, dc});
     }
   }
-  for (const auto& channel : channelCount) {
+  for (const auto& channel : channels) {
     int channelId = channel.first;
     // Exclude only explicitly non-Ring channels. Negative Ring peers alone may
     // mean incomplete initialization; missing ranks or conflicting snapshots stay inconclusive.
-    if (nRanks == expectedRanks && nonRingCount[channelId] == channel.second) {
+    if (nRanks == expectedRanks && channel.second.nonRing == channel.second.present) {
       result.nonRingChannels++;
       continue;
     }

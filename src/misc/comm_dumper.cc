@@ -27,8 +27,40 @@ int64_t pcclDevKernelArgsFifoDepth() {
   return pcclParamDevKernelArgsFifoDepth();
 }
 
+KernelHistorySnapshot::~KernelHistorySnapshot() {
+  ncclFree(records);
+}
+
+ncclResult_t KernelHistorySnapshot::capture(ncclComm_t comm) {
+  const int64_t depth = pcclDevKernelArgsFifoDepth();
+  if (!comm->kernelInfoMonitorPtr || depth <= 0) return ncclSuccess;
+  KernelInfoMonitor* copy = nullptr;
+  NCCLCHECK(ncclCalloc(&copy, depth));
+  {
+    pcclHistoryGuard guard(&comm->kernelHistoryLock);
+    if (guard.lock) {
+      submitted = __atomic_load_n(&comm->kernelNum, __ATOMIC_ACQUIRE);
+      memcpy(copy, comm->kernelInfoMonitorPtr, depth * sizeof(*copy));
+      // Submission can skip history while we own the lock. Do not combine the
+      // pre-copy submission count with a concurrently advanced execution state.
+      if (submitted == __atomic_load_n(&comm->kernelNum, __ATOMIC_ACQUIRE)) records = copy;
+    }
+  }
+  // Readers may run from a signal handler: never wait for the writer, and
+  // keep allocation, cleanup, parsing and file IO outside the history lock.
+  if (!records) NCCLCHECK(ncclFree(copy));
+  return ncclSuccess;
+}
+
 static bool isNetConnection(ncclConn_t type) {
   return type == CONN_GDRDMA || type == CONN_RDMA;
+}
+
+static bool canAttributeRingCounters(ncclComm_t comm, uint64_t started, uint64_t completed) {
+  // Later non-native work may be queued, but stream ordering prevents it from
+  // executing until this native kernel completes. Completed old markers alone
+  // cannot distinguish queued non-native work from work already using counters.
+  return completed < started || started >= __atomic_load_n(&comm->ringDiagStartIndex, __ATOMIC_ACQUIRE);
 }
 
 static bool isRingHeadTransportSupported(ncclComm_t comm, const ncclConnector& connector, ncclConn_t type, bool isSend) {
@@ -69,20 +101,18 @@ static bool findPreviousChannelKernel(const KernelInfoMonitor* monitors, int64_t
 
 // Conservative scope: one retained in-args work per channel. FIFO/persistent
 // storage and multi-work execution require additional lifetime/identity checks.
-void readRingOperationForProgress(ncclComm_t comm, int channelId, uint64_t latest,
+void readRingOperationForProgress(ncclComm_t comm, const KernelHistorySnapshot& history,
+                                  int channelId, uint64_t latest,
                                   uint64_t started, uint64_t completed, rasDiagRingOperation* info) {
   *info = {};
   info->sendProxyRank = -1;
   info->sendProxyTpRank = -1;
   if (!started || completed > started || started > latest || channelId < 0 || channelId >= comm->nChannels ||
-      comm->kernelInfoMonitorPtr == nullptr ||
-      started < __atomic_load_n(&comm->ringMinTrackedKernel, __ATOMIC_ACQUIRE)) return;
+      history.records == nullptr || started > history.submitted ||
+      !canAttributeRingCounters(comm, started, completed)) return;
   int64_t fifoDepth = pcclDevKernelArgsFifoDepth();
   if (fifoDepth <= 0 || (started != completed && latest - completed > (uint64_t)fifoDepth)) return;
-  pcclHistoryGuard guard(&comm->kernelHistoryLock);
-  if (!guard.lock) return;
-
-  const KernelInfoMonitor& savedMonitor = comm->kernelInfoMonitorPtr[(started - 1) % fifoDepth];
+  const KernelInfoMonitor& savedMonitor = history.records[(started - 1) % fifoDepth];
   const ncclDevKernelArgs1K& savedArgs = savedMonitor.kernelArgs;
   const ncclDevKernelArgs& args = savedArgs.args;
   // Reject a reused monitor slot; channel advancement is checked after metadata extraction.
@@ -140,7 +170,7 @@ void readRingOperationForProgress(ncclComm_t comm, int channelId, uint64_t lates
   // For unfinished work, its preceding channel user must be the completed kernel.
   // This also proves started is the first pending user, without a second forward scan.
   uint64_t previousKernelIndex;
-  if (!findPreviousChannelKernel(comm->kernelInfoMonitorPtr, fifoDepth, channelId, started, previousKernelIndex) ||
+  if (!findPreviousChannelKernel(history.records, fifoDepth, channelId, started, previousKernelIndex) ||
       (completed != started && completed != previousKernelIndex)) return;
 
   ncclChannel& channel = comm->channels[channelId];
@@ -184,6 +214,41 @@ void readRingOperationForProgress(ncclComm_t comm, int channelId, uint64_t lates
     }
   }
   info->valid = 1;
+}
+
+// Both online snapshots and text dumps bracket peer reads with these same
+// execution markers. Reuse the wire channel record instead of a second snapshot type.
+void beginChannelSnapshot(ncclComm_t comm, int channelId, const KernelHistorySnapshot& history,
+                          rasDiagChannel* snapshot) {
+  ncclChannel* channel = &comm->channels[channelId];
+  snapshot->workFifoTail = __atomic_load_n(&comm->channelKernelIdx[channelId], __ATOMIC_ACQUIRE);
+  bool valid = false;
+  snapshot->devStartedKernelIdx = readDevU64(channel->devStartedKernelIndex, &valid);
+  snapshot->devStartedKernelIdxValid = valid;
+  // The timeout marker is sticky; completion records actual kernel FINI.
+  snapshot->devHangReportedKernelIdx = readDevU64(channel->hostDevIndexLevel1, &valid);
+  snapshot->devHangReportedKernelIdxValid = valid;
+  int level = comm->hostDevComm.comm.stateMonitorLevel;
+  snapshot->devCompletedKernelIdx = readDevU64(level == 2 ? channel->hostDevIndexLevel2 :
+                                              level == 1 ? channel->devIndexLevel1 : nullptr, &valid);
+  snapshot->devCompletedKernelIdxValid = valid;
+  snapshot->ringOperation = {};
+  if (snapshot->devStartedKernelIdxValid && snapshot->devCompletedKernelIdxValid)
+    readRingOperationForProgress(comm, history, channelId, snapshot->workFifoTail, snapshot->devStartedKernelIdx,
+                                 snapshot->devCompletedKernelIdx, &snapshot->ringOperation);
+}
+
+void endChannelSnapshot(ncclComm_t comm, int channelId, rasDiagChannel* snapshot) {
+  ncclChannel* channel = &comm->channels[channelId];
+  int level = comm->hostDevComm.comm.stateMonitorLevel;
+  bool completedValid = false, startedValid = false;
+  uint64_t completed = readDevU64(level == 2 ? channel->hostDevIndexLevel2 :
+                                  level == 1 ? channel->devIndexLevel1 : nullptr, &completedValid);
+  uint64_t started = readDevU64(channel->devStartedKernelIndex, &startedValid);
+  snapshot->devStartedKernelIdxValid = snapshot->devStartedKernelIdxValid && snapshot->devCompletedKernelIdxValid &&
+      completedValid && startedValid && completed == snapshot->devCompletedKernelIdx &&
+      started == snapshot->devStartedKernelIdx && canAttributeRingCounters(comm, started, completed);
+  snapshot->ringOperation.valid &= snapshot->devStartedKernelIdxValid;
 }
 
 const char* pcclCommDumpMaskStr[] = {"DUMP_ROUGH", "DUMP_RAW", "DUMP_BUFFER", "DUMP_HWINFO"};
@@ -370,26 +435,21 @@ ncclResult_t dumpKernelInfoToFile(FILE* file, ncclComm_t comm, KernelInfoMonitor
   return ncclSuccess;
 }
 
-static ncclResult_t dumpKernelInfoFifoToFile(ncclComm_t comm, int stateMonitorLevel, FILE* file, int indentLevel) {
+static ncclResult_t dumpKernelInfoFifoToFile(ncclComm_t comm, const KernelHistorySnapshot& history,
+                                              FILE* file, int indentLevel) {
   const char* indentStr = getIndentStr(indentLevel);
   fprintf(file, "%sDevKernelArgs: \n", indentStr);
-  uint64_t submitted;
-  {
-    pcclHistoryGuard guard(&comm->kernelHistoryLock);
-    if (!guard.lock) { fprintf(file, "history busy\n"); return ncclSuccess; }
-    submitted = comm->kernelNum;
-  }
-  uint64_t maxKernelNum = std::min(submitted, (uint64_t)pcclDevKernelArgsFifoDepth());
-  uint64_t startIdx = submitted - maxKernelNum;
-  for (uint64_t i = startIdx; i < startIdx + maxKernelNum; i++) {
-    KernelInfoMonitor saved;
-    {
-      pcclHistoryGuard guard(&comm->kernelHistoryLock);
-      if (!guard.lock) { fprintf(file, "history busy\n"); break; }
-      saved = comm->kernelInfoMonitorPtr[i % pcclDevKernelArgsFifoDepth()];
+  const int64_t fifoDepth = pcclDevKernelArgsFifoDepth();
+  if (!history.records) {
+    fprintf(file, "history unavailable\n");
+  } else {
+    uint64_t maxKernelNum = std::min(history.submitted, (uint64_t)fifoDepth);
+    uint64_t startIdx = history.submitted - maxKernelNum;
+    for (uint64_t i = startIdx; i < history.submitted; i++) {
+      KernelInfoMonitor* saved = &history.records[i % fifoDepth];
+      if (saved->kernelArgs.args.kernelIdx != i + 1) { fprintf(file, "history unavailable or overwritten\n"); continue; }
+      NCCLCHECK(dumpKernelInfoToFile(file, comm, saved, i, indentLevel+1));
     }
-    if (saved.kernelArgs.args.kernelIdx != i + 1) { fprintf(file, "history overwritten\n"); continue; }
-    NCCLCHECK(dumpKernelInfoToFile(file, comm, &saved, i, indentLevel+1));
   }
   fflush(file);
   return ncclSuccess;
@@ -500,66 +560,29 @@ ncclResult_t dumpPeerInfoToFile(FILE* file, int peer, struct ncclChannelPeer* ho
 }
 
 static ncclResult_t dumpChannelToFile(ncclComm_t comm, int channelId, int nRanks, int stateMonitorLevel, FILE* file, int indentLevel,
-                                      pcclCommDiagCollector* collector) {
+                                      pcclCommDiagCollector* collector, const KernelHistorySnapshot& history) {
   struct ncclChannel* channel = comm->channels + channelId;
   fprintf(file, "channelId:%d\n", channel->id);
   const char* indentStr = getIndentStr(indentLevel);
 
-  // TODO: to make the logic simpler, we would dump hostDevIndex after watch dog.
-  uint64_t kernelIndex = __atomic_load_n(&comm->channelKernelIdx[channelId], __ATOMIC_ACQUIRE);
-  bool startedValid = false;
-  uint64_t startedIdx = safeReadDevU64(channel->devStartedKernelIndex, &startedValid);
+  rasDiagChannel snapshot{};
+  beginChannelSnapshot(comm, channelId, history, &snapshot);
   fprintf(file, "%schannelKernelIdx:%lu ringExcluded:%d ", indentStr,
-          kernelIndex, channelId >= comm->nChannels);
-  bool unknown = false;
-  // Two distinct kernel indices captured for the collector:
-  //   hangReported = hostDevIndexLevel1 (written by primitives.h checkAbort when
-  //     the kernel detects it has been spinning; level-agnostic, sticky 0).
-  //   completed    = devIndexLevel1 (level==1) or hostDevIndexLevel2 (level==2),
-  //     written at kernel FINI; ground truth of how many kernels actually ran.
-  // Each has its own `valid` bool so 0 (legitimate "never written") is distinct
-  // from a failed device read.
-  uint64_t hangReportedIdx = 0; bool hangReportedValid = false;
-  uint64_t completedIdx = 0;    bool completedValid = false;
-  hggcEitInterface& hggcEit = hggcEitInterface::getInstance();
-  if (hggcEit.checkExtTable()) {
-    uint64_t currentDevIndex;
-    // hangReported is the same field (hostDevIndexLevel1) regardless of level.
-    // Always print the read outcome (including a successful zero) so the
-    // offline parser can tell "no self-reported hang" from a failed read.
-    if (hggcEit.wrapHggcMemDump(&currentDevIndex, (HGdeviceptr)(channel->hostDevIndexLevel1), sizeof(uint64_t)) == hggcSuccess) {
-      hangReportedIdx = currentDevIndex;
-      hangReportedValid = true;
-      fprintf(file, " lastTimeoutKernelIndex:%lu", currentDevIndex);
-    } else {
-      fprintf(file, " unknownTimeoutKernelIndex");
-    }
-    if (stateMonitorLevel == 1) {
-      if (hggcEit.wrapHggcMemDump(&currentDevIndex, (HGdeviceptr)(channel->devIndexLevel1), sizeof(uint64_t)) == hggcSuccess) {
-        completedIdx = currentDevIndex;
-        completedValid = true;
-        fprintf(file, " completeKernelIndex:%lu", currentDevIndex);
-      } else {
-        unknown = true;
-      }
-      if (hggcEit.wrapHggcMemDump(&currentDevIndex, (HGdeviceptr)(channel->devPerKernelBatchCounter), sizeof(uint64_t)) == hggcSuccess) {
-        fprintf(file, " completePerKernelBatchCounter:%lu", currentDevIndex);
-      }
-    } else if (stateMonitorLevel == 2) {
-      if (hggcEit.wrapHggcMemDump(&currentDevIndex, (HGdeviceptr)(channel->hostDevIndexLevel2), sizeof(uint64_t)) == hggcSuccess) {
-        completedIdx = currentDevIndex;
-        completedValid = true;
-        fprintf(file, " completeCount:%lu", currentDevIndex);
-      } else {
-        unknown = true;
-      }
-    } else {
-      unknown = true;
-    }
-  } else {
-    unknown = true;
+          snapshot.workFifoTail, channelId >= comm->nChannels);
+  if (snapshot.devHangReportedKernelIdxValid)
+    fprintf(file, " lastTimeoutKernelIndex:%lu", snapshot.devHangReportedKernelIdx);
+  else
+    fprintf(file, " unknownTimeoutKernelIndex");
+  if (snapshot.devCompletedKernelIdxValid)
+    fprintf(file, stateMonitorLevel == 2 ? " completeCount:%lu" : " completeKernelIndex:%lu",
+            snapshot.devCompletedKernelIdx);
+  else
+    fprintf(file, " unknownDevIndex");
+  if (stateMonitorLevel == 1) {
+    bool valid = false;
+    uint64_t completedBatches = readDevU64(channel->devPerKernelBatchCounter, &valid);
+    if (valid) fprintf(file, " completePerKernelBatchCounter:%lu", completedBatches);
   }
-  if (unknown) fprintf(file, " unknownDevIndex");
   fprintf(file, "\n");
 
   // Aligned with populateDiagChannel's hasRing precondition: channels beyond
@@ -574,15 +597,14 @@ static ncclResult_t dumpChannelToFile(ncclComm_t comm, int channelId, int nRanks
   // Fire collectChannelState BEFORE the peer loop so collectors that anchor per-channel
   // state (e.g. a "current rasDiagChannel" pointer) are positioned correctly when
   // collectPeerConn fires.
-  rasDiagRingOperation info{};
-  if (startedValid && completedValid)
-    readRingOperationForProgress(comm, channelId, kernelIndex, startedIdx, completedIdx, &info);
+  auto& info = snapshot.ringOperation;
   if (collector && collector->collectChannelState) {
-    collector->collectChannelState(collector->ctx, comm, channelId, kernelIndex,
-                         hangReportedIdx, hangReportedValid,
-                         completedIdx,    completedValid, &info);
+    collector->collectChannelState(collector->ctx, comm, channelId, snapshot.workFifoTail,
+                         snapshot.devHangReportedKernelIdx, snapshot.devHangReportedKernelIdxValid,
+                         snapshot.devCompletedKernelIdx, snapshot.devCompletedKernelIdxValid, &info);
   }
 
+  hggcEitInterface& hggcEit = hggcEitInterface::getInstance();
   if (hggcEit.checkExtTable()) {
     if (channel->peers == nullptr || channel->devPeersHostPtr == nullptr) {
       // Same init race as the per-peer null check: the channel exists but its
@@ -599,17 +621,11 @@ static ncclResult_t dumpChannelToFile(ncclComm_t comm, int channelId, int nRanks
     fprintf(file, "invalid hggc eit, no valid peers head&tail.\n");
   }
 
-  bool endStartedValid = false, endCompletedValid = false;
-  uint64_t endCompleted = safeReadDevU64(stateMonitorLevel == 2 ? channel->hostDevIndexLevel2 :
-                                        channel->devIndexLevel1, &endCompletedValid);
-  uint64_t endStarted = safeReadDevU64(channel->devStartedKernelIndex, &endStartedValid);
-  bool stable = startedValid && completedValid && endStartedValid && endCompletedValid &&
-                startedIdx == endStarted && completedIdx == endCompleted &&
-                startedIdx >= __atomic_load_n(&comm->ringMinTrackedKernel, __ATOMIC_ACQUIRE);
-  info.valid &= stable;
+  endChannelSnapshot(comm, channelId, &snapshot);
   if (collector && collector->collectChannelEnd)
-    collector->collectChannelEnd(collector->ctx, comm, startedIdx, stable);
-  fprintf(file, "%sringSnapshot started:%lu stable:%u\n", indentStr, startedIdx, stable);
+    collector->collectChannelEnd(collector->ctx, comm, snapshot.devStartedKernelIdx, snapshot.devStartedKernelIdxValid);
+  fprintf(file, "%sringSnapshot started:%lu stable:%u\n", indentStr,
+          snapshot.devStartedKernelIdx, snapshot.devStartedKernelIdxValid);
   fprintf(file, "%sringHead valid:%u previous:%lu coll:%u proto:%u funcId:%u root:%d count:%lu "
                 "lastChunkSize:%lu nChannels:%u nThreads:%u sendIsNet:%u sendProxyRank:%d sendProxyTpRank:%d "
                 "workOffset:%u seqNumber:%lu kernel:%lu\n",
@@ -621,7 +637,8 @@ static ncclResult_t dumpChannelToFile(ncclComm_t comm, int channelId, int nRanks
   return ncclSuccess;
 }
 
-static ncclResult_t dumpRoughComm(ncclComm_t comm, char* commDumpRoughFile, pcclCommDiagCollector* collector) {
+static ncclResult_t dumpRoughComm(ncclComm_t comm, char* commDumpRoughFile, pcclCommDiagCollector* collector,
+                                  const KernelHistorySnapshot& history) {
   FILE* roughDumpFile = NULL;
   INFO(NCCL_DUMP, "dump comm rough to file:%s", commDumpRoughFile);
   roughDumpFile = fopen(commDumpRoughFile, "w");
@@ -636,17 +653,17 @@ static ncclResult_t dumpRoughComm(ncclComm_t comm, char* commDumpRoughFile, pccl
   fprintf(roughDumpFile, "DUMP VERSION: %x\n", PCCL_DUMP_VERSION);
   fprintf(roughDumpFile, "%srank:%d, nRanks:%d, hggcDev:%d, commHash:%lx, comm:%p, devComm:%p stateMonitorLevel:%d\n", indentStr, comm->rank, comm->nRanks, comm->hggcDev, comm->commHash, comm, comm->devComm, stateMonitorLevel);
 
-  NCCLVERIFY(dumpKernelInfoFifoToFile(comm, stateMonitorLevel, roughDumpFile, indentLevel+1));
+  NCCLVERIFY(dumpKernelInfoFifoToFile(comm, history, roughDumpFile, indentLevel+1));
 
   if (collector && collector->initRankDiagHeader) collector->initRankDiagHeader(collector->ctx, comm);
 
-  fprintf(roughDumpFile, "%stotalKernelNum:%lu ", indentStr, comm->kernelNum);
+  if (history.records) fprintf(roughDumpFile, "%stotalKernelNum:%lu ", indentStr, history.submitted);
   // Match on-demand runtime sampling: P2P may initialize
   // channels beyond comm->nChannels (ncclTopoComputeP2pChannels), so dump
   // every initialized channel instead of only the coll ones.
   for (int c=0; c<MAXCHANNELS; c++) {
     if (comm->channels[c].id < 0) continue;
-    NCCLVERIFY(dumpChannelToFile(comm, c, comm->nRanks, stateMonitorLevel, roughDumpFile, indentLevel+1, collector));
+    NCCLVERIFY(dumpChannelToFile(comm, c, comm->nRanks, stateMonitorLevel, roughDumpFile, indentLevel+1, collector, history));
   }
 
   if (collector && collector->finalizeRankDiagHeader) collector->finalizeRankDiagHeader(collector->ctx, comm);
@@ -656,9 +673,11 @@ static ncclResult_t dumpRoughComm(ncclComm_t comm, char* commDumpRoughFile, pccl
 }
 
 template<typename T>
-ncclResult_t dumpHostObj(T* obj, FILE* file, int num=1) {
+ncclResult_t dumpHostObj(T* obj, FILE* file, int num=1, T* originalObj=nullptr) {
   size_t size = num*sizeof(T);
-  fwrite(reinterpret_cast<char*>(&obj), sizeof(char*), 1, file);
+  // A copied payload still represents the original object's address in RAW dumps.
+  T* address = originalObj ? originalObj : obj;
+  fwrite(reinterpret_cast<char*>(&address), sizeof(char*), 1, file);
   fwrite(reinterpret_cast<char*>(&size), sizeof(size), 1, file);
   fwrite(obj, sizeof(T), num, file);
   return ncclSuccess;
@@ -704,7 +723,8 @@ ncclResult_t dumpDevObj(FILE* file, T* cpuPtr, T* devPtr,  int num=1){
   return ncclSuccess;
 }
 
-ncclResult_t dumpRawComm(ncclComm_t comm, char* commDumpRawFile, pcclCommDumpMaskType dumpMask) {
+ncclResult_t dumpRawComm(ncclComm_t comm, char* commDumpRawFile, pcclCommDumpMaskType dumpMask,
+                         const KernelHistorySnapshot& history) {
   ncclResult_t res = ncclSuccess;
   // struct ncclWork* workFifoDump = NULL;
   struct ncclDevChannelPeer** devPeersDump = NULL;
@@ -734,10 +754,9 @@ ncclResult_t dumpRawComm(ncclComm_t comm, char* commDumpRawFile, pcclCommDumpMas
     NCCLVERIFY(dumpHostObj(comm->channels + c, rawDumpFile));
     NCCLVERIFY(dumpHostObj(comm->channels[c].devPeersHostPtr, rawDumpFile, comm->nRanks));
   }
-  {
-    pcclHistoryGuard guard(&comm->kernelHistoryLock);
-    if (guard.lock) NCCLVERIFY(dumpHostObj(comm->kernelInfoMonitorPtr, rawDumpFile, pcclDevKernelArgsFifoDepth()));
-  }
+  // The copied payload still represents the original history allocation.
+  if (history.records)
+    NCCLVERIFY(dumpHostObj(history.records, rawDumpFile, pcclDevKernelArgsFifoDepth(), comm->kernelInfoMonitorPtr));
   NCCLVERIFY(dumpHostObj((char*)(comm->workFifoBuf), rawDumpFile, comm->workFifoBytes));
 
   // dump dev mem
@@ -884,17 +903,20 @@ ncclResult_t pcclCommDump(ncclComm_t comm, pcclCommDumpMaskType dumpMask, pcclCo
   }
   offset += fillConfigName(dumpFileNamePrefix+offset, PATH_MAX-offset, comm->commHash, comm->rank, comm->nRanks, comm->hggcDev, comm->hgmlDev, generateDumpFileNamePrefix());
 
+  KernelHistorySnapshot history;
   int savedDev = -1;
   ncclResult_t res = ncclSuccess;
   HGGCCHECKGOTO(hggcGetDevice(&savedDev), res, clean);
   HGGCCHECKGOTO(hggcSetDevice(comm->hggcDev), res, clean);
+
+  if (dumpMask & (DUMP_ROUGH | DUMP_RAW | DUMP_BUFFER)) NCCLVERIFY(history.capture(comm));
 
   if ((dumpMask & DUMP_ROUGH) > 0) {
     char commDumpRoughFile[PATH_MAX+1];
     strncpy(commDumpRoughFile, dumpFileNamePrefix, offset);
     if (PATH_MAX-offset < sizeof(".txt")) offset = PATH_MAX-sizeof(".txt");
     snprintf(commDumpRoughFile+offset, PATH_MAX-offset, ".txt");
-    dumpRoughComm(comm, commDumpRoughFile, collector);
+    dumpRoughComm(comm, commDumpRoughFile, collector, history);
 
     if (comm->extKernel) {
       comm->extKernel->kernelPluginDump(comm->extKernelPluginWorkspace.extKernelPluginParams, commDumpRoughFile);
@@ -910,7 +932,7 @@ ncclResult_t pcclCommDump(ncclComm_t comm, pcclCommDumpMaskType dumpMask, pcclCo
     strncpy(commDumpRawFile, dumpFileNamePrefix, offset);
     if (PATH_MAX-offset < sizeof(".bin")) offset = PATH_MAX-sizeof(".bin");
     snprintf(commDumpRawFile+offset, PATH_MAX-offset, ".bin");
-    dumpRawComm(comm, commDumpRawFile, dumpMask);
+    dumpRawComm(comm, commDumpRawFile, dumpMask, history);
   }
 
   if ((dumpMask & (DUMP_HWINFO)) > 0) {

@@ -693,7 +693,7 @@ struct pcclComm {
   uint64_t collectiveSeq;
   KernelInfoMonitor* kernelInfoMonitorPtr = NULL;
   int kernelHistoryLock = 0;
-  uint64_t ringMinTrackedKernel = 0; // Unsupported launches invalidate older device start markers.
+  uint64_t ringDiagStartIndex = 0; // Older completed markers cannot own counters after an unsupported launch.
   uint64_t kernelNum = 0;
   uint64_t channelKernelIdx[MAXCHANNELS]; // begin from 1
   uint64_t channelWorks[MAXCHANNELS];

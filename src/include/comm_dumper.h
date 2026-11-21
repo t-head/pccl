@@ -16,6 +16,8 @@
 #include "ras_history.h"
 
 struct rasDiagRingOperation;
+struct rasDiagChannel;
+struct KernelInfoMonitor;
 
 #define COMM_DUMP_MASK_BITS 4
 typedef enum {
@@ -158,9 +160,27 @@ static inline char* copyDevWorkFromStorage(
   return localBuf;
 }
 
+// One host-history copy per communicator capture, shared by text/RAW output
+// and every channel decoder. A null records pointer means capture was unavailable.
+struct KernelHistorySnapshot {
+  KernelInfoMonitor* records = nullptr;
+  uint64_t submitted = 0;
+  KernelHistorySnapshot() = default;
+  ~KernelHistorySnapshot();
+  KernelHistorySnapshot(const KernelHistorySnapshot&) = delete;
+  KernelHistorySnapshot& operator=(const KernelHistorySnapshot&) = delete;
+  ncclResult_t capture(ncclComm_t comm);
+};
+
 // Read retained host operation metadata; leave info->valid clear when unsupported.
 // Reuse existing device counters without resampling them.
-void readRingOperationForProgress(ncclComm_t comm, int channelId, uint64_t latest,
+void readRingOperationForProgress(ncclComm_t comm, const KernelHistorySnapshot& history,
+                                  int channelId, uint64_t latest,
                                   uint64_t started, uint64_t completed, rasDiagRingOperation* info);
+
+// Common execution-state capture around text/wire peer collection.
+void beginChannelSnapshot(ncclComm_t comm, int channelId, const KernelHistorySnapshot& history,
+                          rasDiagChannel* snapshot);
+void endChannelSnapshot(ncclComm_t comm, int channelId, rasDiagChannel* snapshot);
 
 #endif  // PCCL_COMM_DUMPER_H_

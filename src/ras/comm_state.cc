@@ -38,15 +38,6 @@ static_assert(RAS_DIAG_COMM_STATE_MAX_CONNS == NCCL_MAX_CONNS, "CommState connec
 
 // Callers hold ncclCommsMutex and select the communicator's device before sampling.
 
-static uint64_t readDevHangReportedKernelIdx(struct ncclChannel* channel, bool* outValid) {
-  return readDevU64(channel->hostDevIndexLevel1, outValid);
-}
-
-static uint64_t readDevCompletedKernelIdx(struct ncclChannel* channel, uint8_t monitorLevel, bool* outValid) {
-  uint64_t* devPtr = (monitorLevel == 2 ? channel->hostDevIndexLevel2 : channel->devIndexLevel1);
-  return readDevU64(devPtr, outValid);
-}
-
 static void populateDiagChannel(struct rasDiagChannel* dc, ncclComm_t comm, int channelId, uint64_t kernelIndex) {
   struct ncclChannel* channel = &comm->channels[channelId];
   memset(dc, 0, sizeof(*dc));
@@ -340,20 +331,18 @@ ncclResult_t rasDiagCollectCommStateSnapshot(ncclComm_t comm, struct pcclCommDia
   if (comm == nullptr || collector == nullptr) return ncclInvalidArgument;
   collector->initRankDiagHeader(collector->ctx, comm);
   NCCLCHECK(rasDiagCollectorResult(collector, comm));
-  uint8_t monitorLevel = comm->hostDevComm.comm.stateMonitorLevel;
+  KernelHistorySnapshot history;
+  NCCLCHECK(history.capture(comm));
 
   for (int c = 0; c < MAXCHANNELS; c++) {
     struct ncclChannel* channel = &comm->channels[c];
     if (channel->id < 0) continue;
-    bool hangValid = false, completedValid = false, startedValid = false;
-    uint64_t latest = __atomic_load_n(&comm->channelKernelIdx[c], __ATOMIC_ACQUIRE);
-    uint64_t started = readDevU64(channel->devStartedKernelIndex, &startedValid);
-    uint64_t hang = readDevHangReportedKernelIdx(channel, &hangValid);
-    uint64_t completed = readDevCompletedKernelIdx(channel, monitorLevel, &completedValid);
-    rasDiagRingOperation operation = {};
-    if (startedValid && completedValid)
-      readRingOperationForProgress(comm, c, latest, started, completed, &operation);
-    collector->collectChannelState(collector->ctx, comm, c, latest, hang, hangValid, completed, completedValid, &operation);
+    rasDiagChannel snapshot = {};
+    beginChannelSnapshot(comm, c, history, &snapshot);
+    collector->collectChannelState(collector->ctx, comm, c, snapshot.workFifoTail,
+                                   snapshot.devHangReportedKernelIdx, snapshot.devHangReportedKernelIdxValid,
+                                   snapshot.devCompletedKernelIdx, snapshot.devCompletedKernelIdxValid,
+                                   &snapshot.ringOperation);
     NCCLCHECK(rasDiagCollectorResult(collector, comm));
 
     for (int p = 0; channel->peers && p < comm->nRanks; p++) {
@@ -377,13 +366,8 @@ ncclResult_t rasDiagCollectCommStateSnapshot(ncclComm_t comm, struct pcclCommDia
         }
       }
     }
-    bool endCompletedValid = false, endStartedValid = false;
-    uint64_t endCompleted = readDevCompletedKernelIdx(channel, monitorLevel, &endCompletedValid);
-    uint64_t endStarted = readDevU64(channel->devStartedKernelIndex, &endStartedValid);
-    bool stable = startedValid && completedValid && endStartedValid && endCompletedValid &&
-        started == endStarted && completed == endCompleted &&
-        started >= __atomic_load_n(&comm->ringMinTrackedKernel, __ATOMIC_ACQUIRE);
-    collector->collectChannelEnd(collector->ctx, comm, started, stable);
+    endChannelSnapshot(comm, c, &snapshot);
+    collector->collectChannelEnd(collector->ctx, comm, snapshot.devStartedKernelIdx, snapshot.devStartedKernelIdxValid);
   }
 
   collector->finalizeRankDiagHeader(collector->ctx, comm);
