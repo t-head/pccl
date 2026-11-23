@@ -26,6 +26,10 @@
 #define PCCLX_GIN_TROCE_ENABLE 1
 #endif
 
+#ifndef PCCLX_GIN_EIC_ENABLE
+#define PCCLX_GIN_EIC_ENABLE 1
+#endif
+
 enum pcclGinOptFlags {
   pcclGinOptFlagsDefault = 0,
   pcclGinOptFlagsMaySkipCreditCheck = (1 << 0),
@@ -35,7 +39,8 @@ enum pcclGinOptFlags {
 #define PCCL_GIN_BACKEND_MASK_ALL                                               \
   (((PCCL_GIN_PROXY_ENABLE) ? 1u : 0u) << (unsigned)PCCL_NET_DEVICE_GIN_PROXY | \
    ((PCCL_GIN_GDAKI_ENABLE) ? 1u : 0u) << (unsigned)PCCL_NET_DEVICE_GIN_GDAKI | \
-   ((PCCLX_GIN_TROCE_ENABLE) ? 1u : 0u) << (unsigned)PCCLX_NET_DEVICE_GIN_TROCE)
+   ((PCCLX_GIN_TROCE_ENABLE) ? 1u : 0u) << (unsigned)PCCLX_NET_DEVICE_GIN_TROCE | \
+   ((PCCLX_GIN_EIC_ENABLE) ? 1u : 0u) << (unsigned)PCCLX_NET_DEVICE_GIN_EIC)
 
 // Resource sharing mode for a given pcclGin/pcclGin_C *instance*.
 // This mode is selected at construction time and is carried by the pcclGin
@@ -176,6 +181,11 @@ PCCL_DEVICE_INLINE static decltype(auto) pcclGinCallImpl(unsigned beMask, pcclGi
     case (int)PCCLX_NET_DEVICE_GIN_TROCE:
       if (!(1 & (beMask >> (int)PCCLX_NET_DEVICE_GIN_TROCE))) __builtin_unreachable();
       return ApiFn<PCCLX_NET_DEVICE_GIN_TROCE>::call(ctx, static_cast<Arg&&>(arg)...);
+#endif
+#if PCCLX_GIN_EIC_ENABLE
+    case (int)PCCLX_NET_DEVICE_GIN_EIC:
+      if (!(1 & (beMask >> (int)PCCLX_NET_DEVICE_GIN_EIC))) __builtin_unreachable();
+      return ApiFn<PCCLX_NET_DEVICE_GIN_EIC>::call(ctx, static_cast<Arg&&>(arg)...);
 #endif
     default:
       __builtin_unreachable();
