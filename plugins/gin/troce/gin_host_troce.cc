@@ -167,16 +167,29 @@ static ncclResult_t troceGetDmaBufFd(void *addr, size_t length, int *fd) {
 }
 
 static ncclResult_t troceRegMr(struct ibv_mr **mr, struct ibv_pd *pd, void *addr, size_t length,
-                               int access) {
-  int dmabufFd = -1;
-  if (troceGetDmaBufFd(addr, length, &dmabufFd) == ncclSuccess) {
-    ncclResult_t ret = wrap_ibv_reg_dmabuf_mr(mr, pd, 0ULL /*offset*/, length, 0ULL /*iova*/,
-                                              dmabufFd, access);
-    (void)close(dmabufFd);
-    if (ret == ncclSuccess) {
-      INFO(NCCL_NET, "troceRegMr: DMA-BUF addr=%p length=%zu lkey=0x%x rkey=0x%x", addr, length,
-           (*mr)->lkey, (*mr)->rkey);
-      return ncclSuccess;
+                               int access, int type = NCCL_PTR_HGGC) {
+  if (type == NCCL_PTR_HGGC) {
+    int dmabufFd = -1;
+    if (troceGetDmaBufFd(addr, length, &dmabufFd) == ncclSuccess) {
+      ncclResult_t ret = wrap_ibv_reg_dmabuf_mr(mr, pd, 0ULL /*offset*/, length, 0ULL /*iova*/,
+                                                dmabufFd, access);
+      (void)close(dmabufFd);
+      if (ret == ncclSuccess) {
+        INFO(NCCL_NET, "troceRegMr: DMA-BUF addr=%p length=%zu lkey=0x%x rkey=0x%x", addr, length,
+             (*mr)->lkey, (*mr)->rkey);
+        return ncclSuccess;
+      }
+    }
+
+    HGdeviceptr allocationBase;
+    size_t allocationSize;
+    HGCHECK(hgMemGetAddressRange(&allocationBase, &allocationSize, (HGdeviceptr)addr));
+    uintptr_t regAddr = (uintptr_t)addr;
+    if (allocationBase == 0) allocationBase = regAddr;
+    if (regAddr < allocationBase || regAddr - allocationBase > allocationSize ||
+        length > allocationSize - (regAddr - allocationBase)) {
+      WARN("GIN/TROCE: windows spanning multiple allocations require successful DMA-BUF registration");
+      return ncclInvalidArgument;
     }
   }
 
@@ -895,7 +908,7 @@ ncclResult_t ncclGinTroceRegMrSym(void *collComm, void *data, size_t size, int t
 
   NCCLCHECKGOTO(troceRegMr(&mr, cComm->ib.pd, data, size,
                            IBV_ACCESS_LOCAL_WRITE | IBV_ACCESS_REMOTE_WRITE |
-                           IBV_ACCESS_REMOTE_READ | IBV_ACCESS_REMOTE_ATOMIC),
+                           IBV_ACCESS_REMOTE_READ | IBV_ACCESS_REMOTE_ATOMIC, type),
                 status, fail);
 
   rkey = htobe32(mr->rkey);

@@ -2195,6 +2195,7 @@ ncclResult_t ncclProxyCreate(ncclComm_t comm) {
     proxyState->ncclNet = comm->ncclNet;
     proxyState->netContext = comm->netContext;
     proxyState->netAttr = NCCL_NET_ATTR_INIT;
+    proxyState->dmaBufSupport = comm->dmaBufSupport;
     proxyState->useU2mmHost = comm->useU2mmHost;
     proxyState->useU2mmDev = comm->useU2mmDev;
     proxyState->profilerContext = comm->profilerContext;
