@@ -312,7 +312,17 @@ static __host__ __device__ Int reverseBits(Int x, int nBits) {
   using UInt = typename ncclToUnsigned<Int>::type;
   union { UInt ux; Int sx; };
   sx = x;
+#if defined(__HGGC_ARCH__)
+  if (sizeof(UInt) <= sizeof(unsigned int)) {
+    ux = __brev(ux) >> (32 - 8*sizeof(UInt));
+  } else if (sizeof(UInt) <= sizeof(unsigned long long)) {
+    ux = __brevll(ux);
+  } else {
+    static_assert(sizeof(UInt) <= sizeof(unsigned long long), "Unsupported integer type.");
+  }
+#else
   ux = reverseSubBits<UInt, 8*sizeof(UInt)>(ux);
+#endif
   ux = nBits==0 ? 0 : ux>>(8*sizeof(UInt)-nBits);
   return sx;
 }
