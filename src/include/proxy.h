@@ -290,6 +290,7 @@ struct ncclProxyState {
   bool directMode;
   bool cuMemHostEnabled;
   ncclNet_t* ncclNet;
+  bool dmaBufSupport;
   int useU2mmHost;
   int useU2mmDev;
   // Service thread
