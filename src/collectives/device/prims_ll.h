@@ -394,7 +394,7 @@ class Primitives<T, RedOp, Fan, Direct, ProtoLL, P2p, isNetOffload>:
         int eltInLine = min(EltPerLine, (realPeerNelem[index] - elem));
         T* src = (T*)(srcPtr + peerOffsets[index] + elem);
         union ncclLLFifoLine* dst = sendPtr(index) + pack;
-        uint64_t val = MULTI<RedOp, T>().preOp(redOp, readAL(src, eltInLine));
+        uint64_t val = applyPreOp(redOp, readAL(src, eltInLine));
         storeLL(dst, val, sendFlag(index));
       } else if (RECV) {
         int index = (offset / peerNpacks) % fan.nrecv();
@@ -498,7 +498,7 @@ class Primitives<T, RedOp, Fan, Direct, ProtoLL, P2p, isNetOffload>:
   __device__ void send(intptr_t inpIx, int eltN) {
     return LLGenericOp<0, 1, Input, -1>(inpIx, -1, eltN, false);
   }
-
+ 
   __device__ void sendFromOutput(intptr_t outIx, int eltN) {
     return LLGenericOp<0, 1, Output, -1>(outIx, -1, eltN, false);
   }

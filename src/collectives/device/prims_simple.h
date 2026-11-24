@@ -151,8 +151,9 @@ class Primitives<T, RedOp, Fan, Direct, ProtoSimple<SlicePerChunk, StepPerSlice,
 
     int workSize = getShmemPtr(this->getComm())->aborted ? 0 : nelem;
 
-    ReduceOrCopyMulti<Unroll, RedOp, T, 1, 1, 1, 2>
-      (this->getTid(), this->getNthreads(), this->getRedOp(), false, false, 1, srcs, nDsts, dsts, workSize);
+    reduceCopy<Unroll, RedOp, T, 0, 1, 1, 0, 0, 2, 0>
+      (this->getTid(), this->getNthreads(), groupPtr->redOpArgs, /*preOpArgs=*/nullptr, /*postOp=*/false,
+       1, (void**)srcs, nDsts, (void**)dsts, workSize);
 
     // Store conn step here inside the two barriers to make sure next reload will see the update.
     if (postSend && (flags & ROLE_POST_SEND)) {
@@ -248,8 +249,9 @@ class Primitives<T, RedOp, Fan, Direct, ProtoSimple<SlicePerChunk, StepPerSlice,
     if (ps->recvDim < 0) { srcs++; nSrcs--; } // No peer to receive from, drop one source
     int workSize = getShmemPtr(this->getComm())->aborted ? 0 : nelem;
 
-    ReduceOrCopyMulti<Unroll, RedOp, T, 1, 2, 1, 1>
-      (this->getTid(), this->getNthreads(), this->getRedOp(), false, false, nSrcs, srcs, 1, dsts, workSize);
+    reduceCopy<Unroll, RedOp, T, 0, 1, 2, 0, 1, 1, 0>
+      (this->getTid(), this->getNthreads(), groupPtr->redOpArgs, /*preOpArgs=*/nullptr, /*postOp=*/false,
+       nSrcs, (void**)srcs, 1, (void**)dsts, workSize);
 
     // Store conn step here inside the two barriers to make sure next reload will see the update.
     if (postSend && (flags & ROLE_POST_SEND)) {
