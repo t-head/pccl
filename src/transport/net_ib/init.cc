@@ -12,7 +12,6 @@ pthread_mutex_t ncclIbLock = PTHREAD_MUTEX_INITIALIZER;
 int ncclIbRelaxedOrderingEnabled = 0;
 
 NCCL_PARAM(IbDisable, "IB_DISABLE", 0);
-NCCL_PARAM(DmaBufEnable, "DMABUF_ENABLE", 0);
 NCCL_PARAM(IbDataDirect, "IB_DATA_DIRECT", 0);
 NCCL_PARAM(IbPciRelaxedOrdering, "IB_PCI_RELAXED_ORDERING", 2);
 NCCL_PARAM(IbAdaptiveRouting, "IB_ADAPTIVE_ROUTING", -2);
@@ -488,9 +487,13 @@ ncclResult_t ncclIbGetProperties(int dev, ncclNetProperties_t* props) {
   props->forceFlush = 0;
   props->latency = 0;
   if (ncclIbGdrSupport() != ncclSuccess) {
-    INFO(NCCL_NET,"NET/IB : GPU Direct RDMA Disabled for HCA %d '%s' (no module)", dev, ncclIbDevs[dev].devName);
+    INFO(NCCL_NET,"NET/IB : Peer-memory GPU Direct RDMA unavailable for HCA %d '%s' (no module)",
+         dev, ncclIbDevs[dev].devName);
   } else {
     props->ptrSupport |= NCCL_PTR_HGGC;
+  }
+  if (ncclIbDmaBufSupport(dev) == ncclSuccess) {
+    props->ptrSupport |= NCCL_PTR_DMABUF;
   }
   props->speed = ncclIbDevs[dev].speed;
   props->port = ncclIbDevs[dev].port + ncclIbDevs[dev].realPort;
