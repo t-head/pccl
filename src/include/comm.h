@@ -579,7 +579,7 @@ struct pcclComm {
   int hgtxMessageIndex;
   char* hgtxMessage;
 
-  pcclExtKernel_t* extKernel;
+  const struct pcclExtKernel* extKernel;
   struct pcclExtKernelPluginWorkspace extKernelPluginWorkspace;
   int ceStreamsNum;
   hggcStream_t* ceStreams;

@@ -16,6 +16,12 @@
 
 namespace {
   template<typename T>
+  struct OneRankPtr {
+    T* ptr;
+    __device__ __forceinline__ T* operator()(int) const { return ptr; }
+  };
+
+  template<typename T>
   __global__ void __launch_bounds__(512, 1)
   oneRankReduce(void* dst, void* src, size_t nElts, uint64_t redOpArg, bool redOpArgIsPtr) {
     int tid = threadIdx.x;
@@ -36,10 +42,9 @@ namespace {
     if (redOpArgIsPtr) {
       redOpArg = RedOpArg<FuncPreMulSum<T>>::loadArg(reinterpret_cast<void*>(redOpArg));
     }
-    FuncPreMulSum<T> redOp(redOpArg);
-    ReduceOrCopyMulti<ncclCollUnroll(), FuncPreMulSum<T>, T, 1, 1, 1, 1>(
-        tid, tn, redOp, /*preOpSrc0=*/true, /*postOp=*/true,
-        1, &s, 1, &d, (int)(i1 - i0));
+    reduceCopy<ncclCollUnroll(), FuncPreMulSum<T>, T, 0, 1, 1, 0, 1, 1, 1>(
+        tid, tn, redOpArg, /*preOpArgs=*/&redOpArg, /*postOp=*/true,
+        1, OneRankPtr<const T>{s}, 1, OneRankPtr<T>{d}, i1 - i0);
   }
 }
 
