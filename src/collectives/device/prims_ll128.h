@@ -369,9 +369,9 @@ class Primitives<T, RedOp, Fan, Direct, ProtoLL128, P2p, isNetOffload>:
             loadRegsFinish(regs[0]);
             #pragma unroll
             for (int u=0; u<NCCL_LL128_SHMEM_ELEMS_PER_THREAD; u+=2) {
-              regs[0][u] = MULTI<RedOp, T>().preOp(redOp, regs[0][u]);
+              regs[0][u] = applyPreOp(redOp, regs[0][u]);
               if (!flagThread)
-                regs[0][u+1] = MULTI<RedOp, T>().preOp(redOp, regs[0][u+1]);
+                regs[0][u+1] = applyPreOp(redOp, regs[0][u+1]);
             }
           }
           uint64_t flag = sendFlag(0);
@@ -394,9 +394,9 @@ class Primitives<T, RedOp, Fan, Direct, ProtoLL128, P2p, isNetOffload>:
               loadRegsFinish(regs[i%2]);
               #pragma unroll
               for (int u=0; u<NCCL_LL128_SHMEM_ELEMS_PER_THREAD; u+=2) {
-                regs[i%2][u] = MULTI<RedOp, T>().preOp(redOp, regs[i%2][u]);
+                regs[i%2][u] = applyPreOp(redOp, regs[i%2][u]);
                 if (!flagThread)
-                  regs[i%2][u+1] = MULTI<RedOp, T>().preOp(redOp, regs[i%2][u+1]);
+                  regs[i%2][u+1] = applyPreOp(redOp, regs[i%2][u+1]);
               }
             }
             uint64_t flag = sendFlag(i);
