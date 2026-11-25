@@ -3,14 +3,21 @@
 #ifndef PCCL_RAS_HISTORY_H_
 #define PCCL_RAS_HISTORY_H_
 
-// Neither submission nor diagnostics may wait for the other. A busy writer
-// skips its history record; a busy reader skips its snapshot. This also avoids
-// waiting for a writer interrupted by a signal-side dump on the same thread.
+#include <sched.h>
+
+// The writer holds this only while copying host arguments. Dump readers must
+// try once: a signal can interrupt the writer on the same thread.
 struct pcclHistoryGuard {
   int* lock;
-  explicit pcclHistoryGuard(int* value) : lock(nullptr) {
-    int expected = 0;
-    if (__atomic_compare_exchange_n(value, &expected, 1, false, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) lock = value;
+  explicit pcclHistoryGuard(int* value, bool wait = false) : lock(nullptr) {
+    do {
+      int expected = 0;
+      if (__atomic_compare_exchange_n(value, &expected, 1, false, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) {
+        lock = value;
+        break;
+      }
+      if (wait) sched_yield();
+    } while (wait);
   }
   ~pcclHistoryGuard() { if (lock) __atomic_store_n(lock, 0, __ATOMIC_RELEASE); }
   pcclHistoryGuard(const pcclHistoryGuard&) = delete;

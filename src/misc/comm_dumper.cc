@@ -39,11 +39,9 @@ ncclResult_t KernelHistorySnapshot::capture(ncclComm_t comm) {
   {
     pcclHistoryGuard guard(&comm->kernelHistoryLock);
     if (guard.lock) {
-      submitted = __atomic_load_n(&comm->kernelNum, __ATOMIC_ACQUIRE);
+      submitted = comm->kernelNum;
       memcpy(copy, comm->kernelInfoMonitorPtr, depth * sizeof(*copy));
-      // Submission can skip history while we own the lock. Do not combine the
-      // pre-copy submission count with a concurrently advanced execution state.
-      if (submitted == __atomic_load_n(&comm->kernelNum, __ATOMIC_ACQUIRE)) records = copy;
+      records = copy;
     }
   }
   // Readers may run from a signal handler: never wait for the writer, and
@@ -447,7 +445,7 @@ static ncclResult_t dumpKernelInfoFifoToFile(ncclComm_t comm, const KernelHistor
     uint64_t startIdx = history.submitted - maxKernelNum;
     for (uint64_t i = startIdx; i < history.submitted; i++) {
       KernelInfoMonitor* saved = &history.records[i % fifoDepth];
-      if (saved->kernelArgs.args.kernelIdx != i + 1) { fprintf(file, "history unavailable or overwritten\n"); continue; }
+      if (saved->kernelArgs.args.kernelIdx != i + 1) { fprintf(file, "history overwritten\n"); continue; }
       NCCLCHECK(dumpKernelInfoToFile(file, comm, saved, i, indentLevel+1));
     }
   }
