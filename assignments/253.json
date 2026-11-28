@@ -1,17 +1,17 @@
 {
   "classification": {
     "base_sha": "b98c56cb64ffcb14d72308aacafde9e025364d24",
-    "head_sha": "65acaa27c892bd22e37cfa9a4ee95f7057dc3a4c",
-    "input_fingerprint": "c960adcb867433c86ec6231c752b5873c9118e004b9f8ff050af9142086238c4",
+    "head_sha": "c10124e948143c4398204663dba4854e8725573a",
+    "input_fingerprint": "66444de5143fb4ffe736c61ec6a04168db1ab7ae7355951b52e04de0c16f1778",
     "pr_number": 253,
     "proposal": {
       "additional_modules": [],
       "modules": [
         "workflow"
       ],
-      "reason": "workflow is primary because the core change is reviewer-routing policy/automation behavior: .github/scripts/review_automation.py adds typed GraphQL/REST withdrawal fallback (withdraw_review_requests, pending_review_requests), changes classification freshness/fingerprint inputs, and adjusts invitation resync/patch-omission handling; .github/scripts/maintainer_approval.py aligns gate freshness checks and approval-status reporting to current PR head/target. .github/workflows/review-routing.yml and .github/WORKFLOWS.md update routing trigger/freshness policy, confirming this is review-process orchestration rather than PCCL runtime modules."
+      "reason": "workflow is primary because the substantive behavior changes are to reviewer-routing and approval policy automation, not PCCL runtime modules: .github/scripts/review_automation.py adds typed GraphQL fallback withdrawal, classification freshness gating by PR/head/target, patch-omission handling, and invitation resync rules; .github/scripts/maintainer_approval.py rewrites current-classification validity and gate-details output; .github/workflows/review-routing.yml changes edited-event routing conditions. These are contribution/review workflow contracts owned by workflow."
     },
-    "run_number": 85
+    "run_number": 86
   },
   "reviewers": {
     "workflow": 333277982
