@@ -1,17 +1,17 @@
 {
   "classification": {
     "base_sha": "b98c56cb64ffcb14d72308aacafde9e025364d24",
-    "head_sha": "a678ffc557d9f21537052f6561a664e73a85d5dd",
-    "input_fingerprint": "df52c6a5cf2353e4986586c611059716ceaa5ba76cbf4cb3754f4e550f04d077",
+    "head_sha": "cb837b82eec811dafeac08e6f5d9efc69b8f2743",
+    "input_fingerprint": "b696772b283061a8460dd3fc47ed70e46a2193d0d5142e57fd6039958456a3d1",
     "pr_number": 253,
     "proposal": {
       "additional_modules": [],
       "modules": [
         "workflow"
       ],
-      "reason": "Main change is to reviewer-routing/review-gate behavior, owned by workflow: .github/scripts/review_automation.py changes classification freshness keys (pr/head/base_ref), excludes title/body from routing fingerprints and snapshot checks, allows patch_omitted fallback, and adds typed GraphQL withdrawal logic for pending review requests; .github/scripts/maintainer_approval.py aligns gate staleness checks to PR head/target only; .github/workflows/review-routing.yml skips title/body-only edited events. These are review policy/automation contract updates, not PCCL runtime modules or CI test orchestration."
+      "reason": "workflow is primary because the substantive behavior changes are in review/approval automation: .github/scripts/review_automation.py adds typed GraphQL fallback for reviewer withdrawal, revalidates PR snapshot/fingerprints before invite updates, and allows per-file patch omission with manual-review notice; .github/scripts/maintainer_approval.py changes classification freshness checks to PR/head/base_ref and rewrites gate details formatting; .github/workflows/review-routing.yml skips title/body-only edited events. These are reviewer-routing and gate-policy mechanics, not PCCL runtime module behavior."
     },
-    "run_number": 82
+    "run_number": 84
   },
   "reviewers": {
     "workflow": 333277982
