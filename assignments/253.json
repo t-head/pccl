@@ -1,17 +1,17 @@
 {
   "classification": {
     "base_sha": "b98c56cb64ffcb14d72308aacafde9e025364d24",
-    "head_sha": "c10124e948143c4398204663dba4854e8725573a",
-    "input_fingerprint": "66444de5143fb4ffe736c61ec6a04168db1ab7ae7355951b52e04de0c16f1778",
+    "head_sha": "f8ba8a8b8d3898df2fc65f1635e9b04060d10891",
+    "input_fingerprint": "db7c20eba1b251622f989d0b8747ea3312a9c3c56b72ad03474fe76ecb4bc348",
     "pr_number": 253,
     "proposal": {
       "additional_modules": [],
       "modules": [
         "workflow"
       ],
-      "reason": "workflow is primary because the substantive behavior changes are to reviewer-routing and approval policy automation, not PCCL runtime modules: .github/scripts/review_automation.py adds typed GraphQL fallback withdrawal, classification freshness gating by PR/head/target, patch-omission handling, and invitation resync rules; .github/scripts/maintainer_approval.py rewrites current-classification validity and gate-details output; .github/workflows/review-routing.yml changes edited-event routing conditions. These are contribution/review workflow contracts owned by workflow."
+      "reason": "Primary change is review-routing policy/automation behavior, owned by workflow: .github/scripts/review_automation.py adds typed GraphQL reviewer-withdrawal fallback (withdraw_review_requests/pending_review_requests), patch-omission handling, and freshness/fingerprint gating updates; .github/scripts/maintainer_approval.py switches gate validity to PR head/target classification state; .github/scripts/reviewer_api.py adds GraphQL API/error plumbing; and .github/workflows/review-routing.yml changes routing trigger conditions for edited events. These are contribution/review workflow contracts, not PCCL runtime modules."
     },
-    "run_number": 86
+    "run_number": 87
   },
   "reviewers": {
     "workflow": 333277982
