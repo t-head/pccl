@@ -1,17 +1,17 @@
 {
   "classification": {
     "base_sha": "b98c56cb64ffcb14d72308aacafde9e025364d24",
-    "head_sha": "a8e11fed0271c816634e5aef059e306e7b57e4fb",
-    "input_fingerprint": "03d55b25ea766337433aaf6683138d05184610b4b9fd8880967f572848a22818",
+    "head_sha": "16c1bc2fc173aea98803caf2ccc0406f0f3ab13d",
+    "input_fingerprint": "4474afc6f39d5f57de23756861e52fe633c51fb8c678c0905a74e986eda64871",
     "pr_number": 253,
     "proposal": {
       "additional_modules": [],
       "modules": [
         "workflow"
       ],
-      "reason": "review_automation.py and maintainer_approval.py implement the core behavior change: reviewer-withdrawal fallback (REST 422 -> typed GraphQL replacement preserving User/Bot/Team requests), classification freshness keyed to PR head/target, and updated gate/routing decisions; this directly changes review-assignment policy and automation logic, which is the workflow module\u2019s ownership. Supporting evidence includes review-routing.yml event gating for edited actions and WORKFLOWS.md/SKILL.md policy documentation aligned to the same review-routing behavior, while no independent PCCL runtime module contract is changed."
+      "reason": "review_automation.py and maintainer_approval.py implement the core behavioral changes to reviewer-routing policy (typed withdrawal fallback via GraphQL, classification freshness tied to PR head/target, and cross-module approval coverage rules), with matching policy/orchestration updates in .github/workflows/review-routing.yml and .github/WORKFLOWS.md; this is contribution/review workflow logic, so workflow is the primary and only substantive module."
     },
-    "run_number": 89
+    "run_number": 91
   },
   "reviewers": {
     "workflow": 333277982
