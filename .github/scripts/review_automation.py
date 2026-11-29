@@ -223,11 +223,10 @@ def review_requirements(pr, record, roster, required):
     for module, entry in roster["modules"].items():
         reviewers = required.intersection(entry["reviewers"])
         maintainer = entry["maintainer"] in required
-        if not reviewers and not maintainer and module not in modules:
+        if not reviewers and not maintainer and module not in affected:
             continue
         roles = set()
-        if reviewers or (module in affected and author in entry["reviewers"] and
-                         (module not in modules[1:] or len(entry["reviewers"]) == 1)):
+        if reviewers:
             roles.add("Reviewer")
         if maintainer or (module in affected and entry["maintainer"] == author):
             roles.add("Maintainer")
@@ -255,7 +254,7 @@ def invite(api, pr, recommendation, roster, skill):
     publish_status(api, pr["head"]["sha"], "pending", UPDATE_PENDING)
     try:
         record = {"classification": recommendation, "reviewers": select_reviewers(
-            modules, roster["modules"], previous["reviewers"], latest, pr["user"]["id"], modules[1:])}
+            modules, roster["modules"], previous["reviewers"], latest, pr["user"]["id"])}
         reviewer_state.save_review_state(api, number, previous, record, latest, revision)
         summary, invited = sync_invitations(api, pr, record, roster)
         notify_modules(api, pr, record, roster, invited)
@@ -454,18 +453,17 @@ def required_reviewers(pr, roster, history):
     return (required & members) - {pr["user"]["id"]}
 
 
-def select_reviewers(modules, module_roster, current, latest, author, secondary_modules):
+def select_reviewers(modules, module_roster, current, latest, author):
     """Keep saved choices while they remain eligible default invitees."""
     assignments = dict(current)
     for module in modules:
         candidates = module_roster[module]["reviewers"]
-        if author in candidates and (module not in secondary_modules or len(candidates) == 1):
-            assignments.pop(module, None)
-        elif current.get(module) not in candidates or current.get(module) == author:
+        if current.get(module) not in candidates or current.get(module) == author:
             reviewer = next_reviewer(candidates, latest.get(module), author)
             if reviewer is None:
-                raise ValueError(f"No Reviewer other than the PR author for {module}; update modules.json")
-            assignments[module] = reviewer
+                assignments.pop(module, None)
+            else:
+                assignments[module] = reviewer
     return assignments
 
 

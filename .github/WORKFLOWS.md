@@ -71,12 +71,12 @@ When an open PR targeting `main` or `release/*` is ready for review, the bot's
 other affected modules, and a link to [Module members](skills/pccl-review-assignment/modules.json).
 It mentions the assigned invitees as `@login, please review as **Reviewer**` or
 `**Maintainer**` for their module, omitting author exemptions and manually cancelled invitations.
-PCCL invites the primary module's Maintainer unless they are the PR author. If the author
-is in that module's Reviewer list, the Reviewer role is exempt and no replacement Reviewer
-is selected, even when other candidates exist. Otherwise, PCCL invites a rotating Reviewer.
-For the secondary module, PCCL invites a rotating non-author Reviewer unless the author is
-its sole Reviewer. If the secondary module has other candidates, author membership does
-not waive the invitation. Automatic invitations work for forks too; external authors do
+PCCL invites the primary module's Maintainer unless they are the PR author, and a rotating
+non-author Reviewer for each primary or secondary module. Reviewer authors are not exempt;
+the rotation skips the author and selects another candidate. If the author is the only
+Reviewer candidate, that invitation slot remains empty without counting as an exemption.
+If the remaining invitations do not meet the gate's minimum coverage, manually invite
+another listed non-author. Automatic invitations work for forks too; external authors do
 not need permission to invite people in the upstream repository.
 
 ### If the assignment needs adjusting
@@ -117,13 +117,22 @@ At least one non-author module member must remain invited, and every required re
 must have a valid **Approve** for the current HEAD.
 Comments are not approvals, and dismissed, changes-requested or old-commit verdicts do
 not satisfy the gate. Gate **Details** identifies the people whose approvals are missing.
-At least one module must have both a Reviewer and its Maintainer in the required set.
-An author's own role in a classified affected module can satisfy that coverage without
-an invitation or approval vote. Primary-module Reviewer membership qualifies even when
-other candidates exist; secondary-module Reviewer membership qualifies only when the
-author is its sole Reviewer. Membership in an unrelated module does not create an author
-exemption for that module. One person's approval covers all their listed roles, but
-does not waive another person's invitation.
+The required set, including author exemptions, must include two different people:
+
+- A Maintainer for any module, not necessarily the primary module.
+- At least one other person from [Module members](skills/pccl-review-assignment/modules.json),
+  from any module and in any listed role.
+
+Only an author who is a Maintainer of a classified affected module can satisfy one of
+these places without an invitation or approval vote. Reviewer membership never creates
+an author exemption, even when the author is a module's sole Reviewer. Maintainer membership
+in an unrelated module does not qualify either. One person holding multiple roles still
+counts as one person, and exemptions do not waive anyone else's invitation.
+Without a Maintainer author exemption, two distinct listed non-authors must approve,
+including at least one Maintainer. With that exemption, at least one invited non-author
+must still approve. Manual replacement invitees need not belong to the classified modules,
+so a classification mistake does not force approval from the primary module's Maintainer.
+All required reviewers must approve, not just the minimum pair.
 
 These requirements also apply to the Lead and to Lead-authored PRs; ordinary module
 roles and author exemptions still count. Exceptional merges use GitHub's explicit

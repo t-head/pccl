@@ -74,8 +74,11 @@ def module_approval(api, pr, roster, record, approvals):
         return (False, "Waiting for module classification of the current PR head and target; rerun reviewer routing" +
                 required_summary, {})
     requirements = routing.review_requirements(pr, record, roster, required)
-    if not any({"Reviewer", "Maintainer"} <= roles for roles in requirements.values()):
-        return (False, "Invite a same-module Reviewer and Maintainer; author exemptions count" +
+    if not any("Maintainer" in roles for roles in requirements.values()):
+        return (False, "Invite a module Maintainer; only Maintainer authors are exempt" + required_summary, {})
+    author_exemptions = routing.review_requirements(pr, record, roster, set())
+    if len(required) < 2 and not author_exemptions:
+        return (False, "Invite another module member besides the Maintainer; Reviewer authors are not exempt" +
                 required_summary, {})
     missing = {"Reviewer": {}, "Maintainer": {}, "Invited reviewer": {}}
     for user in sorted(required - approvals):
@@ -97,7 +100,7 @@ def module_approval(api, pr, roster, record, approvals):
     if pending:
         reason = "Awaiting approval:\n\n" + "\n".join(details)
         return False, reason + required_summary, pending
-    return True, "All required reviewers approved the current commit; module coverage satisfied" + required_summary, {}
+    return True, "All required reviewers approved the current commit; approval requirements met" + required_summary, {}
 
 
 def refresh(api, number):
