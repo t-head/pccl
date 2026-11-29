@@ -1,17 +1,17 @@
 {
   "classification": {
     "base_sha": "b98c56cb64ffcb14d72308aacafde9e025364d24",
-    "head_sha": "f8ba8a8b8d3898df2fc65f1635e9b04060d10891",
-    "input_fingerprint": "db7c20eba1b251622f989d0b8747ea3312a9c3c56b72ad03474fe76ecb4bc348",
+    "head_sha": "d43a15fff1354d3fc5db5d2cc7004417ac1d46f0",
+    "input_fingerprint": "177eaa8e1fa55e3398e5cfcca3e42017e56ec89dbf64f3d708a574017609d082",
     "pr_number": 253,
     "proposal": {
       "additional_modules": [],
       "modules": [
         "workflow"
       ],
-      "reason": "Primary change is review-routing policy/automation behavior, owned by workflow: .github/scripts/review_automation.py adds typed GraphQL reviewer-withdrawal fallback (withdraw_review_requests/pending_review_requests), patch-omission handling, and freshness/fingerprint gating updates; .github/scripts/maintainer_approval.py switches gate validity to PR head/target classification state; .github/scripts/reviewer_api.py adds GraphQL API/error plumbing; and .github/workflows/review-routing.yml changes routing trigger conditions for edited events. These are contribution/review workflow contracts, not PCCL runtime modules."
+      "reason": "review_automation.py contains the core functional change: reviewer-routing policy/automation now handles REST 422 withdrawal failures with typed GraphQL replacement (`withdraw_review_requests`/`pending_review_requests`), tolerates per-file patch omission with manual-review notices, and refreshes invitation state before re-requesting reviewers. maintainer_approval.py and review-routing.yml align gate freshness/trigger rules to PR head+target (not title/body metadata), which is review workflow policy behavior rather than runtime PCCL module logic."
     },
-    "run_number": 87
+    "run_number": 88
   },
   "reviewers": {
     "workflow": 333277982
