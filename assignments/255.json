@@ -1,0 +1,19 @@
+{
+  "classification": {
+    "base_sha": "b98c56cb64ffcb14d72308aacafde9e025364d24",
+    "head_sha": "3bb5951f35a04b871766332503ec44ab4fc0ad6e",
+    "input_fingerprint": "455390b9bd07e51bb6e1cde6d9b694f0a4a3cf28f4efb2fb69cb26b0301f2b34",
+    "pr_number": 255,
+    "proposal": {
+      "additional_modules": [],
+      "modules": [
+        "ci"
+      ],
+      "reason": "Main change is CI test-workflow policy: .github/workflows/pccl-daily-full.yml introduces a shared ALLOWED_NODES rule that caps scheduled runs to 1/2/4 while keeping manual defaults/overrides for 8/16, which is CI workflow selection/orchestration behavior. Supporting evidence stays in the same CI scope: .github/xtest/test_daily_smoke.py adds scheduled-vs-manual node-policy assertions and exclusion coverage checks; .github/xtest/MINIMAL_CSV.md and ON_DEMAND_TEST_LISTS.md update CI coverage documentation to match that execution policy."
+    },
+    "run_number": 92
+  },
+  "reviewers": {
+    "ci": 333302477
+  }
+}
