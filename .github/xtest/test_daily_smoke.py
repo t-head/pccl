@@ -196,7 +196,7 @@ class DailySmokeTests(unittest.TestCase):
                           'ucx_perftest', 'p2pBandwidthLatencyTest'):
                 self.assertNotIn(token, row['cmd'])
 
-    def test_daily_resource_policy_excludes_only_16_nodes_exactly(self):
+    def test_manual_resource_policy_keeps_larger_nodes_available(self):
         plan = group_cases.build_plan(FULL_INPUT, 500, allowed_nodes=(1, 2, 4, 8))
         self.assertEqual(sum(len(group['cases']) for group in plan['groups']), 10184)
         self.assertEqual(len(plan['groups']), 28)
@@ -206,11 +206,11 @@ class DailySmokeTests(unittest.TestCase):
                          {1: 5859, 2: 1924, 4: 1691, 8: 710})
         self.assertEqual([(record['nodes'], record['case_count']) for record in plan['exclusions']],
                          [(16, 9)])
-        friday = group_cases.build_plan(FULL_INPUT, 500, allowed_nodes=(1, 2, 4, 8, 16))
-        self.assertEqual(sum(len(group['cases']) for group in friday['groups']), 10193)
-        self.assertEqual(len(friday['groups']), 29)
-        self.assertEqual(friday['exclusions'], [])
-        self.assertEqual(next(group for group in friday['groups'] if group['nodes'] == 16)['rack_policy'],
+        manual = group_cases.build_plan(FULL_INPUT, 500, allowed_nodes=(1, 2, 4, 8, 16))
+        self.assertEqual(sum(len(group['cases']) for group in manual['groups']), 10193)
+        self.assertEqual(len(manual['groups']), 29)
+        self.assertEqual(manual['exclusions'], [])
+        self.assertEqual(next(group for group in manual['groups'] if group['nodes'] == 16)['rack_policy'],
                          'spread')
         cross_rack = {group['nodes']: (group['rack_policy'], group['rack_count'])
                       for group in plan['groups'] if group['cross_rack']}
@@ -235,6 +235,23 @@ class DailySmokeTests(unittest.TestCase):
             group_cases.build_plan(FULL_INPUT, 500, allowed_nodes=(1, 2, 4, 8, 61))
         oversized = group_cases.build_plan(FULL_INPUT, 25, allowed_nodes=(1, 2, 4, 8))
         self.assertGreater(len(oversized['groups']), 256)
+
+    def test_scheduled_resource_policy_excludes_only_groups_larger_than_four_nodes(self):
+        plan = group_cases.build_plan(FULL_INPUT, 500, allowed_nodes=(1, 2, 4))
+        self.assertEqual({group['nodes'] for group in plan['groups']}, {1, 2, 4})
+        self.assertEqual(len(plan['groups']), 25)
+        self.assertEqual(sum(len(group['cases']) for group in plan['groups']), 9474)
+        self.assertEqual([(record['nodes'], record['case_count']) for record in plan['exclusions']],
+                         [(8, 710), (16, 9)])
+        with tempfile.TemporaryDirectory() as temporary:
+            output = Path(temporary) / 'groups'
+            group_cases.write_plan(plan, output, FULL_INPUT)
+            coverage = json.loads((output / 'execution-coverage.json').read_text())
+        self.assertEqual(coverage['allowed_nodes'], [1, 2, 4])
+        self.assertEqual(coverage['total_cases'], coverage['selected_cases'] + coverage['excluded_cases'])
+        self.assertEqual(coverage['excluded_cases'], 719)
+        with self.assertRaisesRegex(ValueError, 'disabled by daily resource policy'):
+            group_cases.build_plan(FULL_INPUT, 500, nodes=8, allowed_nodes=(1, 2, 4))
 
     def test_native_unit_binaries_are_built_into_the_existing_artifact(self):
         text = BUILD_SCRIPT.read_text()
@@ -284,8 +301,6 @@ class DailySmokeTests(unittest.TestCase):
         self.assertNotIn('daily-minimal-csv', text)
         self.assertIn('default: smoke', text)
         self.assertIn('default: 500', text)
-        self.assertIn("ALLOWED_NODES: ${{ inputs.allowed_nodes || (github.event.schedule == '0 14 * * 5' "
-                      "&& '1,2,4,8,16' || '1,2,4,8') }}", text)
         self.assertIn('VALIDATION_NODE_SELECTOR: board-type=ZW-M890P,nic-type=cx8', text)
         self.assertIn('execution-coverage.json', text)
         self.assertIn('Unexpected or out-of-policy result groups', text)
@@ -406,7 +421,9 @@ class DailySmokeTests(unittest.TestCase):
                         "    - cron: '0 14 * * 1-4'\n    - cron: '0 14 * * 5'", text)
         self.assertNotIn("- cron: '0 14 * * *'", text)
         self.assertIn("github.event.schedule == '0 14 * * 5'", text)
-        self.assertIn("'1,2,4,8,16'", text)
+        self.assertEqual(text.count('ALLOWED_NODES:'), 1)
+        self.assertIn("\n  ALLOWED_NODES: ${{ github.event_name == 'schedule' "
+                      "&& '1,2,4' || inputs.allowed_nodes || '1,2,4,8' }}", text)
         self.assertIn('allowed_nodes:', text)
         self.assertIn('Manual runs default to 1,2,4,8; enter 1,2,4,8,16 to include 16-node cases.', text)
         self.assertIn(

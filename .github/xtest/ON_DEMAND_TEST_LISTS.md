@@ -84,9 +84,9 @@ The workflow supports two `workflow_dispatch` choices:
 
 - `smoke`: four Cases in one execution group, including one collective and one
   graph native unit Case.
-- `full`: all 10,203 daily Cases in 35 Suites. The current
-  1/2/4/8-node resource policy selects 10,194 Cases in 28 groups and records
-  only the 9 sixteen-node Cases as excluded. Two-rack Suites are isolated from
+- `full`: all 10,203 M890P daily Cases in 35 Suites before filtering. The
+  scheduled 1/2/4-node policy selects 9,484 Cases in 25 M890P groups and records
+  719 eight- or sixteen-node Cases as excluded. Two-rack Suites are isolated from
   ordinary same-resource Suites and use `rack_policy: spread` with
   `rack_count: 2`. Ordinary M890P multi-node groups use `rack_policy: same`
   for automatic same-rack placement. OAM-810E has no rack constraint.
@@ -135,11 +135,10 @@ the result artifact retains it in `groups.json` and `daily-summary.json`.
 This is the requested allocation, not a claim that pending Pods received devices.
 
 The 22:00 Asia/Shanghai schedule selects `full`, which uses the same JSON
-generation path as manual dispatch. Monday-Thursday allows 1/2/4/8 nodes and
-selects 10,194 Cases in 28 groups with 9 exclusions. Friday allows 1/2/4/8/16
-nodes and selects all 10,203 Cases in 29 groups. Manual dispatch keeps the
-weekday default unless `allowed_nodes` is explicitly overridden. No legacy
-daily CSV dataset remains.
+generation path as manual dispatch. Every scheduled run (Monday through Friday)
+allows only 1/2/4 nodes. The dual-platform selection has 17,160 Cases in 50 groups
+with 719 exclusions. Manual dispatch defaults to 1/2/4/8 nodes and can opt in to
+16 nodes with `allowed_nodes`. No legacy daily CSV dataset remains.
 
 The per-group `cluster-run` queue-and-execution timeout is 1,440 minutes
 (24 hours) for the Monday-Thursday schedule and 2,880 minutes (48 hours) for the

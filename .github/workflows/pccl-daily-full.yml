@@ -80,6 +80,8 @@ env:
   # accepted rather than worked around, because pinning pccl-tests here would validate a new branch
   # against mainline tests.
   PCCL_TESTS_BRANCH: ${{ github.ref_name }}
+  # Use the same node policy for grouping and reconciliation.
+  ALLOWED_NODES: ${{ github.event_name == 'schedule' && '1,2,4' || inputs.allowed_nodes || '1,2,4,8' }}
   REQUESTED_EXECUTION_TIMEOUT_MINUTES: ${{ github.event_name == 'workflow_dispatch' && format('{0}', inputs.execution_timeout_minutes) || (github.event.schedule == '0 14 * * 5' && 2880 || 1440) }}
 
 jobs:
@@ -173,7 +175,6 @@ jobs:
           PLATFORM: ${{ inputs.platform || 'all' }}
           SUITE: ${{ inputs.suite || '' }}
           CARDS_PER_NODE: ${{ format('{0}', inputs.cards_per_node) }}
-          ALLOWED_NODES: ${{ inputs.allowed_nodes || (github.event.schedule == '0 14 * * 5' && '1,2,4,8,16' || '1,2,4,8') }}
           EXECUTION_TIMEOUT_MINUTES: ${{ env.REQUESTED_EXECUTION_TIMEOUT_MINUTES }}
           PCCL_TESTS_REVISION: ${{ steps.pccl-tests.outputs.sha }}
           PCCL_TESTS_BRANCH: ${{ steps.pccl-tests.outputs.branch }}
@@ -997,7 +998,6 @@ jobs:
     if: always()
     env:
       HPN_SDK_URL: ${{ needs.prepare.outputs.hpn_sdk_url }}
-      ALLOWED_NODES: ${{ inputs.allowed_nodes || (github.event.schedule == '0 14 * * 5' && '1,2,4,8,16' || '1,2,4,8') }}
     runs-on: k8s-runner-group-cpu-thead
     container:
       image: ghcr.io/actions/actions-runner:latest
