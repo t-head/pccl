@@ -68,7 +68,7 @@ results permissions are not narrowed by this repair.
 
 When an open PR targeting `main` or `release/*` is ready for review, the bot's
 **Review modules** comment lists the primary module, a secondary module if present,
-other affected modules, and a link to the [full roster](skills/pccl-review-assignment/modules.json).
+other affected modules, and a link to [Module members](skills/pccl-review-assignment/modules.json).
 It mentions the assigned invitees as `@login, please review as **Reviewer**` or
 `**Maintainer**` for their module, omitting author exemptions and manually cancelled invitations.
 PCCL invites the primary module's Maintainer unless they are the PR author. If the author
@@ -122,7 +122,7 @@ An author's own role in a classified affected module can satisfy that coverage w
 an invitation or approval vote. Primary-module Reviewer membership qualifies even when
 other candidates exist; secondary-module Reviewer membership qualifies only when the
 author is its sole Reviewer. Membership in an unrelated module does not create an author
-exemption for that module. One person's approval covers all roster roles they hold, but
+exemption for that module. One person's approval covers all their listed roles, but
 does not waive another person's invitation.
 
 These requirements also apply to the Lead and to Lead-authored PRs; ordinary module
@@ -184,10 +184,31 @@ and default rotation choices. The [classification prompt](skills/pccl-review-ass
 selects at most two modules in priority order, without a line-count threshold. Keep each
 module's Maintainer separate from its Reviewer list.
 
-When deploying this policy to `main`, let in-flight updates finish, then run
-`gh workflow run review-routing.yml --ref main -f pr_number=NUMBER` for each open,
-ready PR targeting `main` or `release/*`. Existing invitation history becomes authoritative.
+The gate checks saved classification freshness using the PR number and current HEAD,
+plus the target branch name when present in the saved record. Older records without
+that name retain their saved modules and need no refresh solely for the missing field.
+Changes to the classification prompt, module descriptions, PR title or description,
+or the target branch tip do not invalidate the classification. PR pushes and target
+branch changes trigger routing; title-only and description-only edits do not.
+Records with a target branch reject a changed target.
+
+Before saving assignments, routing rechecks the complete file list, available patches,
+PR identity, HEAD, target branch and classification policy. Title and description edits
+or an advancing target tip with an unchanged diff do not discard an in-flight classification.
+An incomplete individual patch is omitted with a manual-review notice; an incomplete
+file list still stops routing. During invitation updates, HEAD, base SHA, target and
+PR lifecycle changes still stop the update rather than applying an outdated plan.
+
+To refresh an invalid saved classification for an open, ready PR targeting `main` or
+`release/*`, run `gh workflow run review-routing.yml --ref main -f pr_number=NUMBER`.
+Also refresh a saved classification that still passes the freshness check if:
+
+- The target branch advances and changes the PR diff without a new PR commit.
+- A PR whose saved classification lacks the target branch name is retargeted, but
+  automatic routing fails.
+
+No manual rerun is needed if routing has already succeeded for the changed diff or target.
 After successfully publishing the concise module summary, routing removes its old
 per-person assignment notices.
-Check the invited people and wait for the new gate verdict before merging. The same
-command refreshes an invalid saved classification.
+Wait for routing to succeed, check the invited people and wait for the new gate verdict
+before merging.

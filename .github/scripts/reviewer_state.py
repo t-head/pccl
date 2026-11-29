@@ -12,7 +12,7 @@ STATE_README = """# PCCL review assignments
 
 Reviewer choices and rotation are committed together before new invitations. Retries reuse those choices.
 Required reviewers and manual cancellations are reconstructed from GitHub's invitation timeline.
-Only trusted reviewer-routing automation and authorized maintainers may write this branch. Maintain the roster
+Only trusted reviewer-routing automation and authorized maintainers may write this branch. Maintain the module member list
 in .github/skills/pccl-review-assignment/modules.json on main. Keep this branch
 separate; do not merge or rebase it onto main.
 """
@@ -25,6 +25,9 @@ def read_state_file(api, revision, path, optional=False):
         if optional and error.status == 404:
             return None
         raise
+    if file.get("encoding") == "none":
+        # Contents omits large files; the blob SHA pins the same content across branch updates.
+        file = api.request("GET", f"/git/blobs/{file['sha']}")
     if file.get("encoding") != "base64":
         raise ValueError(f"Cannot read review state: {path}")
     record = json.loads(base64.b64decode(file["content"]))
