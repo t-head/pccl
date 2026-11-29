@@ -382,6 +382,31 @@ class PlatformCasesTests(unittest.TestCase):
             self.assertEqual(sum(row['case_count'] for row in manifest), 17870)
             self.assertEqual({row['platform'] for row in manifest}, {'m890p', 'oam810e_eic'})
 
+            # Use the same workflow-derived full inputs for the scheduled policy,
+            # including both platforms and the newer lifecycle family.
+            scheduled = group_cases.build_plan(root / 'input', 500, allowed_nodes=(1, 2, 4))
+            group_cases.write_plan(scheduled, root / 'scheduled', root / 'input')
+            scheduled_manifest = json.loads((root / 'scheduled/groups.json').read_text(encoding='utf-8'))
+            coverage = json.loads((root / 'scheduled/execution-coverage.json').read_text(encoding='utf-8'))
+            self.assertEqual(coverage['allowed_nodes'], [1, 2, 4])
+            self.assertEqual(coverage['total_cases'], 17879)
+            self.assertEqual(coverage['selected_cases'], 17160)
+            self.assertEqual(coverage['selected_groups'], 50)
+            self.assertEqual(coverage['excluded_cases'], 719)
+            self.assertEqual({row['nodes'] for row in scheduled_manifest}, {1, 2, 4})
+            scheduled_totals = Counter()
+            for row in scheduled_manifest:
+                scheduled_totals[row['platform']] += row['case_count']
+            self.assertEqual(scheduled_totals, {'m890p': 9484, 'oam810e_eic': 7676})
+            self.assertEqual([(row['platform'], row['nodes'], row['case_count'], row['reason'])
+                              for row in coverage['exclusions']],
+                             [('m890p', 8, 710, 'disabled by daily resource policy'),
+                              ('m890p', 16, 9, 'disabled by daily resource policy')])
+            expected_keys = {tuple(key) for row in manifest if row['nodes'] <= 4 for key in row['case_keys']}
+            scheduled_keys = {tuple(key) for row in scheduled_manifest for key in row['case_keys']}
+            self.assertEqual(scheduled_keys, expected_keys)
+            self.assertEqual(len(scheduled_keys), 17160)
+
     def test_smoke_cli_grouping_matches_documented_platform_counts(self):
         workflow = (ROOT.parents[1] / '.github/workflows/pccl-daily-full.yml').read_text()
         with tempfile.TemporaryDirectory() as temporary:

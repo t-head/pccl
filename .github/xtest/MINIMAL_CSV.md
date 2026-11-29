@@ -184,9 +184,9 @@ empty. Generated CSV is a temporary prepare artifact, not a maintained input.
 The Monday-Friday 22:00 Asia/Shanghai schedule executes only 1/2/4-node groups.
 For M890P, this selects 9,484 Cases in 25 groups and excludes 719 Cases with
 8 or 16 nodes. Manual dispatch defaults to 1/2/4/8 nodes and can opt in to
-16 nodes with `allowed_nodes`. Excluded Cases remain in the export and are
-listed as `EXCLUDED_BY_POLICY` in `execution-coverage.json`, never as passed
-or skipped tests.
+16 nodes with `allowed_nodes`. Excluded Cases remain in the export.
+`execution-coverage.json` records them in `exclusions` with the reason
+`disabled by daily resource policy`; they are not passed or skipped tests.
 
 The Monday-Thursday schedule allows each execution group 1,440 minutes
 (24 hours) for queueing and execution. Friday cron allows 2,880 minutes
