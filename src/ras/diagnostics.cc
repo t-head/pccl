@@ -60,10 +60,10 @@ static const struct rasDiagnosticsReporter rasDiagnosticsNoopReporter = {rasDiag
 
 // Dispatcher table for diagnostics checks. Each entry binds the stable request id
 // to the local collection and summary callbacks for that check.
-// Run CommState first so environment collection errors cannot suppress the local dump.
 static const struct rasDiagnosticsCheck rasDiagnosticsChecks[RAS_DIAG_CHECK_COUNT] = {
-  {RAS_DIAG_CHECK_COMM_STATE, rasDiagnosticsCommStateCollectLocal, rasDiagnosticsCommStateSummarize},
+  {RAS_DIAG_CHECK_PPU_MODEL, rasDiagnosticsPpuModelCollectLocal, rasDiagnosticsPpuModelSummarize},
   {RAS_DIAG_CHECK_NCCL_ENV, rasDiagnosticsNcclEnvCollectLocal, rasDiagnosticsNcclEnvSummarize},
+  {RAS_DIAG_CHECK_COMM_STATE, rasDiagnosticsCommStateCollectLocal, rasDiagnosticsCommStateSummarize},
 };
 
 static ncclResult_t rasDiagnosticsSummarizePeerPayloads(
@@ -218,7 +218,11 @@ static ncclResult_t rasDiagnosticsCollectLocalPeerPayload(const struct rasDiagno
   peerHeader.payloadBytes = sizeof(peerHeader);
   NCCLCHECKGOTO(rasDiagnosticsAppendData(&payload, &payloadBytes, &peerHeader, sizeof(peerHeader)), ret, fail);
 
+  // Run CommState first so other collection errors cannot suppress the local dump.
+  NCCLCHECKGOTO(rasDiagnosticsAppendCheckPayload(baseCtx, rasDiagnosticsChecks[RAS_DIAG_CHECK_COMM_STATE],
+                                               &payload, &payloadBytes), ret, fail);
   for (const struct rasDiagnosticsCheck& tableCheck : rasDiagnosticsChecks) {
+    if (tableCheck.id == RAS_DIAG_CHECK_COMM_STATE) continue;
     NCCLCHECKGOTO(rasDiagnosticsAppendCheckPayload(baseCtx, tableCheck, &payload, &payloadBytes), ret, fail);
   }
 
@@ -493,7 +497,12 @@ static ncclResult_t rasDiagnosticsSummarizePeerPayloads(const struct rasDiagnost
     offset += peerHeader->payloadBytes;
   }
 
+  // Preserve CommState reporting and persistence before other check summaries.
+  NCCLCHECKGOTO(rasDiagnosticsSummarizeCheck(RAS_DIAG_CHECK_COMM_STATE, baseCtx, reporter,
+                                            combined[RAS_DIAG_CHECK_COMM_STATE].records,
+                                            combined[RAS_DIAG_CHECK_COMM_STATE].recordsBytes), ret, exit);
   for (const struct rasDiagnosticsCheck& tableCheck : rasDiagnosticsChecks) {
+    if (tableCheck.id == RAS_DIAG_CHECK_COMM_STATE) continue;
     rasDiagnosticsCheckId checkId = tableCheck.id;
     int id = (int)checkId;
     const char* records = combined[id].records;
