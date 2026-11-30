@@ -1,17 +1,17 @@
 {
   "classification": {
     "base_sha": "9f9dd37eba158ed1b5c1b30ee5133b0a53749c25",
-    "head_sha": "a2895ced299063c93ec10695e8a7abced0a5df28",
-    "input_fingerprint": "4b080018d03a859f186b03cb9b18a4004dbc307eeb708ef403e3c4162fec99ea",
+    "head_sha": "383e37949696cc0adf5500d8ed5cc823602cca14",
+    "input_fingerprint": "8a2d9c9b74dc8d1e53d17f5be8e5ed387d4a56e0892f9f7270fde5eea5a236a2",
     "pr_number": 263,
     "proposal": {
       "additional_modules": [],
       "modules": [
         "device-topology"
       ],
-      "reason": "Main change is in topology path computation and NIC-affinity classification, which directly fits device-topology scope. Evidence: src/graph/paths.cc updates ncclTopoComputePaths to run ncclTopoAdjustSystem() after NET path construction and before PXN/GDR eligibility checks, then changes proxy selection to allow PATH_PHBH only when no same-host GPU has PATH_PXB to the NIC. This is a substantive change to path-type interpretation and reachability policy used for communication-path decisions, not an independent change to network backend/proxy implementation or scheduling contracts."
+      "reason": "Main functional change is NIC-path and affinity handling for PXN eligibility in src/graph/paths.cc: it now computes all NIC paths first, calls ncclTopoAdjustSystem() before PXN/GDR decisions, and updates PHBH/PXB proxy fallback rules (allowPhbh/canProxyNet) during path-based proxy selection. This is owned by device-topology because it changes path classification/reachability logic, while no independent graph-search, transport, or network-module implementation/ABI change is present."
     },
-    "run_number": 106
+    "run_number": 116
   },
   "reviewers": {
     "device-topology": 335834228
