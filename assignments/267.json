@@ -1,17 +1,17 @@
 {
   "classification": {
     "base_sha": "9f9dd37eba158ed1b5c1b30ee5133b0a53749c25",
-    "head_sha": "ee33778740256e1cd8f714e2c7737720d58ee744",
-    "input_fingerprint": "15d12058cb754fa2fbaf2fe623473cb8fe62302ab7dfa1fd827fb786fcfedd0a",
+    "head_sha": "0c52ccb3f7c474b2706512ba18ffec998b1ac645",
+    "input_fingerprint": "52c696a6c7b705eb3dddf7461dd1e001a49bf00b46d7ab50a276b141202b28c5",
     "pr_number": 267,
     "proposal": {
       "additional_modules": [],
       "modules": [
         "copy-engine"
       ],
-      "reason": "Main functional change is CE/DMA execution support for Broadcast, owned by copy-engine. Evidence: src/ce_coll.cc adds pcclCeBroadcast() (batch CE ops to root/local peers via ncclDevrGetLsaRankPtr), enables ncclFuncBroadcast in CE capability/partition checks, and wires Broadcast into ncclLaunchCeColl dispatch. The src/misc/argcheck.cc Broadcast registration check update and src/enqueue.cc pointer init are supporting safety/validation edits for this feature path, not an independently substantive module contract change."
+      "reason": "Main functional change is adding CE/DMA broadcast execution: src/ce_coll.cc introduces pcclCeBroadcast, wires ncclLaunchCeColl(ncclFuncBroadcast), and extends CE capability/selection paths (pcclCeShouldUseCollective, ncclCeImplemented, ceRankPartitionApplies) plus CE gating parameter CeEnableBroadcast. This is owned by copy-engine because it changes collective transfer submission/synchronization via CE batch ops and peer target writes. Related edits in src/init.cc, src/include/ce_coll.h, src/misc/argcheck.cc, and tests/ce_broadcast are feature wiring/validation for that same CE path, not an independently substantive change to communicator, enqueue, or device-api policy."
     },
-    "run_number": 115
+    "run_number": 128
   },
   "reviewers": {
     "ci": 333302477,
