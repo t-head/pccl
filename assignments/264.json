@@ -1,0 +1,19 @@
+{
+  "classification": {
+    "base_sha": "9f9dd37eba158ed1b5c1b30ee5133b0a53749c25",
+    "head_sha": "87ff838569b0f6ea04f889f2fed5925965ba7fe6",
+    "input_fingerprint": "a762f1b7c3d24983390bff689f4841fa4d595e2416b024c70efff8a0163bf0d1",
+    "pr_number": 264,
+    "proposal": {
+      "additional_modules": [],
+      "modules": [
+        "build"
+      ],
+      "reason": "Main change is build-configuration policy: makefiles/common.mk introduces version-gated C++ standard selection (CXXSTD: c++17 for HGGCRT_VERSION>=13, else c++14) and applies it to both CXXFLAGS and HGFLAGS; makefiles/examples.mk switches example device compilation to the same CXXSTD contract. CI script edits (.github/workflows/scripts/pccl_build.sh, pccl_notsm_build.sh) only pass through --hggcrt_version for this build feature and do not independently change CI test/routing behavior, so build takes priority as the owning module."
+    },
+    "run_number": 111
+  },
+  "reviewers": {
+    "build": 341349555
+  }
+}
