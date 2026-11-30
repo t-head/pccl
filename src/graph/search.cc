@@ -1361,6 +1361,16 @@ ncclResult_t ncclTopoGetNetDev(ncclComm_t comm, int rank, struct ncclTopoGraph* 
             }
           }
         }
+        // No PXB proxy: reuse the relay selected by topology, including PHBH fallback.
+        int g, n;
+        NCCLCHECK(ncclTopoRankToIndex(comm->topo, rank, &g));
+        NCCLCHECK(ncclTopoIdToIndex(comm->topo, NET, netId, &n));
+        int pathType = comm->topo->nodes[GPU].nodes[g].paths[NET][n].type;
+        if (pathType == PATH_PXN || pathType == PATH_PXR) {
+          NCCLCHECK(ncclTopoGetIntermediateRank(comm->topo, rank, netId, proxyRank));
+          if (dev) *dev = netDev;
+          if (id) *id = netId;
+        }
       } else if (pxnLevel == 3) {
         // Try to use balanced proxy for that NIC.
         int g, n;
