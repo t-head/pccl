@@ -60,10 +60,17 @@ static const struct rasDiagnosticsReporter rasDiagnosticsNoopReporter = {rasDiag
 
 // Dispatcher table for diagnostics checks. Each entry binds the stable request id
 // to the local collection and summary callbacks for that check.
-// Run CommState first so environment collection errors cannot suppress the local dump.
+// Run CommState first so other collection errors cannot suppress the local dump.
 static const struct rasDiagnosticsCheck rasDiagnosticsChecks[RAS_DIAG_CHECK_COUNT] = {
   {RAS_DIAG_CHECK_COMM_STATE, rasDiagnosticsCommStateCollectLocal, rasDiagnosticsCommStateSummarize},
   {RAS_DIAG_CHECK_NCCL_ENV, rasDiagnosticsNcclEnvCollectLocal, rasDiagnosticsNcclEnvSummarize},
+  {RAS_DIAG_CHECK_PPU_MODEL, rasDiagnosticsPpuModelCollectLocal, rasDiagnosticsPpuModelSummarize},
+  {RAS_DIAG_CHECK_HGGC_DRIVER_VERSION, rasDiagnosticsHggcDriverVersionCollectLocal,
+   rasDiagnosticsHggcDriverVersionSummarize},
+  {RAS_DIAG_CHECK_SYSTEM_DRIVER_VERSION, rasDiagnosticsSystemDriverVersionCollectLocal,
+   rasDiagnosticsSystemDriverVersionSummarize},
+  {RAS_DIAG_CHECK_HGGC_RUNTIME_VERSION, rasDiagnosticsHggcRuntimeVersionCollectLocal,
+   rasDiagnosticsHggcRuntimeVersionSummarize},
 };
 
 static ncclResult_t rasDiagnosticsSummarizePeerPayloads(

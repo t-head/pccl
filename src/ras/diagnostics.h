@@ -20,6 +20,10 @@ struct pcclComm;
 typedef enum {
   RAS_DIAG_CHECK_COMM_STATE = 0,
   RAS_DIAG_CHECK_NCCL_ENV,
+  RAS_DIAG_CHECK_PPU_MODEL,
+  RAS_DIAG_CHECK_HGGC_DRIVER_VERSION,
+  RAS_DIAG_CHECK_SYSTEM_DRIVER_VERSION,
+  RAS_DIAG_CHECK_HGGC_RUNTIME_VERSION,
 
   // Must remain last. Add new check IDs above this sentinel and add the corresponding dispatch table entry.
   RAS_DIAG_CHECK_COUNT
