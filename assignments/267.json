@@ -1,18 +1,17 @@
 {
   "classification": {
     "base_sha": "9f9dd37eba158ed1b5c1b30ee5133b0a53749c25",
-    "head_sha": "44f4c53fa31b04f98b77bf0e186021e86398c7a2",
-    "input_fingerprint": "1a70ec6b63d2b4bf5b9f3e66668431b0cd57d2e424b561dc9f7b6ab5686bbe19",
+    "head_sha": "ee33778740256e1cd8f714e2c7737720d58ee744",
+    "input_fingerprint": "15d12058cb754fa2fbaf2fe623473cb8fe62302ab7dfa1fd827fb786fcfedd0a",
     "pr_number": 267,
     "proposal": {
       "additional_modules": [],
       "modules": [
-        "copy-engine",
-        "ci"
+        "copy-engine"
       ],
-      "reason": "copy-engine is primary: src/ce_coll.cc adds CE broadcast as a new CE/DMA execution path (ncclFuncBroadcast enablement, new pcclCeBroadcast peer batch transfers, and launch dispatch in ncclLaunchCeColl), with coupled safety gating in src/misc/argcheck.cc for broadcast symmetric-window checks. ci is secondary because there is an independently substantive CI/runtime-orchestration change set: .github/workflows/pccl-daily-full.yml and source-sanity.yml add dual-platform execution and HPN SDK selection/propagation, while tests/xtest/run_cases.py, group_cases.py, platform_cases.py, generate_pr_cases.py, and performance_report.py change platform case generation, allocation/mapping, execution, reconciliation, and reporting contracts."
+      "reason": "Main functional change is CE/DMA execution support for Broadcast, owned by copy-engine. Evidence: src/ce_coll.cc adds pcclCeBroadcast() (batch CE ops to root/local peers via ncclDevrGetLsaRankPtr), enables ncclFuncBroadcast in CE capability/partition checks, and wires Broadcast into ncclLaunchCeColl dispatch. The src/misc/argcheck.cc Broadcast registration check update and src/enqueue.cc pointer init are supporting safety/validation edits for this feature path, not an independently substantive module contract change."
     },
-    "run_number": 114
+    "run_number": 115
   },
   "reviewers": {
     "ci": 333302477,
