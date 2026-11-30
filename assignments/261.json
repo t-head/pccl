@@ -1,0 +1,21 @@
+{
+  "classification": {
+    "base_sha": "9f9dd37eba158ed1b5c1b30ee5133b0a53749c25",
+    "head_sha": "7637e736b5cc0b335880bdde1d175ba120f3c146",
+    "input_fingerprint": "3af8721b026cc4194a54eb2066bb48e21706a85a1039f93b8fb2c37d9e41c204",
+    "pr_number": 261,
+    "proposal": {
+      "additional_modules": [],
+      "modules": [
+        "gin",
+        "network"
+      ],
+      "reason": "Primary is **gin**: `ext-gin/eic/gin_host_eic.cc`, `ext-gin/eic/gin_eic.cc`, and `src/include/pccl_device/gin/eic/gin_eic.h` add a full EIC GIN backend (plugin entry `pcclGinPlugin_v13`, context/QP setup, MMIO doorbells, segmented MR registration, transfer splitting, signal/counter handling, and device API specializations), which is the main behavior change. Secondary is **network**: `src/transport/net_ib/init.cc` and `src/transport/net_ib/common.h` add `IB_PROVIDER_EIC` and fic2/vsolar provider detection, changing network-provider classification/transport metadata that the new GIN path depends on."
+    },
+    "run_number": 105
+  },
+  "reviewers": {
+    "gin": 262349997,
+    "network": 341353320
+  }
+}
