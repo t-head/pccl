@@ -1,17 +1,17 @@
 {
   "classification": {
     "base_sha": "9f9dd37eba158ed1b5c1b30ee5133b0a53749c25",
-    "head_sha": "87ff838569b0f6ea04f889f2fed5925965ba7fe6",
-    "input_fingerprint": "a762f1b7c3d24983390bff689f4841fa4d595e2416b024c70efff8a0163bf0d1",
+    "head_sha": "34f2ea5237a2918d91b972527087b7dba8ccf910",
+    "input_fingerprint": "476fdde1fc7ba87ed574cea29cb307cdc779095af0d8d2248c011d4cc2eae440",
     "pr_number": 264,
     "proposal": {
       "additional_modules": [],
       "modules": [
         "build"
       ],
-      "reason": "Main change is build-configuration policy: makefiles/common.mk introduces version-gated C++ standard selection (CXXSTD: c++17 for HGGCRT_VERSION>=13, else c++14) and applies it to both CXXFLAGS and HGFLAGS; makefiles/examples.mk switches example device compilation to the same CXXSTD contract. CI script edits (.github/workflows/scripts/pccl_build.sh, pccl_notsm_build.sh) only pass through --hggcrt_version for this build feature and do not independently change CI test/routing behavior, so build takes priority as the owning module."
+      "reason": "Main functional change is build/toolchain standard selection by runtime version: makefiles/hgcc.mk adds HGCC/HGGCRT detection and sets CXXSTD to -std=c++17 for HGGCRT>=3 (else c++14), then makefiles/common.mk, makefiles/examples.mk, tests/unit_test/src/makefiles/common.mk, and ext-kernel/ext-tuner Makefiles consume CXXSTD. build.sh removes --hggcrt_version plumbing and src/Makefile now stamps release.yaml from detected HGGCRT_MAJOR, so the core behavior/contract changed is compilation and packaging configuration owned by build, while CI/script and docs edits are supporting follow-through rather than an independent CI/workflow policy change."
     },
-    "run_number": 111
+    "run_number": 123
   },
   "reviewers": {
     "build": 341349555
