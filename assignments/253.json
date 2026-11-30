@@ -1,17 +1,17 @@
 {
   "classification": {
     "base_sha": "9f9dd37eba158ed1b5c1b30ee5133b0a53749c25",
-    "head_sha": "0eb55114cb5719861f4d447877f373dba64baae0",
-    "input_fingerprint": "9e16f70f5f03ce84c5dbc132a4b0160404b8c3b0e9e9adb1f5b2b539771a2cdf",
+    "head_sha": "d145a1ba490c849e6aa935b5b0b5790df9136544",
+    "input_fingerprint": "5b5269dd43d1afc131e0db40fb6a0c0e621dc676c8184bca115d37d3ec325424",
     "pr_number": 253,
     "proposal": {
       "additional_modules": [],
       "modules": [
         "workflow"
       ],
-      "reason": "The core change is review-routing policy and approval-gate behavior, owned by workflow: .github/scripts/review_automation.py adds saved-classification reuse, pending_run_id durability across HEAD changes, and typed withdrawal fallback (GraphQL user/bot/team handling), while .github/scripts/maintainer_approval.py changes gate rules to cross-module coverage with Maintainer-only author exemptions and current-HEAD approval checks. .github/workflows/review-routing.yml and review-module.yml rewire when classification runs vs invitation sync, confirming this is contribution/review automation rather than CI test orchestration."
+      "reason": "review_automation.py and maintainer_approval.py implement the core behavior change to review-routing policy: resilient reviewer withdrawal (REST 422 Bot/User fallback via typed GraphQL), saved-classification reuse across opened/ready and later PR events, pending_run_id gating of incomplete invitation updates, and updated approval-coverage rules; review-routing.yml/review-module.yml wire these routing/invitation flows. This is workflow-owned review/approval automation, so it takes priority over ci or runtime modules."
     },
-    "run_number": 113
+    "run_number": 121
   },
   "reviewers": {
     "workflow": 333277982
