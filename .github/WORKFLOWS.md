@@ -66,17 +66,21 @@ results permissions are not narrowed by this repair.
 
 ## From review assignment to merge
 
-When an open PR targeting `main` or `release/*` is ready for review, the bot's
-**Review modules** comment lists the primary module, a secondary module if present,
-other affected modules, and a link to the [full roster](skills/pccl-review-assignment/modules.json).
+When a non-draft PR is first opened targeting `main` or `release/*`, PCCL automatically
+classifies it once. Drafts are skipped until they become ready for review; that event
+classifies the PR only if no classification has been saved. Later pushes, reopening,
+target changes, repeated draft-to-ready transitions and automatic workflow retries reuse
+the saved classification rather than running the classifier again.
+The bot's **Review modules** comment lists the primary module, a secondary module if present,
+other affected modules, and a link to [Module members](skills/pccl-review-assignment/modules.json).
 It mentions the assigned invitees as `@login, please review as **Reviewer**` or
 `**Maintainer**` for their module, omitting author exemptions and manually cancelled invitations.
-PCCL invites the primary module's Maintainer unless they are the PR author. If the author
-is in that module's Reviewer list, the Reviewer role is exempt and no replacement Reviewer
-is selected, even when other candidates exist. Otherwise, PCCL invites a rotating Reviewer.
-For the secondary module, PCCL invites a rotating non-author Reviewer unless the author is
-its sole Reviewer. If the secondary module has other candidates, author membership does
-not waive the invitation. Automatic invitations work for forks too; external authors do
+PCCL invites the primary module's Maintainer unless they are the PR author, and a rotating
+non-author Reviewer for each primary or secondary module. Reviewer authors are not exempt;
+the rotation skips the author and selects another candidate. If the author is the only
+Reviewer candidate, that invitation slot remains empty without counting as an exemption.
+If the remaining invitations do not meet the gate's minimum coverage, manually invite
+another listed non-author. Automatic invitations work for forks too; external authors do
 not need permission to invite people in the upstream repository.
 
 ### If the assignment needs adjusting
@@ -117,13 +121,22 @@ At least one non-author module member must remain invited, and every required re
 must have a valid **Approve** for the current HEAD.
 Comments are not approvals, and dismissed, changes-requested or old-commit verdicts do
 not satisfy the gate. Gate **Details** identifies the people whose approvals are missing.
-At least one module must have both a Reviewer and its Maintainer in the required set.
-An author's own role in a classified affected module can satisfy that coverage without
-an invitation or approval vote. Primary-module Reviewer membership qualifies even when
-other candidates exist; secondary-module Reviewer membership qualifies only when the
-author is its sole Reviewer. Membership in an unrelated module does not create an author
-exemption for that module. One person's approval covers all roster roles they hold, but
-does not waive another person's invitation.
+The required set, including author exemptions, must include two different people:
+
+- A Maintainer for any module, not necessarily the primary module.
+- At least one other person from [Module members](skills/pccl-review-assignment/modules.json),
+  from any module and in any listed role.
+
+Only an author who is a Maintainer of a classified affected module can satisfy one of
+these places without an invitation or approval vote. Reviewer membership never creates
+an author exemption, even when the author is a module's sole Reviewer. Maintainer membership
+in an unrelated module does not qualify either. One person holding multiple roles still
+counts as one person, and exemptions do not waive anyone else's invitation.
+Without a Maintainer author exemption, two distinct listed non-authors must approve,
+including at least one Maintainer. With that exemption, at least one invited non-author
+must still approve. Manual replacement invitees need not belong to the classified modules,
+so a classification mistake does not force approval from the primary module's Maintainer.
+All required reviewers must approve, not just the minimum pair.
 
 These requirements also apply to the Lead and to Lead-authored PRs; ordinary module
 roles and author exemptions still count. Exceptional merges use GitHub's explicit
@@ -169,25 +182,51 @@ preview only after the new comment is posted.
 
 ### Maintaining the workflow
 
-[Routing](workflows/review-routing.yml) classifies the patch and passes the result to
-the [invitation workflow](workflows/review-module.yml). Its completion refreshes the
-[gate](workflows/review-gate.yml), including bot requests that do not trigger another
-Actions run. Native [invitation events](workflows/review-command.yml) and
+[Routing](workflows/review-routing.yml) classifies the patch on a non-draft `opened` or
+`ready_for_review` event only when no classification is saved, or on a deliberate manual run,
+then passes the result to the [invitation workflow](workflows/review-module.yml).
+Automatic retries with a saved classification skip both CLI installation and classification,
+and refresh invitations from that record. Later pushes, reopening and target changes
+also reuse the saved record without classifying or advancing rotation.
+Completion refreshes the [gate](workflows/review-gate.yml), including
+bot requests that do not trigger another Actions run. Native [invitation events](workflows/review-command.yml) and
 [review events](workflows/review-event.yml) also refresh the gate without rerunning
 classification or sending invitations. Gate completion triggers the
 [squash preview](workflows/review-squash-preview.yml). PR pushes, edits, draft conversions
 and closures also trigger that workflow directly for cleanup only, without generating a body.
 
 GitHub's invitation timeline is the durable record of required people and explicit
-cancellations, not the pending-request list. The state branch stores only classification
-and default rotation choices. The [classification prompt](skills/pccl-review-assignment/SKILL.md)
-selects at most two modules in priority order, without a line-count threshold. Keep each
-module's Maintainer separate from its Reviewer list.
+cancellations, not the pending-request list. The state branch stores classification,
+default rotation choices and the run ID of any unfinished invitation update. That marker
+is saved before invitations and cleared after synchronization and notification succeed.
+It blocks the gate across pushes; Gate Details links to the routing run to retry.
+The [classification prompt](skills/pccl-review-assignment/SKILL.md) selects at most two modules
+in priority order, without a line-count threshold. Keep each module's Maintainer separate
+from its Reviewer list.
 
-When deploying this policy to `main`, let in-flight updates finish, then run
-`gh workflow run review-routing.yml --ref main -f pr_number=NUMBER` for each open,
-ready PR targeting `main` or `release/*`. Existing invitation history becomes authoritative.
+The gate checks that the saved classification belongs to this PR, and reuses it across
+HEAD and target-branch changes. Approvals still have to match the current HEAD.
+Gate Details distinguishes the classified commit from the current HEAD; the saved reason
+and patch-completeness notices describe that classified commit, not later changes.
+Title-only and description-only edits do not refresh invitations or classify again.
+
+Before saving a new classification, routing rechecks the complete file list, available
+patches, PR identity, HEAD, target branch and classification policy. Title and description
+edits or an advancing target tip with an unchanged diff do not discard an in-flight
+classification. Retrying an invitation job with the same already-saved classification
+reuses its choices without rechecking the original diff, even after HEAD advances.
+An incomplete individual patch is omitted with a manual-review notice; an incomplete
+file list still stops new classifications. During invitation updates, HEAD, base SHA,
+target and PR lifecycle changes still stop the update rather than applying an outdated plan.
+
+To create a missing classification or deliberately refresh it for an open, ready PR
+targeting `main` or `release/*`, run
+`gh workflow run review-routing.yml --ref main -f pr_number=NUMBER`.
+Use this after a failed initial classification or when later changes warrant new module
+coverage. Draft PRs normally receive their first classification automatically when marked
+ready. Otherwise, adjust the invited people in GitHub; pushes and retargeting alone do not
+require a new classification.
 After successfully publishing the concise module summary, routing removes its old
 per-person assignment notices.
-Check the invited people and wait for the new gate verdict before merging. The same
-command refreshes an invalid saved classification.
+Wait for routing to succeed, check the invited people and wait for the new gate verdict
+before merging.

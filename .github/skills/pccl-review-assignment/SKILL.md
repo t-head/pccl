@@ -61,6 +61,7 @@ List the primary module first and the optional secondary module second; use uniq
 Explain the main behavior change, its key implementation, and why its owner takes priority over other candidates.
 Give one brief evidence clause per module in either list, naming a changed file or symbol and the behavior
 or contract that requires its review; for `other`, explain the uncovered scope or uncertainty.
+Use a sentence for a simple reason; for multiple modules or independent points, use Markdown `- ` list items separated by JSON-escaped newlines (`\n`), each naming the module and its supporting evidence. Do not enumerate every changed file or repeat the full patch.
 
 ```json
 {"modules":["workflow"],"additional_modules":[],"reason":"review_automation.py implements the main change to module-based invitation routing, owned by workflow."}
