@@ -1,17 +1,17 @@
 {
   "classification": {
     "base_sha": "9f9dd37eba158ed1b5c1b30ee5133b0a53749c25",
-    "head_sha": "c757abf6f0c5d49df246211226782aeef4a2fa66",
-    "input_fingerprint": "c3a9d677e1c931802fe9663f5db9436998fac34fc01175fcced73a151a5a792a",
+    "head_sha": "0eb55114cb5719861f4d447877f373dba64baae0",
+    "input_fingerprint": "9e16f70f5f03ce84c5dbc132a4b0160404b8c3b0e9e9adb1f5b2b539771a2cdf",
     "pr_number": 253,
     "proposal": {
       "additional_modules": [],
       "modules": [
         "workflow"
       ],
-      "reason": "workflow is primary because the core behavior changes are reviewer-routing and approval-gate policy: .github/scripts/review_automation.py implements saved-classification reuse, pending_run_id durability across HEAD changes, and typed GraphQL fallback for review-request withdrawal; .github/scripts/maintainer_approval.py updates gate criteria and blocks approval when invitation sync is unfinished; .github/workflows/review-routing.yml and review-module.yml rewire when classification runs vs invitation sync. This outweighs other candidates because no PCCL runtime/module implementation or CI test-matrix logic is changed."
+      "reason": "workflow owns the PR\u2019s core behavior changes: .github/scripts/review_automation.py adds saved-classification reuse, pending_run_id durability, typed withdrawal fallback via GraphQL, and invitation-sync gating; .github/scripts/maintainer_approval.py updates approval-policy enforcement and gate summaries; and .github/workflows/review-routing.yml plus review-module.yml rewire opened/ready/sync routing entrypoints. These are review-assignment policy/automation contract changes, not CI test-orchestration or PCCL runtime module changes."
     },
-    "run_number": 109
+    "run_number": 112
   },
   "reviewers": {
     "workflow": 333277982
