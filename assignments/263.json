@@ -9,9 +9,9 @@
       "modules": [
         "device-topology"
       ],
-      "reason": "Main functional change is NIC-path and affinity handling for PXN eligibility in src/graph/paths.cc: it now computes all NIC paths first, calls ncclTopoAdjustSystem() before PXN/GDR decisions, and updates PHBH/PXB proxy fallback rules (allowPhbh/canProxyNet) during path-based proxy selection. This is owned by device-topology because it changes path classification/reachability logic, while no independent graph-search, transport, or network-module implementation/ABI change is present."
+      "reason": "`src/graph/paths.cc` in `ncclTopoComputePaths` changes topology/path behavior: it runs `ncclTopoAdjustSystem(system)` after computing all NIC paths, adds host-local NIC-affinity classification (`allowPhbh`), and updates PXN proxy eligibility (`canProxyNet`) to allow PHBH fallback only when no PXB-affine local GPU exists while keeping certain PHBH endpoints direct. This is a path/affinity and reachability-policy change in topology path computation, so `device-topology` is the primary owner; no separate independent contract/policy change in another catalog module is evidenced by the provided diff."
     },
-    "run_number": 116
+    "run_number": 117
   },
   "reviewers": {
     "device-topology": 335834228
