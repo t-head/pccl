@@ -1,8 +1,8 @@
 {
   "classification": {
     "base_sha": "9f9dd37eba158ed1b5c1b30ee5133b0a53749c25",
-    "head_sha": "7637e736b5cc0b335880bdde1d175ba120f3c146",
-    "input_fingerprint": "f147d472ef145a303f477189f49fd4199efbfd3e43a2c90f0630999982c7e31c",
+    "head_sha": "236b8434195cc905dce2c3a0bc2b7493e5e5de66",
+    "input_fingerprint": "6c06f2a6ea040b310d2ff98db6fbe3a7618fd92d14fc6be34f48da1d1f9d99c4",
     "pr_number": 261,
     "proposal": {
       "additional_modules": [],
@@ -10,9 +10,9 @@
         "gin",
         "network"
       ],
-      "reason": "Main functional change is a new EIC GIN backend: ext-gin/eic/gin_eic.cc and gin_host_eic.cc add plugin init/connect/context, QP/CQ/MMIO handling, error/query paths, and segmented MR registration; src/include/pccl_device/gin/eic/gin_eic.h adds device-side Put/Get/Flush/Wait logic and transfer splitting, which is the core changed behavior owned by gin. Secondary network review is warranted because src/transport/net_ib/common.h and init.cc add IB_PROVIDER_EIC plus fic2/vsolar provider detection, altering shared IB provider classification/selection used beyond this plugin. Makefile/packaging/docs updates are supporting edits for this feature, not independent module behavior changes."
+      "reason": "Primary gin: ext-gin/eic/gin_eic.cc, gin_host_eic.cc, and src/include/pccl_device/gin/eic/gin_eic.h introduce the new GIN_IB_EIC backend (plugin entrypoints, context/QP lifecycle, MR segmentation, transfer/signal/counter device paths), which is the main functional change. Secondary network: src/transport/net_ib/common.h and init.cc add IB_PROVIDER_EIC plus fic2/vsolar provider detection, changing shared net_ib provider classification/connection mapping and requiring network-transport review as an independent contract surface."
     },
-    "run_number": 107
+    "run_number": 110
   },
   "reviewers": {
     "gin": 262349997,
