@@ -1,0 +1,21 @@
+{
+  "classification": {
+    "base_ref": "main",
+    "head_sha": "8fc622d6cc0091e8ec26bfd09b782b9e2808e1e9",
+    "input_fingerprint": "539eb0f58d010cb183078a1a71a04ee8482cc461e5717720905bb43e998e8bab",
+    "omitted_patches": [],
+    "pr_number": 268,
+    "proposal": {
+      "additional_modules": [],
+      "modules": [
+        "ci"
+      ],
+      "reason": ".github/workflows/pccl-daily-full.yml makes the core behavioral change by migrating two nightly job steps from t-head/ppu-scheduler-action to t-head/ci-infra/cluster-run@main (single-pod nnodes: 0 execution retained), and .github/xtest/test_daily_smoke.py correspondingly updates workflow regression checks to enforce the new cluster-run call pattern; this is CI workflow execution/orchestration, not review-policy workflow scope."
+    },
+    "run_number": 138
+  },
+  "pending_run_id": 46465043811,
+  "reviewers": {
+    "ci": 333302477
+  }
+}
