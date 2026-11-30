@@ -2,18 +2,20 @@
   "classification": {
     "base_sha": "9f9dd37eba158ed1b5c1b30ee5133b0a53749c25",
     "head_sha": "45baf771af29177a7a86d67e54ddeb1dd1b32ac3",
-    "input_fingerprint": "21cdf8e74c07875f49b72fae7fd855312e30990f71edde5fddb2b1878c6aa7a4",
+    "input_fingerprint": "88e3a0ceda665b092d8db48eed69e6f6a0c756194108a3f0179c3596fc7001dc",
     "pr_number": 264,
     "proposal": {
       "additional_modules": [],
       "modules": [
-        "build"
+        "build",
+        "ci"
       ],
-      "reason": "Main change is build-configuration behavior: new makefiles/hgcc.mk derives HGGCRT_MAJOR from hgcc/VERSION.txt and sets CXXSTD to -std=c++17 for runtime v3+ (else c++14), then makefiles/common.mk, makefiles/examples.mk, ext-kernel/Makefile, ext-tuner/Makefile, and tests/unit_test/src/makefiles/common.mk consume CXXSTD, changing host/device/example compile flags. build.sh and src/Makefile also remove manual --hggcrt_version plumbing and generate release.yaml hggcrt_version from detected runtime. Workflow script edits (.github/workflows/scripts/pccl_*_build.sh) are supporting CI wiring for this same build-system shift, not a separate module contract."
+      "reason": "Main functional change is build-system policy: makefiles/hgcc.mk introduces runtime/version detection and sets CXXSTD to -std=c++17 for HGGCRT v3+ (else c++14), then makefiles/common.mk, makefiles/examples.mk, ext-kernel/Makefile, ext-tuner/Makefile, tests/unit_test/src/makefiles/common.mk, and build.sh consume CXXSTD and remove manual --hggcrt_version wiring; src/Makefile now emits release.yaml hggcrt_version from detected HGGCRT_MAJOR. This is the core behavior change, so build is primary. Secondary ci is independently substantive because .github/workflows/scripts/pccl_hggcrt13_tar_build.sh and pccl_for_test_hggcrt13_ubuntu24_build.sh enforce a host compiler that accepts -std=c++17 and update CI build invocations/artifacts (including hgcc.mk in test bundle), which changes CI execution policy rather than library runtime logic."
     },
-    "run_number": 136
+    "run_number": 137
   },
   "reviewers": {
-    "build": 341349555
+    "build": 341349555,
+    "ci": 333302477
   }
 }
