@@ -22,6 +22,7 @@ typedef enum {
   RAS_DIAG_CHECK_PPU_MODEL = 0,
   RAS_DIAG_CHECK_HGGC_DRIVER_VERSION,
   RAS_DIAG_CHECK_NCCL_ENV,
+  RAS_DIAG_CHECK_SYSTEM_DRIVER_VERSION,
   // PCCL-specific checks.
   RAS_DIAG_CHECK_COMM_STATE,
   // Must remain last. Add new check IDs above this sentinel and add the corresponding dispatch table entry.

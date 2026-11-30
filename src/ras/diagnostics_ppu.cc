@@ -319,3 +319,43 @@ ncclResult_t rasDiagnosticsHggcDriverVersionSummarize(
                                         sizeof(struct rasDiagnosticsHggcDriverVersionData),
                                         rasDiagnosticsHggcDriverVersionFormat);
 }
+
+// System driver version.
+struct rasDiagnosticsSystemDriverVersionData {
+  char version[RAS_DIAG_DRIVER_VERSION_LEN];
+};
+
+static bool rasDiagnosticsSystemDriverVersionFormat(const void* data, char* buf, size_t bufLen) {
+  const struct rasDiagnosticsSystemDriverVersionData* versionData =
+    (const struct rasDiagnosticsSystemDriverVersionData*)data;
+  if (versionData->version[0] == '\0') snprintf(buf, bufLen, "unavailable via HGML");
+  else snprintf(buf, bufLen, "%.*s", RAS_DIAG_DRIVER_VERSION_LEN, versionData->version);
+  return versionData->version[0] != '\0';
+}
+
+static ncclResult_t rasDiagnosticsSystemDriverVersionFillLocalData(const struct rasDiagnosticsCommSnapshot* comm,
+                                                                   void* checkData) {
+  struct rasDiagnosticsSystemDriverVersionData* versionData = (struct rasDiagnosticsSystemDriverVersionData*)checkData;
+
+  (void)comm;
+  memset(versionData, 0, sizeof(*versionData));
+  if (pcclHgmlSystemGetDriverVersion(versionData->version, sizeof(versionData->version)) != ncclSuccess)
+    memset(versionData, 0, sizeof(*versionData));
+  versionData->version[sizeof(versionData->version) - 1] = '\0';
+  return ncclSuccess;
+}
+
+ncclResult_t rasDiagnosticsSystemDriverVersionCollectLocal(const struct rasDiagnosticsContext* ctx,
+                                                           struct rasDiagnosticsLocalData* data) {
+  NCCLCHECK(rasDiagnosticsCollectLocalRecords(ctx, sizeof(struct rasDiagnosticsSystemDriverVersionData),
+                                              rasDiagnosticsSystemDriverVersionFillLocalData, data));
+  return ncclSuccess;
+}
+
+ncclResult_t rasDiagnosticsSystemDriverVersionSummarize(
+  const struct rasDiagnosticsContext* ctx, const struct rasDiagnosticsReporter* reporter, const char* data, int nData) {
+  (void)ctx;
+  return rasDiagnosticsVersionSummarize(reporter, data, nData, "System driver version",
+                                        sizeof(struct rasDiagnosticsSystemDriverVersionData),
+                                        rasDiagnosticsSystemDriverVersionFormat);
+}
