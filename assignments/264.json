@@ -1,17 +1,17 @@
 {
   "classification": {
     "base_sha": "9f9dd37eba158ed1b5c1b30ee5133b0a53749c25",
-    "head_sha": "34f2ea5237a2918d91b972527087b7dba8ccf910",
-    "input_fingerprint": "476fdde1fc7ba87ed574cea29cb307cdc779095af0d8d2248c011d4cc2eae440",
+    "head_sha": "b2cd6475fa5e2db6006a6a81bc5c6d1fbf76c1f1",
+    "input_fingerprint": "1b7c3e0c63de3413cf6efd756085131184884730119995814c64271f17dbd18f",
     "pr_number": 264,
     "proposal": {
       "additional_modules": [],
       "modules": [
         "build"
       ],
-      "reason": "Main functional change is build/toolchain standard selection by runtime version: makefiles/hgcc.mk adds HGCC/HGGCRT detection and sets CXXSTD to -std=c++17 for HGGCRT>=3 (else c++14), then makefiles/common.mk, makefiles/examples.mk, tests/unit_test/src/makefiles/common.mk, and ext-kernel/ext-tuner Makefiles consume CXXSTD. build.sh removes --hggcrt_version plumbing and src/Makefile now stamps release.yaml from detected HGGCRT_MAJOR, so the core behavior/contract changed is compilation and packaging configuration owned by build, while CI/script and docs edits are supporting follow-through rather than an independent CI/workflow policy change."
+      "reason": "Main functional change is build-configuration logic: makefiles/hgcc.mk adds SDK/runtime detection and selects CXXSTD (-std=c++17 for HGGCRT v3/13+, else c++14), and makefiles/common.mk, makefiles/examples.mk, ext-kernel/Makefile, ext-tuner/Makefile, and tests/unit_test/src/makefiles/common.mk switch compile flags to use that shared CXXSTD. src/Makefile also changes release.yaml hggcrt_version to derive from detected HGGCRT_MAJOR, updating packaging metadata behavior. CI/workflow script edits (.github/workflows/scripts/*, build.sh/docs forwarding removals) are supporting caller cleanup for this build feature, not an independent CI/workflow policy change, so build takes priority as the owning module."
     },
-    "run_number": 123
+    "run_number": 131
   },
   "reviewers": {
     "build": 341349555
