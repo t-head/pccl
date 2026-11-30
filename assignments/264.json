@@ -1,17 +1,17 @@
 {
   "classification": {
     "base_sha": "9f9dd37eba158ed1b5c1b30ee5133b0a53749c25",
-    "head_sha": "b2cd6475fa5e2db6006a6a81bc5c6d1fbf76c1f1",
-    "input_fingerprint": "1b7c3e0c63de3413cf6efd756085131184884730119995814c64271f17dbd18f",
+    "head_sha": "92fde8e770b2a93a301b921dd00c714c49838c9d",
+    "input_fingerprint": "927779d315cdf8d05a1691dccf28266b3f3acb6d4f47a941b5c9c32e83757710",
     "pr_number": 264,
     "proposal": {
       "additional_modules": [],
       "modules": [
         "build"
       ],
-      "reason": "Main functional change is build-configuration logic: makefiles/hgcc.mk adds SDK/runtime detection and selects CXXSTD (-std=c++17 for HGGCRT v3/13+, else c++14), and makefiles/common.mk, makefiles/examples.mk, ext-kernel/Makefile, ext-tuner/Makefile, and tests/unit_test/src/makefiles/common.mk switch compile flags to use that shared CXXSTD. src/Makefile also changes release.yaml hggcrt_version to derive from detected HGGCRT_MAJOR, updating packaging metadata behavior. CI/workflow script edits (.github/workflows/scripts/*, build.sh/docs forwarding removals) are supporting caller cleanup for this build feature, not an independent CI/workflow policy change, so build takes priority as the owning module."
+      "reason": "Main change is compiler/toolchain selection logic: makefiles/hgcc.mk adds HGCC/HGGCRT detection and sets CXXSTD to -std=c++17 for newer runtimes (else c++14), then makefiles/common.mk, makefiles/examples.mk, ext-kernel/Makefile, ext-tuner/Makefile, and tests/unit_test/src/makefiles/common.mk consume CXXSTD to drive host/device/example/test builds. src/Makefile also switches release.yaml hggcrt_version stamping to detected HGGCRT_MAJOR, changing packaged build metadata. .github/workflows/scripts updates are mechanical caller adjustments to removed --hggcrt_version plumbing in build.sh, so CI/workflow are not independent substantive owners versus the core build-system behavior."
     },
-    "run_number": 131
+    "run_number": 133
   },
   "reviewers": {
     "build": 341349555
