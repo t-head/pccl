@@ -53,16 +53,17 @@ def saved_review_state(api, number):
     return reviewer_state.read_pr_assignments(api, number)
 
 
-def current_classification(pr, record):
+def pr_classification(pr, record):
     classification = record["classification"]
-    if (classification and classification.get("pr_number") == pr["number"] and
-            classification.get("head_sha") == pr["head"]["sha"] and
-            ("base_ref" not in classification or classification["base_ref"] == pr["base"]["ref"])):
+    if classification and classification.get("pr_number") == pr["number"]:
         return classification
     return None
 
 
 def module_approval(api, pr, roster, record, approvals):
+    if record.get("pending_run_id"):
+        return (False, "Invitation update incomplete; retry the invitation workflow" +
+                f"\n\n[Retry routing](https://github.com/{api.repository}/actions/runs/{record['pending_run_id']}).", {})
     history = api.pages(f"/issues/{pr['number']}/timeline")
     required = routing.required_reviewers(pr, roster, history)
     if not required:
@@ -70,8 +71,8 @@ def module_approval(api, pr, roster, record, approvals):
                   else "At least one invited module member other than the author must remain")
         return False, reason, {}
     required_summary = "\n\nRequired reviewers: " + ", ".join(f"@{api.login(user)}" for user in sorted(required))
-    if current_classification(pr, record) is None:
-        return (False, "Waiting for module classification of the current PR head and target; rerun reviewer routing" +
+    if pr_classification(pr, record) is None:
+        return (False, "Waiting for module classification of this PR; run reviewer routing manually" +
                 required_summary, {})
     requirements = routing.review_requirements(pr, record, roster, required)
     if not any("Maintainer" in roles for roles in requirements.values()):
@@ -131,10 +132,10 @@ def refresh(api, number):
                                                   for role, users in pending.items()) + "; see Details"
                            if pending else description[:127] + "; see Details")
         publish_status(api, sha, "success" if ready else "pending", description)
-        classification = current_classification(pr, record)
+        classification = pr_classification(pr, record)
         summary = (routing.classification_summary(pr, classification) if classification else
-                   f"### Module classification · PR #{number}\n\n- Commit: `{sha}`\n\n"
-                   "No classification for the current PR head and target; rerun reviewer routing.\n")
+                   f"### Module classification · PR #{number}\n\n- Current HEAD: `{sha}`\n\n"
+                   "No classification for this PR; run reviewer routing manually.\n")
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as output:
             output.write(summary + f"\n### Approval status\n\n{reason}\n")
     except Exception:

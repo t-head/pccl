@@ -66,8 +66,12 @@ results permissions are not narrowed by this repair.
 
 ## From review assignment to merge
 
-When an open PR targeting `main` or `release/*` is ready for review, the bot's
-**Review modules** comment lists the primary module, a secondary module if present,
+When a non-draft PR is first opened targeting `main` or `release/*`, PCCL automatically
+classifies it once. Drafts are skipped until they become ready for review; that event
+classifies the PR only if no classification has been saved. Later pushes, reopening,
+target changes, repeated draft-to-ready transitions and automatic workflow retries reuse
+the saved classification rather than running the classifier again.
+The bot's **Review modules** comment lists the primary module, a secondary module if present,
 other affected modules, and a link to [Module members](skills/pccl-review-assignment/modules.json).
 It mentions the assigned invitees as `@login, please review as **Reviewer**` or
 `**Maintainer**` for their module, omitting author exemptions and manually cancelled invitations.
@@ -178,45 +182,50 @@ preview only after the new comment is posted.
 
 ### Maintaining the workflow
 
-[Routing](workflows/review-routing.yml) classifies the patch and passes the result to
-the [invitation workflow](workflows/review-module.yml). Its completion refreshes the
-[gate](workflows/review-gate.yml), including bot requests that do not trigger another
-Actions run. Native [invitation events](workflows/review-command.yml) and
+[Routing](workflows/review-routing.yml) classifies the patch on a non-draft `opened` or
+`ready_for_review` event only when no classification is saved, or on a deliberate manual run,
+then passes the result to the [invitation workflow](workflows/review-module.yml).
+Automatic retries with a saved classification skip both CLI installation and classification,
+and refresh invitations from that record. Later pushes, reopening and target changes
+also reuse the saved record without classifying or advancing rotation.
+Completion refreshes the [gate](workflows/review-gate.yml), including
+bot requests that do not trigger another Actions run. Native [invitation events](workflows/review-command.yml) and
 [review events](workflows/review-event.yml) also refresh the gate without rerunning
 classification or sending invitations. Gate completion triggers the
 [squash preview](workflows/review-squash-preview.yml). PR pushes, edits, draft conversions
 and closures also trigger that workflow directly for cleanup only, without generating a body.
 
 GitHub's invitation timeline is the durable record of required people and explicit
-cancellations, not the pending-request list. The state branch stores only classification
-and default rotation choices. The [classification prompt](skills/pccl-review-assignment/SKILL.md)
-selects at most two modules in priority order, without a line-count threshold. Keep each
-module's Maintainer separate from its Reviewer list.
+cancellations, not the pending-request list. The state branch stores classification,
+default rotation choices and the run ID of any unfinished invitation update. That marker
+is saved before invitations and cleared after synchronization and notification succeed.
+It blocks the gate across pushes; Gate Details links to the routing run to retry.
+The [classification prompt](skills/pccl-review-assignment/SKILL.md) selects at most two modules
+in priority order, without a line-count threshold. Keep each module's Maintainer separate
+from its Reviewer list.
 
-The gate checks saved classification freshness using the PR number and current HEAD,
-plus the target branch name when present in the saved record. Older records without
-that name retain their saved modules and need no refresh solely for the missing field.
-Changes to the classification prompt, module descriptions, PR title or description,
-or the target branch tip do not invalidate the classification. PR pushes and target
-branch changes trigger routing; title-only and description-only edits do not.
-Records with a target branch reject a changed target.
+The gate checks that the saved classification belongs to this PR, and reuses it across
+HEAD and target-branch changes. Approvals still have to match the current HEAD.
+Gate Details distinguishes the classified commit from the current HEAD; the saved reason
+and patch-completeness notices describe that classified commit, not later changes.
+Title-only and description-only edits do not refresh invitations or classify again.
 
-Before saving assignments, routing rechecks the complete file list, available patches,
-PR identity, HEAD, target branch and classification policy. Title and description edits
-or an advancing target tip with an unchanged diff do not discard an in-flight classification.
+Before saving a new classification, routing rechecks the complete file list, available
+patches, PR identity, HEAD, target branch and classification policy. Title and description
+edits or an advancing target tip with an unchanged diff do not discard an in-flight
+classification. Retrying an invitation job with the same already-saved classification
+reuses its choices without rechecking the original diff, even after HEAD advances.
 An incomplete individual patch is omitted with a manual-review notice; an incomplete
-file list still stops routing. During invitation updates, HEAD, base SHA, target and
-PR lifecycle changes still stop the update rather than applying an outdated plan.
+file list still stops new classifications. During invitation updates, HEAD, base SHA,
+target and PR lifecycle changes still stop the update rather than applying an outdated plan.
 
-To refresh an invalid saved classification for an open, ready PR targeting `main` or
-`release/*`, run `gh workflow run review-routing.yml --ref main -f pr_number=NUMBER`.
-Also refresh a saved classification that still passes the freshness check if:
-
-- The target branch advances and changes the PR diff without a new PR commit.
-- A PR whose saved classification lacks the target branch name is retargeted, but
-  automatic routing fails.
-
-No manual rerun is needed if routing has already succeeded for the changed diff or target.
+To create a missing classification or deliberately refresh it for an open, ready PR
+targeting `main` or `release/*`, run
+`gh workflow run review-routing.yml --ref main -f pr_number=NUMBER`.
+Use this after a failed initial classification or when later changes warrant new module
+coverage. Draft PRs normally receive their first classification automatically when marked
+ready. Otherwise, adjust the invited people in GitHub; pushes and retargeting alone do not
+require a new classification.
 After successfully publishing the concise module summary, routing removes its old
 per-person assignment notices.
 Wait for routing to succeed, check the invited people and wait for the new gate verdict

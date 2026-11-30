@@ -173,7 +173,8 @@ def classification_summary(pr, classification):
     reason = re.sub(r"([\\`*_\[\]#~|=])", r"\\\1", reason)
     reason = re.sub(r"(?m)^( *)(:?-+:?)( *)$", r"\1\\\2\3", reason)
     summary = (f"### Module classification · PR #{pr['number']}\n\n"
-               f"- Commit: `{pr['head']['sha']}`\n"
+               f"- Classified commit: `{classification['head_sha']}`\n"
+               f"- Current HEAD: `{pr['head']['sha']}`\n"
                f"- Primary module: {proposal['modules'][0]}\n"
                f"- Secondary module: {', '.join(proposal['modules'][1:]) or 'none'}\n"
                f"- Additional modules (manual review): {', '.join(proposal['additional_modules']) or 'none'}\n\n"
@@ -240,24 +241,42 @@ def invite(api, pr, recommendation, roster, skill):
     from maintainer_approval import publish_status
 
     number = pr["number"]
-    files = fetch_pr_diff(api, pr)
-    if recommendation.get("input_fingerprint") != classification_fingerprint(pr, files, roster, skill):
-        raise ValueError("PR or configuration changed; rerun classification")
-    recommendation = {**recommendation, "omitted_patches": [
-        {"filename": file["filename"], "reason": file["patch_omitted"]}
-        for file in files if "patch_omitted" in file]}
-    modules = validate_classification(recommendation.get("proposal"), roster)["modules"]
     previous, latest, revision = reviewer_state.read_assignments(api, number)
-    if recommendation["run_number"] < (previous["classification"] or {}).get("run_number", 0):
+    saved = previous["classification"]
+    # Omission details are added after classification, when the assignment is saved.
+    if saved is not None and recommendation == {key: value for key, value in saved.items()
+                                                if key != "omitted_patches"}:
+        recommendation = None
+    if recommendation is not None:
+        files = fetch_pr_diff(api, pr)
+        if recommendation.get("input_fingerprint") != classification_fingerprint(pr, files, roster, skill):
+            raise ValueError("PR or configuration changed; rerun classification")
+        recommendation = {**recommendation, "omitted_patches": [
+            {"filename": file["filename"], "reason": file["patch_omitted"]}
+            for file in files if "patch_omitted" in file]}
+        modules = validate_classification(recommendation.get("proposal"), roster)["modules"]
+    if recommendation is None:
+        if previous["classification"] is None:
+            return (f"### Reviewer invitations · PR #{number}\n\n"
+                    "No saved module classification; run reviewer routing manually.\n")
+        if previous["classification"].get("pr_number") != number:
+            raise ValueError("Saved classification belongs to another PR; rerun reviewer routing")
+    elif recommendation["run_number"] < (previous["classification"] or {}).get("run_number", 0):
         return (f"### Reviewer invitations · PR #{number}\n\n"
                 "Skipped: a newer routing run already saved its classification.\n")
     publish_status(api, pr["head"]["sha"], "pending", UPDATE_PENDING)
     try:
-        record = {"classification": recommendation, "reviewers": select_reviewers(
-            modules, roster["modules"], previous["reviewers"], latest, pr["user"]["id"])}
-        reviewer_state.save_review_state(api, number, previous, record, latest, revision)
+        record = previous
+        if recommendation is not None:
+            record = {"classification": recommendation, "reviewers": select_reviewers(
+                modules, roster["modules"], previous["reviewers"], latest, pr["user"]["id"])}
+        record = {**record, "pending_run_id": int(os.environ["GITHUB_RUN_ID"])}
+        revision = reviewer_state.save_review_state(api, number, previous, record, latest, revision)
         summary, invited = sync_invitations(api, pr, record, roster)
         notify_modules(api, pr, record, roster, invited)
+        completed = dict(record)
+        del completed["pending_run_id"]
+        reviewer_state.save_review_state(api, number, record, completed, latest, revision)
         publish_status(api, pr["head"]["sha"], "pending", "Checking required reviewers' approvals")
         return summary
     except Exception:
@@ -550,6 +569,13 @@ def main():
         return
     roster, skill = load_config()
     if mode == "classify":
+        if os.environ.get("PR_ACTION") in {"opened", "ready_for_review"}:
+            record = reviewer_state.read_pr_assignments(api, number)
+            if record["classification"] is not None:
+                print("Reusing saved module classification; no classification needed.")
+                return
+        subprocess.run(["bash", str(ROOT / ".github/scripts/install_copilot.sh")], check=True, timeout=300,
+                       env={key: value for key, value in os.environ.items() if key not in {"GITHUB_TOKEN", "GH_TOKEN"}})
         files = fetch_pr_diff(api, pr)
         omitted = [{"filename": file["filename"], "reason": file["patch_omitted"]}
                    for file in files if "patch_omitted" in file]
@@ -559,7 +585,7 @@ def main():
         with open(os.environ["GITHUB_OUTPUT"], "a") as output:
             output.write("recommendation=" + json.dumps(recommendation) + "\n")
         return
-    recommendation = json.loads(os.environ["RECOMMENDATION"])
+    recommendation = json.loads(os.environ["RECOMMENDATION"]) if os.environ["RECOMMENDATION"] else None
     summary = invite(api, pr, recommendation, roster, skill)
     with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as output:
         output.write(summary)

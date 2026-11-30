@@ -8,9 +8,10 @@ STATE_BRANCH = "workflow/review"
 STATE_README = """# PCCL review assignments
 
 - rotation.json: last Reviewer ID per module.
-- assignments/<PR>.json: default reviewer IDs and module classification.
+- assignments/<PR>.json: default reviewer IDs, module classification and any unfinished invitation run ID.
 
 Reviewer choices and rotation are committed together before new invitations. Retries reuse those choices.
+An unfinished invitation run blocks approval across commits until synchronization and notification succeed.
 Required reviewers and manual cancellations are reconstructed from GitHub's invitation timeline.
 Only trusted reviewer-routing automation and authorized maintainers may write this branch. Maintain the module member list
 in .github/skills/pccl-review-assignment/modules.json on main. Keep this branch
@@ -47,7 +48,9 @@ def validate_assignments(record):
     if record is None:
         return {"reviewers": {}, "classification": None}
     if (not isinstance(record, dict) or not isinstance(record.get("reviewers"), dict) or
-            (record.get("classification") is not None and not isinstance(record["classification"], dict))):
+            (record.get("classification") is not None and not isinstance(record["classification"], dict)) or
+            ("pending_run_id" in record and
+             (type(record["pending_run_id"]) is not int or record["pending_run_id"] <= 0))):
         raise ValueError("Invalid PR review state; repair workflow/review before retrying")
     validate_reviewers(record["reviewers"])
     return record
