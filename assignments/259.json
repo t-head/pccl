@@ -1,8 +1,8 @@
 {
   "classification": {
     "base_sha": "5b035773fcbc713230cd2ed8e2a56a1da10ca2eb",
-    "head_sha": "25585aeb9faf8285f73b99a775d1badebc576e0c",
-    "input_fingerprint": "a0e45a35114b0898c6a2ec27e30a2c24b8da13b5f6e5c181e583865fb3d187eb",
+    "head_sha": "98e4f46d0c527055bcbb8b9a6260750f8d22a3a9",
+    "input_fingerprint": "5fefb171a5c52f235650f57d81c1a7b0d53ae2bb1033d863bd38e14fc846d710",
     "pr_number": 259,
     "proposal": {
       "additional_modules": [],
@@ -10,9 +10,9 @@
         "network",
         "profiler"
       ],
-      "reason": "Main functional change is network transport behavior: src/transport/net_socket.cc adds inline control+payload exchange (PCCL_SOCKET_INLINE/PCCL_SOCKET_MIN_TASKSIZE), request/task partitioning updates, validation of received sizes, and connection-lifetime inline buffer ownership; src/transport/net_ib/p2p.cc and src/transport/net.cc thread proxy-step handles into IB/Socket isend/irecv paths. This is the core runtime data-path change, so network is primary. Independent substantive profiling-contract work also appears in src/plugin/profiler.cc and src/include/net_profiler.h, which add/guard net event start/stop lifecycle and callback handling semantics for NET plugin events (plus bounded consumer handling in ext-profiler/example/*), requiring profiler expertise as secondary."
+      "reason": "Primary **network**: main functional change is transport behavior\u2014`src/transport/net_socket.cc` introduces inline control+payload exchange (`PCCL_SOCKET_INLINE`/`PCCL_SOCKET_MIN_TASKSIZE`), validates received sizes, preserves partial-progress offsets, and updates task partitioning/lifecycle; `src/transport/net.cc` and `src/transport/net_ib/p2p.cc` thread proxy parent handles through IB/Socket send/recv paths and retire events on completion/error/close. Secondary **profiler**: `src/plugin/profiler.cc` changes net-event start/stop/update handling semantics (null-handle initialization/guards and stop/reset behavior), which is a substantive profiler-contract behavior change beyond incidental call-site edits."
     },
-    "run_number": 97
+    "run_number": 98
   },
   "reviewers": {
     "profiler": 340521072
