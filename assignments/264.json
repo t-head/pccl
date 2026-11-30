@@ -1,17 +1,17 @@
 {
   "classification": {
     "base_sha": "9f9dd37eba158ed1b5c1b30ee5133b0a53749c25",
-    "head_sha": "92fde8e770b2a93a301b921dd00c714c49838c9d",
-    "input_fingerprint": "927779d315cdf8d05a1691dccf28266b3f3acb6d4f47a941b5c9c32e83757710",
+    "head_sha": "45baf771af29177a7a86d67e54ddeb1dd1b32ac3",
+    "input_fingerprint": "21cdf8e74c07875f49b72fae7fd855312e30990f71edde5fddb2b1878c6aa7a4",
     "pr_number": 264,
     "proposal": {
       "additional_modules": [],
       "modules": [
         "build"
       ],
-      "reason": "Main change is compiler/toolchain selection logic: makefiles/hgcc.mk adds HGCC/HGGCRT detection and sets CXXSTD to -std=c++17 for newer runtimes (else c++14), then makefiles/common.mk, makefiles/examples.mk, ext-kernel/Makefile, ext-tuner/Makefile, and tests/unit_test/src/makefiles/common.mk consume CXXSTD to drive host/device/example/test builds. src/Makefile also switches release.yaml hggcrt_version stamping to detected HGGCRT_MAJOR, changing packaged build metadata. .github/workflows/scripts updates are mechanical caller adjustments to removed --hggcrt_version plumbing in build.sh, so CI/workflow are not independent substantive owners versus the core build-system behavior."
+      "reason": "Main change is build-configuration behavior: new makefiles/hgcc.mk derives HGGCRT_MAJOR from hgcc/VERSION.txt and sets CXXSTD to -std=c++17 for runtime v3+ (else c++14), then makefiles/common.mk, makefiles/examples.mk, ext-kernel/Makefile, ext-tuner/Makefile, and tests/unit_test/src/makefiles/common.mk consume CXXSTD, changing host/device/example compile flags. build.sh and src/Makefile also remove manual --hggcrt_version plumbing and generate release.yaml hggcrt_version from detected runtime. Workflow script edits (.github/workflows/scripts/pccl_*_build.sh) are supporting CI wiring for this same build-system shift, not a separate module contract."
     },
-    "run_number": 133
+    "run_number": 136
   },
   "reviewers": {
     "build": 341349555
