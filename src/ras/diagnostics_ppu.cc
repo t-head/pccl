@@ -14,6 +14,7 @@
 
 #include "alloc.h"
 #include "checks.h"
+#include "cudawrap.h"
 #include "diagnostics_checks.h"
 #include "diagnostics_checks_common.h"
 #include "nvmlwrap.h"
@@ -358,4 +359,40 @@ ncclResult_t rasDiagnosticsSystemDriverVersionSummarize(
   return rasDiagnosticsVersionSummarize(reporter, data, nData, "System driver version",
                                         sizeof(struct rasDiagnosticsSystemDriverVersionData),
                                         rasDiagnosticsSystemDriverVersionFormat);
+}
+
+static bool rasDiagnosticsHggcRuntimeVersionFormat(const void* data, char* buf, size_t bufLen) {
+  uint32_t version = ((const struct rasDiagnosticsHggcDriverVersionData*)data)->version;
+  if (version == RAS_DIAG_HGGC_DRIVER_VERSION_UNKNOWN || version == 0) snprintf(buf, bufLen, "unavailable");
+  else snprintf(buf, bufLen, "%u.%u", version / 10000, version % 10000 / 100);
+  return version != RAS_DIAG_HGGC_DRIVER_VERSION_UNKNOWN && version != 0;
+}
+
+static ncclResult_t rasDiagnosticsHggcRuntimeVersionFillLocalData(const struct rasDiagnosticsCommSnapshot* comm,
+                                                               void* checkData) {
+  struct rasDiagnosticsHggcDriverVersionData* versionData = (struct rasDiagnosticsHggcDriverVersionData*)checkData;
+  unsigned int version = 0;
+
+  (void)comm;
+  versionData->version = RAS_DIAG_HGGC_DRIVER_VERSION_UNKNOWN;
+  // Query the HGGC internal runtime version via EIT.
+  if (ncclHggcDriverVersion(&version) == ncclSuccess) {
+    versionData->version = (uint32_t)version;
+  }
+  return ncclSuccess;
+}
+
+ncclResult_t rasDiagnosticsHggcRuntimeVersionCollectLocal(const struct rasDiagnosticsContext* ctx,
+                                                        struct rasDiagnosticsLocalData* data) {
+  NCCLCHECK(rasDiagnosticsCollectLocalRecords(ctx, sizeof(struct rasDiagnosticsHggcDriverVersionData),
+                                            rasDiagnosticsHggcRuntimeVersionFillLocalData, data));
+  return ncclSuccess;
+}
+
+ncclResult_t rasDiagnosticsHggcRuntimeVersionSummarize(
+  const struct rasDiagnosticsContext* ctx, const struct rasDiagnosticsReporter* reporter, const char* data, int nData) {
+  (void)ctx;
+  return rasDiagnosticsVersionSummarize(reporter, data, nData, "HGGC internal runtime version",
+                                      sizeof(struct rasDiagnosticsHggcDriverVersionData),
+                                      rasDiagnosticsHggcRuntimeVersionFormat);
 }

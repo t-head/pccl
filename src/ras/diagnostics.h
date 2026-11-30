@@ -25,6 +25,7 @@ typedef enum {
   RAS_DIAG_CHECK_SYSTEM_DRIVER_VERSION,
   // PCCL-specific checks.
   RAS_DIAG_CHECK_COMM_STATE,
+  RAS_DIAG_CHECK_HGGC_RUNTIME_VERSION,
   // Must remain last. Add new check IDs above this sentinel and add the corresponding dispatch table entry.
   RAS_DIAG_CHECK_COUNT
 } rasDiagnosticsCheckId;

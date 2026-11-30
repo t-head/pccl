@@ -36,4 +36,9 @@ ncclResult_t rasDiagnosticsSystemDriverVersionCollectLocal(const struct rasDiagn
 ncclResult_t rasDiagnosticsSystemDriverVersionSummarize(
   const struct rasDiagnosticsContext* ctx, const struct rasDiagnosticsReporter* reporter, const char* data, int nData);
 
+ncclResult_t rasDiagnosticsHggcRuntimeVersionCollectLocal(const struct rasDiagnosticsContext* ctx,
+                                                       struct rasDiagnosticsLocalData* data);
+ncclResult_t rasDiagnosticsHggcRuntimeVersionSummarize(
+  const struct rasDiagnosticsContext* ctx, const struct rasDiagnosticsReporter* reporter, const char* data, int nData);
+
 #endif // NCCL_RAS_DIAGNOSTICS_CHECKS_H_
