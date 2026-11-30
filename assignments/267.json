@@ -2,16 +2,16 @@
   "classification": {
     "base_sha": "9f9dd37eba158ed1b5c1b30ee5133b0a53749c25",
     "head_sha": "0c52ccb3f7c474b2706512ba18ffec998b1ac645",
-    "input_fingerprint": "52c696a6c7b705eb3dddf7461dd1e001a49bf00b46d7ab50a276b141202b28c5",
+    "input_fingerprint": "5e0ff3953908b37ca7714926d51491289fb423764c1c0253bd673b076c8f87ca",
     "pr_number": 267,
     "proposal": {
       "additional_modules": [],
       "modules": [
         "copy-engine"
       ],
-      "reason": "Main functional change is adding CE/DMA broadcast execution: src/ce_coll.cc introduces pcclCeBroadcast, wires ncclLaunchCeColl(ncclFuncBroadcast), and extends CE capability/selection paths (pcclCeShouldUseCollective, ncclCeImplemented, ceRankPartitionApplies) plus CE gating parameter CeEnableBroadcast. This is owned by copy-engine because it changes collective transfer submission/synchronization via CE batch ops and peer target writes. Related edits in src/init.cc, src/include/ce_coll.h, src/misc/argcheck.cc, and tests/ce_broadcast are feature wiring/validation for that same CE path, not an independently substantive change to communicator, enqueue, or device-api policy."
+      "reason": "Main change is CE/DMA-based Broadcast execution, owned by copy-engine: src/ce_coll.cc adds pcclCeBroadcast (root-push batch CE copies, per-rank LSA destination lookup, CE launch/sync) and wires ncclFuncBroadcast into CE implementation/dispatch and CE eligibility checks. Shared-file edits in src/init.cc (CE ring setup gate), src/include/ce_coll.h (capability declaration), src/misc/argcheck.cc (include Broadcast in symmetric-window consistency checks), and tests/ce_broadcast/* are supporting integration for this CE path rather than independent module-policy changes."
     },
-    "run_number": 128
+    "run_number": 129
   },
   "reviewers": {
     "ci": 333302477,
