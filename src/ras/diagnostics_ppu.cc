@@ -182,3 +182,140 @@ exit:
   free(records);
   return ret;
 }
+
+// *************************************************************************
+// Version consistency checks.
+// *************************************************************************
+#define RAS_DIAG_DRIVER_VERSION_LEN 128
+
+static const void* rasDiagnosticsVersionDataFromRecord(const char* record) {
+  return record + sizeof(struct rasDiagnosticsRankHeader);
+}
+
+// format converts a check-specific value to text and returns whether it was collected successfully.
+static ncclResult_t rasDiagnosticsVersionSummarize(const struct rasDiagnosticsReporter* reporter, const char* data,
+                                                   int nData, const char* checkLabel, size_t dataSize,
+                                                   bool (*format)(const void* data, char* buf, size_t bufLen)) {
+  ncclResult_t ret = ncclSuccess;
+  char* records = nullptr;
+  const size_t recordStride = rasDiagnosticsLocalRecordStride(dataSize);
+  int nRecords;
+
+  if (reporter == nullptr || reporter->emit == nullptr) {
+    WARN("RAS diagnostics %s check received invalid reporter", checkLabel);
+    return ncclInternalError;
+  }
+  if (nData == 0) return ncclSuccess;
+  if (data == nullptr) {
+    WARN("RAS diagnostics %s check received null data with size %d", checkLabel, nData);
+    return ncclInternalError;
+  }
+  if (nData < 0 || nData % (int)recordStride != 0) {
+    WARN("RAS diagnostics %s check received malformed data size %d", checkLabel, nData);
+    return ncclInternalError;
+  }
+
+  nRecords = nData / (int)recordStride;
+  NCCLCHECK(ncclCalloc(&records, nData));
+  memcpy(records, data, nData);
+  qsort(records, nRecords, recordStride, rasDiagnosticsRankHeaderCompare);
+
+  for (int start = 0; start < nRecords;) {
+    const char* startRecord = records + start * recordStride;
+    const struct rasDiagnosticsRankHeader* startRank = rasDiagnosticsRankHeaderFromRecord(startRecord);
+    const void* expectedVersion = rasDiagnosticsVersionDataFromRecord(startRecord);
+    int expectedRank = startRank->commRank;
+    int commNRanks = startRank->commNRanks;
+    int mismatchRanks[RAS_DIAG_RANK_SET_MAX];
+    int nMismatchStored = 0, nMismatch = 0;
+    int end = start + 1;
+
+    while (end < nRecords) {
+      const char* record = records + end * recordStride;
+      const struct rasDiagnosticsRankHeader* rank = rasDiagnosticsRankHeaderFromRecord(record);
+      const void* version = rasDiagnosticsVersionDataFromRecord(record);
+
+      if (rasDiagnosticsCommIdCompare(&startRank->commId, &rank->commId) != 0) break;
+      // Version PODs are fully initialized, so their byte representation can be compared directly.
+      if (memcmp(version, expectedVersion, dataSize) != 0) {
+        if (nMismatchStored < RAS_DIAG_RANK_SET_MAX) mismatchRanks[nMismatchStored++] = rank->commRank;
+        nMismatch++;
+      }
+      end++;
+    }
+
+    if (end - start != commNRanks) {
+      NCCLCHECKGOTO(rasDiagnosticsReportIncomplete(reporter, checkLabel, startRank, end - start), ret, exit);
+    } else if (nMismatch == 0) {
+      char version[RAS_DIAG_DRIVER_VERSION_LEN];
+      if (!format(expectedVersion, version, sizeof(version))) {
+        NCCLCHECKGOTO(rasDiagnosticsReport(reporter, RAS_DIAG_TAG_INFO, "%s: %s across %d ranks in comm 0x%lx",
+                                           checkLabel, version, commNRanks, startRank->commId.commHash),
+                      ret, exit);
+      } else {
+        NCCLCHECKGOTO(rasDiagnosticsReport(reporter, RAS_DIAG_TAG_OK, "%s: %s consistent across %d ranks in comm 0x%lx",
+                                           checkLabel, version, commNRanks, startRank->commId.commHash),
+                      ret, exit);
+      }
+    } else {
+      char rankSet[128];
+      char version[RAS_DIAG_DRIVER_VERSION_LEN];
+      (void)format(expectedVersion, version, sizeof(version));
+      rasDiagnosticsFormatRankSet(rankSet, sizeof(rankSet), mismatchRanks, nMismatchStored, nMismatch);
+      NCCLCHECKGOTO(rasDiagnosticsReport(reporter, RAS_DIAG_TAG_INFO,
+                                         "%s: mismatch across %d ranks in comm 0x%lx, "
+                                         "rank(s) %s differ from rank %d (%s)",
+                                         checkLabel, commNRanks, startRank->commId.commHash, rankSet, expectedRank,
+                                         version),
+                    ret, exit);
+    }
+
+    start = end;
+  }
+
+exit:
+  free(records);
+  return ret;
+}
+
+// HGGC driver API version.
+#define RAS_DIAG_HGGC_DRIVER_VERSION_UNKNOWN UINT32_MAX
+
+struct rasDiagnosticsHggcDriverVersionData {
+  uint32_t version;
+};
+
+static bool rasDiagnosticsHggcDriverVersionFormat(const void* data, char* buf, size_t bufLen) {
+  uint32_t version = ((const struct rasDiagnosticsHggcDriverVersionData*)data)->version;
+  if (version == RAS_DIAG_HGGC_DRIVER_VERSION_UNKNOWN || version == 0) snprintf(buf, bufLen, "unavailable");
+  else snprintf(buf, bufLen, "%u", version);
+  return version != RAS_DIAG_HGGC_DRIVER_VERSION_UNKNOWN && version != 0;
+}
+
+static ncclResult_t rasDiagnosticsHggcDriverVersionFillLocalData(const struct rasDiagnosticsCommSnapshot* comm,
+                                                                 void* checkData) {
+  struct rasDiagnosticsHggcDriverVersionData* versionData = (struct rasDiagnosticsHggcDriverVersionData*)checkData;
+  int version = 0;
+
+  (void)comm;
+  versionData->version = RAS_DIAG_HGGC_DRIVER_VERSION_UNKNOWN;
+  if (hggcDriverGetVersion(&version) == hggcSuccess) {
+    versionData->version = (uint32_t)version;
+  }
+  return ncclSuccess;
+}
+
+ncclResult_t rasDiagnosticsHggcDriverVersionCollectLocal(const struct rasDiagnosticsContext* ctx,
+                                                         struct rasDiagnosticsLocalData* data) {
+  NCCLCHECK(rasDiagnosticsCollectLocalRecords(ctx, sizeof(struct rasDiagnosticsHggcDriverVersionData),
+                                              rasDiagnosticsHggcDriverVersionFillLocalData, data));
+  return ncclSuccess;
+}
+
+ncclResult_t rasDiagnosticsHggcDriverVersionSummarize(
+  const struct rasDiagnosticsContext* ctx, const struct rasDiagnosticsReporter* reporter, const char* data, int nData) {
+  (void)ctx;
+  return rasDiagnosticsVersionSummarize(reporter, data, nData, "HGGC driver API version",
+                                        sizeof(struct rasDiagnosticsHggcDriverVersionData),
+                                        rasDiagnosticsHggcDriverVersionFormat);
+}

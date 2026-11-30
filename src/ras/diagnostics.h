@@ -20,6 +20,7 @@ struct pcclComm;
 typedef enum {
   // Keep checks ported from NCCL in upstream relative order.
   RAS_DIAG_CHECK_PPU_MODEL = 0,
+  RAS_DIAG_CHECK_HGGC_DRIVER_VERSION,
   RAS_DIAG_CHECK_NCCL_ENV,
   // PCCL-specific checks.
   RAS_DIAG_CHECK_COMM_STATE,

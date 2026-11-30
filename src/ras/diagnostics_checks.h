@@ -16,6 +16,11 @@ ncclResult_t rasDiagnosticsPpuModelCollectLocal(const struct rasDiagnosticsConte
 ncclResult_t rasDiagnosticsPpuModelSummarize(const struct rasDiagnosticsContext* ctx,
                                            const struct rasDiagnosticsReporter* reporter, const char* data, int nData);
 
+ncclResult_t rasDiagnosticsHggcDriverVersionCollectLocal(const struct rasDiagnosticsContext* ctx,
+                                                       struct rasDiagnosticsLocalData* data);
+ncclResult_t rasDiagnosticsHggcDriverVersionSummarize(
+  const struct rasDiagnosticsContext* ctx, const struct rasDiagnosticsReporter* reporter, const char* data, int nData);
+
 ncclResult_t rasDiagnosticsNcclEnvCollectLocal(const struct rasDiagnosticsContext* ctx,
                                             struct rasDiagnosticsLocalData* data);
 ncclResult_t rasDiagnosticsNcclEnvSummarize(const struct rasDiagnosticsContext* ctx,
