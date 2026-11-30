@@ -1,17 +1,17 @@
 {
   "classification": {
     "base_sha": "9f9dd37eba158ed1b5c1b30ee5133b0a53749c25",
-    "head_sha": "7e37abc768335c97f05fe3b4186f9b698d29f2d1",
-    "input_fingerprint": "a86faf3298113afe7240fd952808eb57263c6ea7ebcd631561a2df93d135cdda",
+    "head_sha": "f52f2fe839fc2c35c40e666820c9cc7765e48af4",
+    "input_fingerprint": "53662b86da2c96aa9b9ccefeacf74ccd8a06e73f4033f7bcc630cd3f9184723a",
     "pr_number": 257,
     "proposal": {
       "additional_modules": [],
       "modules": [
         "ras"
       ],
-      "reason": "Main functional change is new RAS diagnostic coverage and cross-rank mismatch reporting, so ras owns the behavior. Evidence: src/ras/diagnostics_ppu.cc adds collection/summarization implementations (rasDiagnosticsPpuModelSummarize, rasDiagnosticsVersionSummarize, HGGC/HGML version checks) that define new hang/health environment diagnostics output and mismatch logic; src/ras/diagnostics.cc and src/ras/diagnostics.h register new check IDs and dispatcher entries, updating the RAS diagnostics protocol surface. This is prioritized over other modules because HGGC/HGML calls are used only as data sources inside RAS reporting, without changing those modules\u2019 own transport/API contracts."
+      "reason": "Main functional change is new RAS diagnostic consistency checks and reporting, so ras owns priority over other candidates. Evidence: src/ras/diagnostics_ppu.cc adds collection/summarization for PPU model, HGML-visible device count, HGGC driver/runtime API versions, and system driver version with per-rank mismatch reporting; src/ras/diagnostics.cc registers these check dispatch entries; src/ras/diagnostics.h and diagnostics_checks.h extend stable check IDs and check interfaces used by diagnostics flow."
     },
-    "run_number": 104
+    "run_number": 120
   },
   "reviewers": {}
 }
