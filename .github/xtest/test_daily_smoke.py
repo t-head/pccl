@@ -392,6 +392,18 @@ class DailySmokeTests(unittest.TestCase):
         self.assertNotIn('default: device_api_perf_shm_single_node_single_process_suite', text)
         self.assertNotIn('--profile standard --nodes "$NODES" --suite "$SUITE"', text)
 
+    def test_daily_build_and_single_node_use_cluster_run_single_pod_mode(self):
+        text = FULL_WORKFLOW.read_text()
+        action = 'uses: t-head/ci-infra/cluster-run@main'
+        self.assertNotIn('t-head/ppu-scheduler-action@', text)
+        self.assertEqual(text.count(action), 4)
+        for name in ('Build standard output', 'Run the automatic group on one node'):
+            with self.subTest(step=name):
+                step = text.split(f'      - name: {name}\n', 1)[1]
+                step = re.split(r'^      - ', step, maxsplit=1, flags=re.M)[0]
+                self.assertEqual(step.count(action), 1)
+                self.assertIn('          nnodes: 0\n', step)
+
     def test_cross_rack_groups_use_the_validation_action_without_duplicate_execution(self):
         text = FULL_WORKFLOW.read_text()
         ordinary = text.split('name: Run the automatic multi-node group on master', 1)[1].split(
@@ -399,8 +411,8 @@ class DailySmokeTests(unittest.TestCase):
         cross = text.split('name: Run the automatic cross-rack group on master', 1)[1].split(
             '\n  summary:', 1)[0]
         action = 'uses: t-head/ci-infra/cluster-run@main'
-        self.assertIn(action, ordinary)
-        self.assertIn(action, cross)
+        self.assertEqual(ordinary.count(action), 1)
+        self.assertEqual(cross.count(action), 1)
         self.assertIn("if: env.NODES != '1' && env.CROSS_RACK != 'true'", ordinary)
         self.assertIn("if: env.NODES != '1' && env.CROSS_RACK == 'true'", cross)
         self.assertIn('rack_policy: ${{ matrix.rack_policy }}', ordinary)
@@ -412,7 +424,6 @@ class DailySmokeTests(unittest.TestCase):
             self.assertNotIn('mpirun --allow-run-as-root', section)
             self.assertIn('test "$(wc -l < "$CLUSTER_HOSTS_FILE")" -eq "$NODES"', section)
         self.assertNotIn('icn-rack=', text)
-        self.assertEqual(text.count(action), 2)
         self.assertNotIn('t-head/ci-infra/cluster-run@feat/rack-node-allocation', text)
 
     def test_schedule_runs_full_daily_at_2200_beijing_time(self):
