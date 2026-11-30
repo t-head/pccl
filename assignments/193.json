@@ -1,17 +1,17 @@
 {
   "classification": {
     "base_sha": "9f9dd37eba158ed1b5c1b30ee5133b0a53749c25",
-    "head_sha": "8c5aad383cab9cdeed56d6dd5d2e9d62e4f41a73",
-    "input_fingerprint": "e94f3a0eafe3a3acd2ca079c4998fdac24b9bb72be83bca126c25efaef1c80b4",
+    "head_sha": "b538ffe12b4466625dd0e13bbbb5fc246dc4f2e0",
+    "input_fingerprint": "a4fe18d2e2f320c7733461543b72391459faec7a5279a84affda3f1627b28419",
     "pr_number": 193,
     "proposal": {
       "additional_modules": [],
       "modules": [
         "ras"
       ],
-      "reason": "Main change is a RAS diagnostics architecture refactor: CommState collection/analyze/persist is unified under RAS_COLL_DIAG. Evidence: src/ras/diagnostics_comm_state.cc introduces rasDiagnosticsCommStateCollectLocal/rasDiagnosticsCommStateSummarize and report persistence (rasDiagWriteCommStateReport), while src/ras/analyzer.cc and src/ras/analyzer.h switch to versioned rasDiagnosticsCommStateRecord v2 parsing/reporting with partial-snapshot handling. src/ras/collectives.cc, src/ras/ras_internal.h, and src/ras/ras_wire.h remove COMMS-embedded diag blob/flags and route trigger/dump sequencing through diagnostics context, which is a RAS protocol/diagnostic flow change. Other edits (comm_dumper comments/text tweaks) are incidental to this feature."
+      "reason": "Main change is a RAS diagnostics architecture refactor: CommState becomes the unified runtime diagnostic payload and RAS_COLL_DIAG becomes the control path for monitor/manual analysis, replacing legacy COMMS embedded diag blobs. Evidence: src/ras/diagnostics_comm_state.cc adds CommState collection/summarization/persistence and monitor-trigger handling; src/ras/diagnostics.cc + src/ras/client_support.cc reroute diagnostic execution through diagnostics contexts; src/ras/analyzer.cc/.h migrate report/load/dump to versioned CommState records; src/ras/diag.cc is removed and ras_internal.h/ras_wire.h drop old COMMS-diag protocol fields. This is core hang-diagnostics/control-traffic behavior owned by ras."
     },
-    "run_number": 118
+    "run_number": 126
   },
   "reviewers": {}
 }
