@@ -119,6 +119,7 @@ static int localReduceFuncIndex(pcclDataType_t dtype, int nRanks, int/*ncclRedOp
 }
 
 bool pcclCeAutoAllGatherSupported(ncclComm_t comm);
+bool pcclCeBroadcastSupported(ncclComm_t comm);
 bool pcclCeShouldUseCollective(ncclComm_t comm, ncclFunc_t coll, size_t count,
                              bool ceAvailable, bool hasSysmemSegment, bool inPlace);
 uint8_t pcclCeOkiRequestedFeatures();

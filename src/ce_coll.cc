@@ -43,6 +43,7 @@ PCCL_PARAM(CeAg2StageMinSize, "CE_AG_2STAGE_MIN_SIZE", 0);
 PCCL_PARAM(CeAg2StageOptMinSize, "CE_AG_2STAGE_OPT_MIN_SIZE", 0);
 PCCL_PARAM(CeEnableAr, "CE_ENABLE_AR", 0);
 PCCL_PARAM(CeEnableRs, "CE_ENABLE_RS", 0);
+PCCL_PARAM(CeEnableBroadcast, "CE_ENABLE_BROADCAST", 0);
 PCCL_PARAM(CeOkiEnableAg, "CE_OKI_ENABLE_AG", 0);
 PCCL_PARAM(CeDieByRank, "CE_DIE_BY_RANK", 1);
 // The same override applies to both defaults, including PCCL_NO_CACHE and NCCL_.
@@ -93,10 +94,15 @@ bool pcclCeAutoAllGatherSupported(ncclComm_t comm) {
   return comm->symmetricSupport && comm->nNodes == 1 && comm->ceAutoAllGatherEligible;
 }
 
+bool pcclCeBroadcastSupported(ncclComm_t comm) {
+  return comm->symmetricSupport && comm->nNodes == 1;
+}
+
 bool pcclCeShouldUseCollective(ncclComm_t comm, ncclFunc_t coll, size_t count,
                              bool ceAvailable, bool hasSysmemSegment, bool inPlace) {
   if (!ceAvailable || hasSysmemSegment) return false;
   if (comm->config.CTAPolicy & PCCL_CTA_POLICY_ZERO) return true;
+  if (coll == ncclFuncBroadcast && pcclParamCeEnableBroadcast() == 1) return true;
   // This API has no per-call algorithm selection. The communicator eligibility
   // excludes explicit algorithm/symmetric kernel choices before considering automatic CE.
   if (coll != ncclFuncAllGather || !pcclCeAutoAllGatherSupported(comm)) return false;
@@ -228,6 +234,7 @@ bool ncclCeReduceEnabled(ncclFunc_t coll) {
 
 bool ncclCeImplemented(ncclFunc_t coll, int/*ncclRedOp_t*/ red, ncclDataType_t ty, bool okiSupport) {
   switch (coll) {
+  case ncclFuncBroadcast:
   case ncclFuncAllGather:
   case ncclFuncAlltoAll:
   case ncclFuncScatter:
@@ -449,6 +456,7 @@ void splitSize(ssize_t totalSize, int round, int numRounds, ssize_t* size) {
 // only that side has anything to balance, and that side is the bottleneck.
 static inline bool ceRankPartitionApplies(ncclFunc_t coll) {
   switch (coll) {
+  case ncclFuncBroadcast:
   case ncclFuncAllGather:
   case ncclFuncAlltoAll:
   case ncclFuncScatter:
@@ -853,6 +861,48 @@ fail:
   goto exit;
 }
 
+static ncclResult_t pcclCeBroadcast(ncclComm_t comm, struct ncclCeCollArgs* args, hggcStream_t stream) {
+  const int root = args->rootRank;
+  const size_t bytes = args->nElts * args->eltSize;
+  INFO(NCCL_TUNING, "CE Broadcast rank %d root %d bytes %zu graph %d", comm->rank, root, bytes,
+       (int)ncclCudaGraphValid(comm->planner.capturingGraph));
+
+  NCCLCHECK(ncclMemOpSync(comm, args, stream));
+  if (comm->rank == root && bytes != 0) {
+    void* srcs[NCCL_MAX_LOCAL_RANKS];
+    void* dsts[NCCL_MAX_LOCAL_RANKS];
+    size_t sizes[NCCL_MAX_LOCAL_RANKS];
+    int32_t targets[NCCL_MAX_LOCAL_RANKS];
+    struct ncclCeBatchOpsParams batchOpsParams = {};
+    batchOpsParams.srcs = srcs;
+    batchOpsParams.dsts = dsts;
+    batchOpsParams.sizes = sizes;
+    batchOpsParams.targets = targets;
+
+    if (args->sendBuff != args->recvBuff) {
+      batchOpsParams.targets[batchOpsParams.numOps] = root;
+      batchOpsParams.srcs[batchOpsParams.numOps] = args->sendBuff;
+      batchOpsParams.dsts[batchOpsParams.numOps] = args->recvBuff;
+      batchOpsParams.sizes[batchOpsParams.numOps] = bytes;
+      batchOpsParams.numOps++;
+    }
+
+    const size_t offset = args->recvBuff - (uint8_t*)args->recvWin->userPtr;
+    for (int peer = 0; peer < comm->nRanks; peer++) {
+      if (peer == root) continue;
+      void* dstPtr;
+      NCCLCHECK(ncclDevrGetLsaRankPtr(comm, args->recvWin, offset, peer, &dstPtr));
+      batchOpsParams.targets[batchOpsParams.numOps] = peer;
+      batchOpsParams.srcs[batchOpsParams.numOps] = args->sendBuff;
+      batchOpsParams.dsts[batchOpsParams.numOps] = dstPtr;
+      batchOpsParams.sizes[batchOpsParams.numOps] = bytes;
+      batchOpsParams.numOps++;
+    }
+    NCCLCHECK(pcclCeLaunchBatchOpsImpl(comm, args, &batchOpsParams, stream));
+  }
+  return ncclMemOpSync(comm, args, stream);
+}
+
 ncclResult_t ncclCeScatter(ncclComm_t comm, struct ncclCeCollArgs* args, hggcStream_t stream) {
   ncclResult_t ret = ncclSuccess;
 
@@ -978,6 +1028,9 @@ ncclResult_t ncclLaunchCeColl(ncclComm_t comm, struct ncclKernelPlan* plan) {
   NCCLCHECKGOTO(ncclProfilerStartCeCollEvent(comm, args, stream), ret, fail);
 
   switch (args->func) {
+    case ncclFuncBroadcast:
+      NCCLCHECKGOTO(pcclCeBroadcast(comm, args, stream), ret, fail);
+      break;
     case ncclFuncAllGather:
 #if PCCL_HGGC_VERSION >= PCCL_HGGC_DRIVER_VERSION(2, 2, 0)
       if (ceOkiAllGatherSupported && pcclParamCeOkiEnableAg() == 1 && comm->okiSupport && !plan->persistent) {

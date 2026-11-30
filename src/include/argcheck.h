@@ -15,6 +15,7 @@
 ncclResult_t PtrCheck(const void* ptr, const char* opname, const char* ptrname);
 ncclResult_t CommCheck(ncclComm_t comm, const char* opname, const char* ptrname);
 ncclResult_t ArgsCheck(struct ncclInfo* info);
+ncclResult_t registrationCheck(struct ncclInfo* info, bool useCe);
 ncclResult_t HggcPtrCheck(const void* pointer, ncclComm_t comm, const char* ptrname, const char* opname);
 
 #endif
