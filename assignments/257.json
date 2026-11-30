@@ -1,17 +1,17 @@
 {
   "classification": {
-    "base_sha": "5b035773fcbc713230cd2ed8e2a56a1da10ca2eb",
-    "head_sha": "a0a667adaaf95a81e05179e78d911df76ad68038",
-    "input_fingerprint": "b055110364003bccadb5a143c1872b462377d2e6de1e6c2dd5d50d0c12feb141",
+    "base_sha": "9f9dd37eba158ed1b5c1b30ee5133b0a53749c25",
+    "head_sha": "7e37abc768335c97f05fe3b4186f9b698d29f2d1",
+    "input_fingerprint": "a86faf3298113afe7240fd952808eb57263c6ea7ebcd631561a2df93d135cdda",
     "pr_number": 257,
     "proposal": {
       "additional_modules": [],
       "modules": [
         "ras"
       ],
-      "reason": "Main functional change is new on-demand RAS diagnostics checks and cross-rank mismatch reporting in `src/ras/diagnostics_ppu.cc` (PPU model/HGML count, HGGC driver/runtime, system driver) plus dispatcher wiring in `src/ras/diagnostics.cc`. This is owned by RAS diagnostics logic (collection, summarization, incomplete-data handling, per-rank detail emission), so `ras` takes priority; header updates in `src/ras/diagnostics.h` and `src/ras/diagnostics_checks.h` are supporting interface additions for the same RAS feature, not independent module behavior changes."
+      "reason": "Main functional change is new RAS diagnostic coverage and cross-rank mismatch reporting, so ras owns the behavior. Evidence: src/ras/diagnostics_ppu.cc adds collection/summarization implementations (rasDiagnosticsPpuModelSummarize, rasDiagnosticsVersionSummarize, HGGC/HGML version checks) that define new hang/health environment diagnostics output and mismatch logic; src/ras/diagnostics.cc and src/ras/diagnostics.h register new check IDs and dispatcher entries, updating the RAS diagnostics protocol surface. This is prioritized over other modules because HGGC/HGML calls are used only as data sources inside RAS reporting, without changing those modules\u2019 own transport/API contracts."
     },
-    "run_number": 95
+    "run_number": 104
   },
   "reviewers": {}
 }
