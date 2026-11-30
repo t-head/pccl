@@ -1,8 +1,8 @@
 {
   "classification": {
     "base_sha": "9f9dd37eba158ed1b5c1b30ee5133b0a53749c25",
-    "head_sha": "d006a7836252afe0c666dd81a264337ea07e948d",
-    "input_fingerprint": "a3adb920408ca4683fe5e7f9d95b814c3576681995da4b4c66e0b788f43e8a21",
+    "head_sha": "c934b0a275c326f5a87525e1d4c3acc854af42cc",
+    "input_fingerprint": "f4fd9dd22931334e83816ea1ad1d5be5a52898aca8f71d15ee35be19d0ac628e",
     "pr_number": 259,
     "proposal": {
       "additional_modules": [],
@@ -10,9 +10,9 @@
         "network",
         "profiler"
       ],
-      "reason": "Primary is **network**: `src/transport/net_socket.cc` changes Socket wire behavior by inlining header+small payload (`PCCL_SOCKET_INLINE`), validating received sizes, preserving control-message progress, repartitioning helper tasks (`PCCL_SOCKET_MIN_TASKSIZE`), and updating request/task lifecycle; `src/transport/net.cc` and `src/transport/net_ib/p2p.cc` wire parent-step handles through IB/Socket send/recv paths. Secondary is **profiler**: `src/plugin/profiler.cc` changes net-event start/stop/update handling (null-guarded handles, start reset, stop retirement semantics), which is a substantive profiler-plugin behavior update beyond mechanical call-site edits."
+      "reason": "Primary is **network**: `src/transport/net_socket.cc` changes Socket transfer behavior (inline header+payload path, `PCCL_SOCKET_INLINE`/`PCCL_SOCKET_MIN_TASKSIZE`, request/task progress and completion semantics, size validation) and `src/transport/net_ib/p2p.cc`/`src/transport/net.cc` wire Proxy-step handles through IB/Socket send/recv paths, which is the main functional transport change. Secondary is **profiler**: `src/plugin/profiler.cc` changes net-event callback lifecycle/guards (start/stop/update null-handle behavior), and `ext-profiler/example/plugin.cc` + `print_event.cc` add bounded net-event reservation/printing, requiring profiler-plugin event-contract review."
     },
-    "run_number": 122
+    "run_number": 127
   },
   "reviewers": {
     "profiler": 340521072
