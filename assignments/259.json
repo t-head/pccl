@@ -2,7 +2,7 @@
   "classification": {
     "base_sha": "5b035773fcbc713230cd2ed8e2a56a1da10ca2eb",
     "head_sha": "25585aeb9faf8285f73b99a775d1badebc576e0c",
-    "input_fingerprint": "6fa2fa9670337c773fc9cd301600a87b5e25711a5297e1a913f3da963eeca572",
+    "input_fingerprint": "a0e45a35114b0898c6a2ec27e30a2c24b8da13b5f6e5c181e583865fb3d187eb",
     "pr_number": 259,
     "proposal": {
       "additional_modules": [],
@@ -10,9 +10,9 @@
         "network",
         "profiler"
       ],
-      "reason": "Primary is network: src/transport/net_socket.cc implements the core functional change by inlining small Socket payloads into control exchange, validating received sizes, preserving progress state, and repartitioning helper tasks; src/transport/net.cc plus src/transport/net_ib/p2p.cc and src/include/net.h thread proxy-step handles through isend/irecv and retire backend events on completion/error/close. Secondary is profiler: src/plugin/profiler.cc changes net-event lifecycle/guards (start/stop/update null-handle behavior), and ext-profiler/example/{plugin.cc,print_event.cc} updates bounded net event capture/output for the new built-in net profiling events."
+      "reason": "Main functional change is network transport behavior: src/transport/net_socket.cc adds inline control+payload exchange (PCCL_SOCKET_INLINE/PCCL_SOCKET_MIN_TASKSIZE), request/task partitioning updates, validation of received sizes, and connection-lifetime inline buffer ownership; src/transport/net_ib/p2p.cc and src/transport/net.cc thread proxy-step handles into IB/Socket isend/irecv paths. This is the core runtime data-path change, so network is primary. Independent substantive profiling-contract work also appears in src/plugin/profiler.cc and src/include/net_profiler.h, which add/guard net event start/stop lifecycle and callback handling semantics for NET plugin events (plus bounded consumer handling in ext-profiler/example/*), requiring profiler expertise as secondary."
     },
-    "run_number": 96
+    "run_number": 97
   },
   "reviewers": {
     "profiler": 340521072
