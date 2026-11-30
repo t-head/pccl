@@ -1,17 +1,17 @@
 {
   "classification": {
     "base_sha": "9f9dd37eba158ed1b5c1b30ee5133b0a53749c25",
-    "head_sha": "0c52ccb3f7c474b2706512ba18ffec998b1ac645",
-    "input_fingerprint": "5e0ff3953908b37ca7714926d51491289fb423764c1c0253bd673b076c8f87ca",
+    "head_sha": "1cbd812847989e5b0c7f6daeee3d8f0dce11edf2",
+    "input_fingerprint": "da00954a42a888199296019d9d961a40cfec353248d5624e0128749e9ab3d2d7",
     "pr_number": 267,
     "proposal": {
       "additional_modules": [],
       "modules": [
         "copy-engine"
       ],
-      "reason": "Main change is CE/DMA-based Broadcast execution, owned by copy-engine: src/ce_coll.cc adds pcclCeBroadcast (root-push batch CE copies, per-rank LSA destination lookup, CE launch/sync) and wires ncclFuncBroadcast into CE implementation/dispatch and CE eligibility checks. Shared-file edits in src/init.cc (CE ring setup gate), src/include/ce_coll.h (capability declaration), src/misc/argcheck.cc (include Broadcast in symmetric-window consistency checks), and tests/ce_broadcast/* are supporting integration for this CE path rather than independent module-policy changes."
+      "reason": "Main functional change is a new CE/DMA broadcast execution path, owned by copy-engine: `src/ce_coll.cc` adds `pcclCeBroadcast`, wires `ncclFuncBroadcast` into CE eligibility/implementation checks, and dispatches it in `ncclLaunchCeColl`, changing collective data-movement behavior from kernel path to CE batch copies. Other edits are feature support, not independent module behavior: `src/init.cc` only gates CE ring init on broadcast support, `src/misc/argcheck.cc` extends existing symmetric-window consistency checks to broadcast, and `tests/ce_broadcast/*` validate this CE feature."
     },
-    "run_number": 129
+    "run_number": 130
   },
   "reviewers": {
     "ci": 333302477,
