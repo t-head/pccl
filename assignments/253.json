@@ -1,17 +1,17 @@
 {
   "classification": {
     "base_sha": "9f9dd37eba158ed1b5c1b30ee5133b0a53749c25",
-    "head_sha": "d145a1ba490c849e6aa935b5b0b5790df9136544",
-    "input_fingerprint": "5b5269dd43d1afc131e0db40fb6a0c0e621dc676c8184bca115d37d3ec325424",
+    "head_sha": "6ec2bae9e5dfb8e1a170ff32cd52cb4d49ba1c96",
+    "input_fingerprint": "db77dcb6287a1b64d11b6605a173a0970d7ca570c88a5e08aa109e64dafe7b0b",
     "pr_number": 253,
     "proposal": {
       "additional_modules": [],
       "modules": [
         "workflow"
       ],
-      "reason": "review_automation.py and maintainer_approval.py implement the core behavior change to review-routing policy: resilient reviewer withdrawal (REST 422 Bot/User fallback via typed GraphQL), saved-classification reuse across opened/ready and later PR events, pending_run_id gating of incomplete invitation updates, and updated approval-coverage rules; review-routing.yml/review-module.yml wire these routing/invitation flows. This is workflow-owned review/approval automation, so it takes priority over ci or runtime modules."
+      "reason": "workflow owns the core behavior change: reviewer-routing/gate policy and assignment lifecycle. Evidence: .github/scripts/review_automation.py rewrites classification reuse and invitation sync (pending_run_id persistence, opened/ready_for_review classify-once path, sync-only updates, typed GraphQL withdrawal fallback via pending_review_requests/withdraw_review_requests); .github/scripts/maintainer_approval.py changes approval requirements and gate messaging to enforce Maintainer-plus-another-person coverage and block on unfinished invitation runs; .github/workflows/review-routing.yml and review-module.yml rewire event entry points and saved-classification invitation refresh. These are review/merge workflow semantics, not PCCL runtime modules."
     },
-    "run_number": 121
+    "run_number": 125
   },
   "reviewers": {
     "workflow": 333277982
