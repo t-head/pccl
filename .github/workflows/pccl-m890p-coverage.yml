@@ -11,7 +11,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: pccl-m890p-host-coverage-${{ github.ref }}
+  # Share the coverage node budget across runs on different refs.
+  group: pccl-m890p-host-coverage
   cancel-in-progress: false
 
 env:
@@ -207,10 +208,12 @@ jobs:
     runs-on: k8s-runner-group-cpu-thead
     container:
       image: ghcr.io/actions/actions-runner:latest
-    timeout-minutes: 1470
+    # Five-day GitHub Actions limit for a self-hosted job.
+    timeout-minutes: 7200
     strategy:
       fail-fast: false
-      max-parallel: 4
+      # Each group requests one or two nodes; two groups cap demand at four nodes.
+      max-parallel: 2
       matrix: ${{ fromJSON(needs.prepare.outputs.groups) }}
     env:
       GROUPS_SHA: ${{ needs.prepare.outputs.groups_sha256 }}
@@ -234,7 +237,8 @@ jobs:
           rack_policy: ${{ matrix.nodes == 2 && matrix.rack_policy || '' }}
           rack_count: ${{ matrix.cross_rack && format('{0}', matrix.rack_count) || '' }}
           namespace: ppu-sched
-          timeout_minutes: 1440
+          # Leave time in the Actions job for setup, cleanup, and shard upload.
+          timeout_minutes: 7170
           container_options: |
             privileged: true
             host_network: true

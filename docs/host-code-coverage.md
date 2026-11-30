@@ -27,7 +27,14 @@ remains manual-only.
   `-O0`) and builds the normal daily benchmarks and native test executables
   against it. PPU kernels keep their release optimizations. The build and Case
   inputs are checksummed and staged once on NAS. The current 18-group matrix
-  runs at most 4 groups in parallel, with up to 500 Cases per group.
+  runs at most two groups in parallel, with up to 500 Cases per group. Each
+  group requests one or two nodes, so the workflow schedules at most four
+  M890P CX8 nodes at a time. Coverage runs using this configuration share
+  one concurrency group across branches and do not cancel the active run.
+- Each execution group has a five-day GitHub Actions job limit (7,200 minutes).
+  Cluster queueing and execution share a 7,170-minute limit, leaving a
+  30-minute margin for job setup, cleanup, and shard upload. This is a
+  per-group limit, not a deadline for the whole workflow.
 - The existing xTest CSV executor runs and checks each group. Benchmark
   wrappers verify the loaded PCCL library and write GCOV data in independent
   slots per attempt, group, worker and local process rank. Sequential Cases
