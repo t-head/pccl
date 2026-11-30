@@ -9,9 +9,9 @@
       "modules": [
         "workflow"
       ],
-      "reason": "workflow owns the PR\u2019s core behavior changes: .github/scripts/review_automation.py adds saved-classification reuse, pending_run_id durability, typed withdrawal fallback via GraphQL, and invitation-sync gating; .github/scripts/maintainer_approval.py updates approval-policy enforcement and gate summaries; and .github/workflows/review-routing.yml plus review-module.yml rewire opened/ready/sync routing entrypoints. These are review-assignment policy/automation contract changes, not CI test-orchestration or PCCL runtime module changes."
+      "reason": "The core change is review-routing policy and approval-gate behavior, owned by workflow: .github/scripts/review_automation.py adds saved-classification reuse, pending_run_id durability across HEAD changes, and typed withdrawal fallback (GraphQL user/bot/team handling), while .github/scripts/maintainer_approval.py changes gate rules to cross-module coverage with Maintainer-only author exemptions and current-HEAD approval checks. .github/workflows/review-routing.yml and review-module.yml rewire when classification runs vs invitation sync, confirming this is contribution/review automation rather than CI test orchestration."
     },
-    "run_number": 112
+    "run_number": 113
   },
   "reviewers": {
     "workflow": 333277982
