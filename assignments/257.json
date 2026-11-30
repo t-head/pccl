@@ -1,0 +1,17 @@
+{
+  "classification": {
+    "base_sha": "5b035773fcbc713230cd2ed8e2a56a1da10ca2eb",
+    "head_sha": "a0a667adaaf95a81e05179e78d911df76ad68038",
+    "input_fingerprint": "b055110364003bccadb5a143c1872b462377d2e6de1e6c2dd5d50d0c12feb141",
+    "pr_number": 257,
+    "proposal": {
+      "additional_modules": [],
+      "modules": [
+        "ras"
+      ],
+      "reason": "Main functional change is new on-demand RAS diagnostics checks and cross-rank mismatch reporting in `src/ras/diagnostics_ppu.cc` (PPU model/HGML count, HGGC driver/runtime, system driver) plus dispatcher wiring in `src/ras/diagnostics.cc`. This is owned by RAS diagnostics logic (collection, summarization, incomplete-data handling, per-rank detail emission), so `ras` takes priority; header updates in `src/ras/diagnostics.h` and `src/ras/diagnostics_checks.h` are supporting interface additions for the same RAS feature, not independent module behavior changes."
+    },
+    "run_number": 95
+  },
+  "reviewers": {}
+}
