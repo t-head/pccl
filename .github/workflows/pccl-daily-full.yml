@@ -1,15 +1,14 @@
 name: PCCL dual-platform daily grouped execution
+run-name: PCCL ${{ inputs.dataset }} test · build artifact ${{ inputs.build_artifact_id }}
 
 on:
-  push:
-    branches: [ci/m890p-daily-csv]
-    paths: [.github/workflows/pccl-daily-full.yml]
-  schedule:
-    # GitHub cron is UTC: 14:00 UTC is 22:00 Asia/Shanghai (UTC+8).
-    - cron: '0 14 * * 1-4'
-    - cron: '0 14 * * 5'
+  # build-artifactory-ppu.yml dispatches this run immediately after uploading the for-test row.
   workflow_dispatch:
     inputs:
+      build_artifact_id:
+        description: GitHub Actions artifact ID of a for-test bundle from build_artifactory on this ref
+        required: true
+        type: string
       dataset:
         description: Smoke has four M890P and five 810E Cases, including two-node coverage; full has all families
         required: true
@@ -57,36 +56,112 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
-  group: m890p-daily-full-${{ github.ref }}
+  group: pccl-full-${{ inputs.build_artifact_id }}
   cancel-in-progress: false
 
 env:
   HPN_SDK_URL: https://zone-ci.oss-cn-hangzhou.aliyuncs.com/hpn-sdk/2.1.3/hpnsdk2.1.3-ubuntu2404-202611121836-x86_64.bin
   VALIDATION_IMAGE: download.t-head.cn/docker_release/ppu:sdk2.2.1-hggcrt3-ubuntu24.04-py312-20261123
   # Install HPN SDK 2.1.3 by default; manual dispatch can select another trusted URL.
-  VALIDATION_NODE_SELECTOR: board-type=ZW-M890P,nic-type=cx8
-  VALIDATION_CARDS: '8'
-  # t-head/pccl-tests is checked out from the branch of the same name as the ref this run builds, so a
-  # release branch pairs with its own tests instead of the mainline. This workflow has no pull request
-  # trigger, so `ref_name` is the branch itself: a schedule and a push to the default branch both
-  # resolve to main, and a dispatch from a branch without a paired pccl-tests branch falls back to
-  # main. The revision itself is resolved once in prepare and handed to every job.
-  #
-  # CodeQL reports the ref-derived pccl-tests checkout of a scheduled run as cache poisoning. The
-  # branch can only name a branch of t-head/pccl-tests, and every cache and artifact this workflow
-  # writes is keyed by the run id, so a paired branch cannot feed another run's cache; the finding is
-  # accepted rather than worked around, because pinning pccl-tests here would validate a new branch
-  # against mainline tests.
-  PCCL_TESTS_BRANCH: ${{ github.ref_name }}
   # Use the same node policy for grouping and reconciliation.
-  ALLOWED_NODES: ${{ github.event_name == 'schedule' && '1,2,4' || inputs.allowed_nodes || '1,2,4,8' }}
-  REQUESTED_EXECUTION_TIMEOUT_MINUTES: ${{ github.event_name == 'workflow_dispatch' && format('{0}', inputs.execution_timeout_minutes) || (github.event.schedule == '0 14 * * 5' && 2880 || 1440) }}
+  ALLOWED_NODES: ${{ inputs.allowed_nodes || '1,2,4,8' }}
+  REQUESTED_EXECUTION_TIMEOUT_MINUTES: ${{ inputs.execution_timeout_minutes }}
 
 jobs:
+  bundle:
+    name: Download and stage the for-test bundle
+    runs-on: k8s-runner-group-cpu-thead
+    container:
+      image: ghcr.io/actions/actions-runner:latest
+    timeout-minutes: 60
+    outputs:
+      artifact_sha256: ${{ steps.identity.outputs.artifact_sha256 }}
+      build_run_id: ${{ steps.origin.outputs.run_id }}
+      pccl_revision: ${{ steps.identity.outputs.pccl_revision }}
+      pccl_tests_revision: ${{ steps.identity.outputs.pccl_tests_revision }}
+      pccl_tests_branch: ${{ steps.identity.outputs.pccl_tests_branch }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: pccl
+          persist-credentials: false
+      - id: origin
+        name: Verify the artifact comes from build_artifactory
+        uses: actions/github-script@v7
+        env:
+          BUILD_ARTIFACT_ID: ${{ inputs.build_artifact_id }}
+        with:
+          script: |
+            const artifactId = process.env.BUILD_ARTIFACT_ID;
+            if (!/^[1-9]\d*$/.test(artifactId)) throw new Error('Expected a numeric build artifact ID');
+            const {data: artifact} = await github.rest.actions.getArtifact({
+              ...context.repo, artifact_id: artifactId,
+            });
+            if (artifact.expired || artifact.name !== 'pccl_for_test_hggcrt13_ubuntu24_bundle') {
+              throw new Error('Expected an unexpired PCCL for-test bundle');
+            }
+            const runId = artifact.workflow_run?.id;
+            if (!runId) throw new Error('Artifact has no source run');
+            const {data: run} = await github.rest.actions.getWorkflowRun({...context.repo, run_id: runId});
+            if (run.path !== '.github/workflows/build-artifactory-ppu.yml' ||
+                run.head_repository?.full_name !== `${context.repo.owner}/${context.repo.repo}` ||
+                run.head_branch !== context.ref.replace(/^refs\/(heads|tags)\//, '') ||
+                !['schedule', 'push', 'workflow_dispatch'].includes(run.event)) {
+              throw new Error('Expected a build-artifactory run from this repository and ref');
+            }
+            core.setOutput('run_id', String(runId));
+            core.info(`Using artifact ${artifactId} from ${run.html_url}`);
+      # The no-volume Kubernetes runner cannot resolve local actions checked out only in the job
+      # container. Use the published download action for both the initial download and cache restore.
+      - name: Download the for-test bundle by ID
+        uses: actions/download-artifact@v4
+        with:
+          artifact-ids: ${{ inputs.build_artifact_id }}
+          run-id: ${{ steps.origin.outputs.run_id }}
+          github-token: ${{ github.token }}
+          merge-multiple: true # Put the single tarball directly in the destination directory.
+          path: for-test-download
+      - id: identity
+        name: Verify the original bundle and record its identity
+        shell: bash
+        run: |
+          python3 -S -B pccl/.github/xtest/for_test_bundle.py prepare \
+            --download for-test-download \
+            --output "$GITHUB_OUTPUT"
+      - name: Publish the original for-test tarball to NAS
+        shell: bash
+        env:
+          RUN_ROOT: /wl_nas/devops/pccl-artifact-cache-${{ github.run_id }}
+          SHA256: ${{ steps.identity.outputs.artifact_sha256 }}
+          PCCL_REVISION: ${{ steps.identity.outputs.pccl_revision }}
+          PCCL_TESTS_REVISION: ${{ steps.identity.outputs.pccl_tests_revision }}
+        run: |
+          set -eu
+          # A retry may recreate results or temporary trees after final cleanup. As in the
+          # previous daily build, make the run root writable across NAS identities, while the
+          # cache publisher sets restrictive modes on the verified archive and its directories.
+          mkdir -p "$RUN_ROOT"
+          chmod a+rwx "$RUN_ROOT"
+          python3 -S -B pccl/.github/xtest/artifact_cache.py publish \
+            --download for-test-download --cache "$RUN_ROOT/cache/standard/$SHA256" \
+            --profile standard --pccl-revision "$PCCL_REVISION" \
+            --pccl-tests-revision "$PCCL_TESTS_REVISION" --expected-sha256 "$SHA256"
+      - name: Record the build artifact used by this run
+        env:
+          BUILD_ARTIFACT_ID: ${{ inputs.build_artifact_id }}
+          BUILD_RUN_ID: ${{ steps.origin.outputs.run_id }}
+          SHA256: ${{ steps.identity.outputs.artifact_sha256 }}
+        run: |
+          printf 'For-test bundle: [artifact %s](%s/%s/actions/runs/%s/artifacts/%s)\n\nSHA-256: `%s`\n' \
+            "$BUILD_ARTIFACT_ID" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$BUILD_RUN_ID" \
+            "$BUILD_ARTIFACT_ID" "$SHA256" >> "$GITHUB_STEP_SUMMARY"
+
   prepare:
     name: Build automatic daily execution groups
+    needs: bundle
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     outputs:
@@ -98,8 +173,6 @@ jobs:
       groups_sha256: ${{ steps.selection.outputs.groups_sha256 }}
       execution_timeout_minutes: ${{ steps.selection.outputs.execution_timeout_minutes }}
       execution_job_timeout_minutes: ${{ steps.selection.outputs.execution_job_timeout_minutes }}
-      pccl_tests_revision: ${{ steps.pccl-tests.outputs.sha }}
-      pccl_tests_branch: ${{ steps.pccl-tests.outputs.branch }}
     steps:
       - id: sdk-selection
         name: Select the public HPN SDK URL
@@ -121,44 +194,13 @@ jobs:
             }
       - uses: actions/checkout@v4
         with:
+          ref: ${{ needs.bundle.outputs.pccl_revision }}
           path: pccl
           persist-credentials: false
-      - id: pccl-tests
-        name: Resolve the pccl-tests revision
-        env:
-          TESTS_BRANCH: ${{ env.PCCL_TESTS_BRANCH }}
-        run: |
-          set -euo pipefail
-          resolve() {
-            git ls-remote https://github.com/t-head/pccl-tests.git "refs/heads/$1" 2>/dev/null \
-              | awk 'NR==1 {print $1}'
-          }
-          branch="${TESTS_BRANCH}"
-          sha=""
-          for attempt in 1 2 3; do
-            sha=$(resolve "${branch}") || true
-            if [ -n "${sha}" ]; then break; fi
-            echo "::warning::could not resolve t-head/pccl-tests ${branch} (attempt ${attempt}/3)"
-            sleep 15
-          done
-          # A ref without a paired pccl-tests branch keeps running against main instead of failing
-          # the whole workflow; the fallback is named here and in every job's build identity.
-          if [ -z "${sha}" ] && [ "${branch}" != "main" ]; then
-            echo "::warning::t-head/pccl-tests has no branch ${branch}; falling back to main"
-            branch="main"
-            sha=$(resolve "${branch}") || true
-          fi
-          if [ -z "${sha}" ]; then
-            echo "::error::could not resolve t-head/pccl-tests ${branch}"
-            exit 1
-          fi
-          echo "pccl-tests source: ${branch} @ ${sha}"
-          echo "sha=${sha}" >> "$GITHUB_OUTPUT"
-          echo "branch=${branch}" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v4
         with:
           repository: t-head/pccl-tests
-          ref: ${{ steps.pccl-tests.outputs.sha }}
+          ref: ${{ needs.bundle.outputs.pccl_tests_revision }}
           path: pccl-tests
           persist-credentials: false
       - uses: actions/setup-python@v5
@@ -169,15 +211,16 @@ jobs:
         working-directory: pccl
         env:
           HPN_SDK_URL: ${{ steps.sdk-selection.outputs.hpn_sdk_url }}
-          DATASET: ${{ inputs.dataset || (github.event_name == 'schedule' && 'full' || 'smoke') }}
+          DATASET: ${{ inputs.dataset }}
           MAX_CASES: ${{ inputs.max_cases_per_group || 500 }}
           NODES: ${{ inputs.nodes || '' }}
           PLATFORM: ${{ inputs.platform || 'all' }}
           SUITE: ${{ inputs.suite || '' }}
           CARDS_PER_NODE: ${{ format('{0}', inputs.cards_per_node) }}
           EXECUTION_TIMEOUT_MINUTES: ${{ env.REQUESTED_EXECUTION_TIMEOUT_MINUTES }}
-          PCCL_TESTS_REVISION: ${{ steps.pccl-tests.outputs.sha }}
-          PCCL_TESTS_BRANCH: ${{ steps.pccl-tests.outputs.branch }}
+          PCCL_REVISION: ${{ needs.bundle.outputs.pccl_revision }}
+          PCCL_TESTS_REVISION: ${{ needs.bundle.outputs.pccl_tests_revision }}
+          PCCL_TESTS_BRANCH: ${{ needs.bundle.outputs.pccl_tests_branch }}
         run: |
           python3 -S -B -W error::ResourceWarning -m unittest discover \
             -s .github/xtest -p 'test_run_cases.py' -v
@@ -219,8 +262,8 @@ jobs:
             --suites .github/xtest/test_lists/suites.json \
             --env-root .github/xtest/test_lists/envs \
             --profile "$DATASET" \
-            --source-revision '${{ github.sha }}' \
-            --runner-revision '${{ steps.pccl-tests.outputs.sha }}' \
+            --source-revision "$PCCL_REVISION" \
+            --runner-revision "$PCCL_TESTS_REVISION" \
             --output generated-case-input
           GENERATED_810E_DEFINITIONS=(
             --definition .github/xtest/test_lists/op_perf_shm.json
@@ -250,8 +293,8 @@ jobs:
             --env-root .github/xtest/test_lists/envs \
             --profile "$DATASET" \
             --platform oam810e_eic \
-            --source-revision '${{ github.sha }}' \
-            --runner-revision '${{ steps.pccl-tests.outputs.sha }}' \
+            --source-revision "$PCCL_REVISION" \
+            --runner-revision "$PCCL_TESTS_REVISION" \
             --output generated-case-input-oam810e-eic
           python3 -S -B - <<'PY'
           import hashlib
@@ -347,7 +390,7 @@ jobs:
               print(f"::warning::pccl-tests {os.environ['PCCL_TESTS_BRANCH']} {name} differs from "
                     'the validated main baseline')
           assert groups[0]['metadata']['runner_revision'] == revision
-          assert subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip() == os.environ['GITHUB_SHA']
+          assert subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip() == os.environ['PCCL_REVISION']
           matrix = {'include': [
               {key: group[key] for key in ('id', 'profile', 'nodes', 'cards_per_node', 'effective_cards_per_node', 'env',
                                            'cross_rack', 'rack_policy', 'rack_count', 'case_count',
@@ -401,105 +444,10 @@ jobs:
           overwrite: true
           retention-days: 90
 
-  build-standard:
-    name: Build and upload standard
-    needs: [prepare]
-    if: needs.prepare.result == 'success'
-    outputs:
-      artifact_sha256: ${{ steps.identity.outputs.artifact_sha256 }}
-    env:
-      # cluster-run forwards job environment variables to the worker.
-      HPN_SDK_URL: ${{ needs.prepare.outputs.hpn_sdk_url }}
-    runs-on: k8s-runner-group-cpu-thead
-    container:
-      image: ghcr.io/actions/actions-runner:latest
-    timeout-minutes: 360
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          path: pccl
-          persist-credentials: false
-      - uses: actions/checkout@v4
-        with:
-          repository: t-head/pccl-tests
-          ref: ${{ needs.prepare.outputs.pccl_tests_revision }}
-          path: pccl-tests
-          persist-credentials: false
-      - name: Build standard output
-        uses: t-head/ci-infra/cluster-run@main
-        with:
-          image: ${{ env.VALIDATION_IMAGE }}
-          nnodes: 0
-          nproc_per_node: ${{ env.VALIDATION_CARDS }}
-          node_selector: ${{ env.VALIDATION_NODE_SELECTOR }}
-          namespace: ppu-sched
-          timeout_minutes: 300
-          # Kept for compatibility; cluster-run removes the pod in all terminal states.
-          cleanup_policy: on_success
-          command: |
-            set -euo pipefail
-            cd /workspace/source
-            : "${HPN_SDK_URL:?Selected HPN SDK URL was not forwarded to this worker}"
-            bash pccl/.github/workflows/scripts/install_hpn_sdk.sh
-            export source_home=/workspace/source
-            export build_output=/workspace/source/output_standard
-            STAGING=/mnt/wl_nas/devops/pccl-artifact-cache-${{ github.run_id }}/staging/standard
-            RUN_ROOT=/mnt/wl_nas/devops/pccl-artifact-cache-${{ github.run_id }}
-            mkdir -p "$build_output" "$STAGING"
-            unset PIP_INDEX_URL PIP_EXTRA_INDEX_URL 2>/dev/null || true
-            git config --global --unset-all url.https://ai-gerrit.eng.t-head.cn/Public/Github/.insteadOf 2>/dev/null || true
-            git config --global --add safe.directory /workspace/source
-            git config --global --add safe.directory '*'
-            bash pccl/.github/workflows/scripts/build.sh
-            tar -czf "$STAGING/output_standard.tar.gz" -C /workspace/source output_standard
-            sha256sum "$STAGING/output_standard.tar.gz" > "$STAGING/output_standard.tar.gz.sha256"
-            python3 -S -B "$build_output/pccl/.github/xtest/artifact_cache.py" create \
-              --archive "$STAGING/output_standard.tar.gz" \
-              --pccl-revision "$(git -C "$build_output/pccl" rev-parse HEAD)" \
-              --pccl-tests-revision "$(git -C "$build_output/pccl-tests" rev-parse HEAD)" \
-              --profile standard --output "$STAGING/output_standard.build.json"
-            chmod -R a+rwX "$RUN_ROOT"
-      - id: identity
-        name: Validate the standard artifact before upload
-        env:
-          STAGING: /wl_nas/devops/pccl-artifact-cache-${{ github.run_id }}/staging/standard
-        run: |
-          EXPECTED_SHA=$(python3 -c 'import json, os; print(json.load(open(os.path.join(os.environ["STAGING"], "output_standard.build.json")))["artifact_sha256"])')
-          python3 -S -B pccl/.github/xtest/artifact_cache.py validate \
-            --directory "$STAGING" --profile standard \
-            --pccl-revision '${{ github.sha }}' --pccl-tests-revision '${{ needs.prepare.outputs.pccl_tests_revision }}' \
-            --expected-sha256 "$EXPECTED_SHA"
-          echo "artifact_sha256=$EXPECTED_SHA" >> "$GITHUB_OUTPUT"
-      - name: Publish the standard NAS cache
-        env:
-          STAGING: /wl_nas/devops/pccl-artifact-cache-${{ github.run_id }}/staging/standard
-          CACHE_DIR: /wl_nas/devops/pccl-artifact-cache-${{ github.run_id }}/cache/standard/${{ steps.identity.outputs.artifact_sha256 }}
-        run: |
-          python3 -S -B pccl/.github/xtest/artifact_cache.py publish \
-            --download "$STAGING" --cache "$CACHE_DIR" --profile standard \
-            --pccl-revision '${{ github.sha }}' --pccl-tests-revision '${{ needs.prepare.outputs.pccl_tests_revision }}' \
-            --expected-sha256 '${{ steps.identity.outputs.artifact_sha256 }}'
-      - uses: actions/upload-artifact@v4
-        with:
-          name: m890p-daily-full-build-standard
-          path: /wl_nas/devops/pccl-artifact-cache-${{ github.run_id }}/cache/standard/${{ steps.identity.outputs.artifact_sha256 }}/
-          if-no-files-found: error
-          overwrite: true
-          retention-days: 90
-      - name: Remove transient standard NAS staging
-        if: always()
-        run: |
-          python3 - <<'PY'
-          import shutil
-          shutil.rmtree('/wl_nas/devops/pccl-artifact-cache-${{ github.run_id }}/staging/standard', ignore_errors=True)
-          PY
-
   stage-cache:
-    name: Stage standard from artifact or valid NAS cache
-    needs: [prepare, build-standard]
+    name: Stage generated Case groups on NAS
+    needs: [bundle, prepare]
     env:
-      HPN_SDK_URL: ${{ needs.prepare.outputs.hpn_sdk_url }}
-      EXPECTED_SHA: ${{ needs.build-standard.outputs.artifact_sha256 }}
       EXPECTED_GROUPS_SHA: ${{ needs.prepare.outputs.groups_sha256 }}
     runs-on: k8s-runner-group-cpu-thead
     container:
@@ -508,51 +456,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ needs.bundle.outputs.pccl_revision }}
           path: pccl
           persist-credentials: false
-      - id: cache
-        name: Check for a valid NAS cache
-        env:
-          CACHE_DIR: /wl_nas/devops/pccl-artifact-cache-${{ github.run_id }}/cache/standard/${{ env.EXPECTED_SHA }}
-        run: |
-          STATE=$(python3 -S -B pccl/.github/xtest/artifact_cache.py probe \
-            --directory "$CACHE_DIR" --profile standard \
-            --pccl-revision '${{ github.sha }}' --pccl-tests-revision '${{ needs.prepare.outputs.pccl_tests_revision }}' \
-            --expected-sha256 '${{ env.EXPECTED_SHA }}')
-          case "$STATE" in
-            hit)
-              echo 'state=hit' >> "$GITHUB_OUTPUT" ;;
-            miss|invalid)
-              echo 'state=miss' >> "$GITHUB_OUTPUT" ;;
-            *)
-              echo "Unexpected cache state: $STATE"
-              exit 1 ;;
-          esac
-      - uses: t-head/pccl/.github/actions/download-artifact-retry@42c06876282e700ae0434b4577fedd757b6f2db1
-        if: steps.cache.outputs.state == 'miss'
-        with:
-          name: m890p-daily-full-build-standard
-          path: download
-          sha256-file: output_standard.tar.gz
-          expected-sha256: ${{ env.EXPECTED_SHA }}
-      - name: Publish the validated artifact to NAS
-        if: steps.cache.outputs.state == 'miss'
-        env:
-          CACHE_DIR: /wl_nas/devops/pccl-artifact-cache-${{ github.run_id }}/cache/standard/${{ env.EXPECTED_SHA }}
-        run: |
-          python3 -S -B pccl/.github/xtest/artifact_cache.py publish \
-            --download download --cache "$CACHE_DIR" --profile standard \
-            --pccl-revision '${{ github.sha }}' --pccl-tests-revision '${{ needs.prepare.outputs.pccl_tests_revision }}' \
-            --expected-sha256 '${{ env.EXPECTED_SHA }}'
-      - name: Confirm the final NAS cache
-        env:
-          CACHE_DIR: /wl_nas/devops/pccl-artifact-cache-${{ github.run_id }}/cache/standard/${{ env.EXPECTED_SHA }}
-        run: |
-          STATE=$(python3 -S -B pccl/.github/xtest/artifact_cache.py probe \
-            --directory "$CACHE_DIR" --profile standard \
-            --pccl-revision '${{ github.sha }}' --pccl-tests-revision '${{ needs.prepare.outputs.pccl_tests_revision }}' \
-            --expected-sha256 '${{ env.EXPECTED_SHA }}')
-          test "$STATE" = hit
       - id: groups-cache
         name: Check for valid NAS Case groups
         env:
@@ -586,13 +492,13 @@ jobs:
 
   execute:
     name: Run ${{ matrix.id }} on ${{ matrix.platform }}, ${{ matrix.nodes }} node(s), ${{ matrix.case_count }} Cases
-    needs: [prepare, build-standard, stage-cache]
+    needs: [bundle, prepare, stage-cache]
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.prepare.outputs.groups) }}
     env:
       HPN_SDK_URL: ${{ needs.prepare.outputs.hpn_sdk_url }}
-      EXPECTED_SHA: ${{ needs.build-standard.outputs.artifact_sha256 }}
+      EXPECTED_SHA: ${{ needs.bundle.outputs.artifact_sha256 }}
       EXPECTED_GROUPS_SHA: ${{ needs.prepare.outputs.groups_sha256 }}
       GROUP_ID: ${{ matrix.id }}
       PROFILE: ${{ matrix.profile }}
@@ -643,7 +549,7 @@ jobs:
         run: |
           STATE=$(python3 -S -B pccl/.github/xtest/artifact_cache.py probe \
             --directory "$CACHE_DIR" --profile standard \
-            --pccl-revision '${{ github.sha }}' --pccl-tests-revision '${{ needs.prepare.outputs.pccl_tests_revision }}' \
+            --pccl-revision '${{ needs.bundle.outputs.pccl_revision }}' --pccl-tests-revision '${{ needs.bundle.outputs.pccl_tests_revision }}' \
             --expected-sha256 '${{ env.EXPECTED_SHA }}')
           case "$STATE" in
             hit)
@@ -654,22 +560,30 @@ jobs:
               echo "Unexpected cache state: $STATE"
               exit 1 ;;
           esac
-      - uses: t-head/pccl/.github/actions/download-artifact-retry@42c06876282e700ae0434b4577fedd757b6f2db1
+      - name: Download the for-test bundle by ID
         if: steps.build-cache.outputs.state == 'miss'
+        uses: actions/download-artifact@v4
         with:
-          name: m890p-daily-full-build-standard
+          artifact-ids: ${{ inputs.build_artifact_id }}
+          run-id: ${{ needs.bundle.outputs.build_run_id }}
+          github-token: ${{ github.token }}
+          merge-multiple: true
           path: build-download
-          sha256-file: output_standard.tar.gz
-          expected-sha256: ${{ env.EXPECTED_SHA }}
       - name: Restore the NAS build cache
         if: steps.build-cache.outputs.state == 'miss'
+        shell: bash
         env:
+          PCCL_REVISION: ${{ needs.bundle.outputs.pccl_revision }}
+          PCCL_TESTS_REVISION: ${{ needs.bundle.outputs.pccl_tests_revision }}
           CACHE_DIR: /wl_nas/devops/pccl-artifact-cache-${{ github.run_id }}/cache/standard/${{ env.EXPECTED_SHA }}
         run: |
+          set -eu
+          python3 -S -B pccl/.github/xtest/for_test_bundle.py prepare \
+            --download build-download --output "$GITHUB_OUTPUT"
           python3 -S -B pccl/.github/xtest/artifact_cache.py publish \
             --download build-download --cache "$CACHE_DIR" --profile standard \
-            --pccl-revision '${{ github.sha }}' --pccl-tests-revision '${{ needs.prepare.outputs.pccl_tests_revision }}' \
-            --expected-sha256 '${{ env.EXPECTED_SHA }}'
+            --pccl-revision "$PCCL_REVISION" --pccl-tests-revision "$PCCL_TESTS_REVISION" \
+            --expected-sha256 "$EXPECTED_SHA"
       - name: Confirm both NAS caches before hardware allocation
         env:
           BUILD_CACHE: /wl_nas/devops/pccl-artifact-cache-${{ github.run_id }}/cache/standard/${{ env.EXPECTED_SHA }}
@@ -677,7 +591,7 @@ jobs:
         run: |
           STATE=$(python3 -S -B pccl/.github/xtest/artifact_cache.py probe \
             --directory "$BUILD_CACHE" --profile standard \
-            --pccl-revision '${{ github.sha }}' --pccl-tests-revision '${{ needs.prepare.outputs.pccl_tests_revision }}' \
+            --pccl-revision '${{ needs.bundle.outputs.pccl_revision }}' --pccl-tests-revision '${{ needs.bundle.outputs.pccl_tests_revision }}' \
             --expected-sha256 '${{ env.EXPECTED_SHA }}')
           test "$STATE" = hit
           python3 -S -B pccl/.github/xtest/case_group_cache.py validate \
@@ -753,16 +667,14 @@ jobs:
             git config --global --add safe.directory '*'
             python3 -S -B pccl/.github/xtest/artifact_cache.py validate \
               --directory "$CACHE_DIR" --profile standard \
-              --pccl-revision '${{ github.sha }}' --pccl-tests-revision '${{ needs.prepare.outputs.pccl_tests_revision }}' \
+              --pccl-revision '${{ needs.bundle.outputs.pccl_revision }}' --pccl-tests-revision '${{ needs.bundle.outputs.pccl_tests_revision }}' \
               --expected-sha256 '${{ env.EXPECTED_SHA }}'
             python3 -S -B pccl/.github/xtest/case_group_cache.py validate \
               --directory "$GROUPS_DIR" --expected-sha256 '${{ env.EXPECTED_GROUPS_SHA }}'
             python3 -S -B pccl/.github/xtest/case_group_cache.py stage \
               --directory "$GROUPS_DIR" --output "$CASE_INPUT" \
               --expected-sha256 '${{ env.EXPECTED_GROUPS_SHA }}'
-            tar -xzf "$CACHE_DIR/output_standard.tar.gz" -C /workspace/source
-            test "$(git -C "$build_output/pccl" rev-parse HEAD)" = '${{ github.sha }}'
-            test "$(git -C "$build_output/pccl-tests" rev-parse HEAD)" = '${{ needs.prepare.outputs.pccl_tests_revision }}'
+            bash pccl/.github/workflows/scripts/stage_for_test_bundle.sh "$CACHE_DIR" "$build_output"
             python3 -m venv /workspace/minimal-csv-env
             /workspace/minimal-csv-env/bin/python -m pip install --disable-pip-version-check \
               --no-index --find-links /workspace/source/deps \
@@ -780,11 +692,11 @@ jobs:
               --profile "$PROFILE" \
               --map-nvidia-devices \
               --test-root "$build_output" \
-              --binary-dir "$build_output/pccl-tests/build" \
+              --binary-dir "$build_output/pccl_build/multi_process" \
               --mpi-interface "$MPI_INTERFACE" \
               --build-record "$CACHE_DIR/output_standard.build.json" \
-              --pccl-revision '${{ github.sha }}' \
-              --pccl-tests-revision '${{ needs.prepare.outputs.pccl_tests_revision }}' \
+              --pccl-revision '${{ needs.bundle.outputs.pccl_revision }}' \
+              --pccl-tests-revision '${{ needs.bundle.outputs.pccl_tests_revision }}' \
               --expected-sha256 '${{ env.EXPECTED_SHA }}' \
               --output "$RESULT_ROOT"
       - name: Run the automatic multi-node group on master
@@ -853,16 +765,14 @@ jobs:
             git config --global --add safe.directory '*'
             python3 -S -B pccl/.github/xtest/artifact_cache.py validate \
               --directory "$CACHE_DIR" --profile standard \
-              --pccl-revision '${{ github.sha }}' --pccl-tests-revision '${{ needs.prepare.outputs.pccl_tests_revision }}' \
+              --pccl-revision '${{ needs.bundle.outputs.pccl_revision }}' --pccl-tests-revision '${{ needs.bundle.outputs.pccl_tests_revision }}' \
               --expected-sha256 '${{ env.EXPECTED_SHA }}'
             python3 -S -B pccl/.github/xtest/case_group_cache.py validate \
               --directory "$GROUPS_DIR" --expected-sha256 '${{ env.EXPECTED_GROUPS_SHA }}'
             python3 -S -B pccl/.github/xtest/case_group_cache.py stage \
               --directory "$GROUPS_DIR" --output "$CASE_INPUT" \
               --expected-sha256 '${{ env.EXPECTED_GROUPS_SHA }}'
-            tar -xzf "$CACHE_DIR/output_standard.tar.gz" -C "$SHARED_ROOT"
-            test "$(git -C "$build_output/pccl" rev-parse HEAD)" = '${{ github.sha }}'
-            test "$(git -C "$build_output/pccl-tests" rev-parse HEAD)" = '${{ needs.prepare.outputs.pccl_tests_revision }}'
+            bash pccl/.github/workflows/scripts/stage_for_test_bundle.sh "$CACHE_DIR" "$build_output"
             python3 -m venv /workspace/minimal-csv-cluster-env
             /workspace/minimal-csv-cluster-env/bin/python -m pip install --disable-pip-version-check \
               --no-index --find-links "$SOURCE_DIR/deps" \
@@ -881,12 +791,12 @@ jobs:
               --profile "$PROFILE" \
               --map-nvidia-devices \
               --test-root "$build_output" \
-              --binary-dir "$build_output/pccl-tests/build" \
+              --binary-dir "$build_output/pccl_build/multi_process" \
               --hostfile "$CLUSTER_HOSTS_FILE" \
               --mpi-interface "$MPI_INTERFACE" \
               --build-record "$CACHE_DIR/output_standard.build.json" \
-              --pccl-revision '${{ github.sha }}' \
-              --pccl-tests-revision '${{ needs.prepare.outputs.pccl_tests_revision }}' \
+              --pccl-revision '${{ needs.bundle.outputs.pccl_revision }}' \
+              --pccl-tests-revision '${{ needs.bundle.outputs.pccl_tests_revision }}' \
               --expected-sha256 '${{ env.EXPECTED_SHA }}' \
               --output "$RESULT_ROOT"
       - name: Run the automatic cross-rack group on master
@@ -956,16 +866,14 @@ jobs:
             git config --global --add safe.directory '*'
             python3 -S -B pccl/.github/xtest/artifact_cache.py validate \
               --directory "$CACHE_DIR" --profile standard \
-              --pccl-revision '${{ github.sha }}' --pccl-tests-revision '${{ needs.prepare.outputs.pccl_tests_revision }}' \
+              --pccl-revision '${{ needs.bundle.outputs.pccl_revision }}' --pccl-tests-revision '${{ needs.bundle.outputs.pccl_tests_revision }}' \
               --expected-sha256 '${{ env.EXPECTED_SHA }}'
             python3 -S -B pccl/.github/xtest/case_group_cache.py validate \
               --directory "$GROUPS_DIR" --expected-sha256 '${{ env.EXPECTED_GROUPS_SHA }}'
             python3 -S -B pccl/.github/xtest/case_group_cache.py stage \
               --directory "$GROUPS_DIR" --output "$CASE_INPUT" \
               --expected-sha256 '${{ env.EXPECTED_GROUPS_SHA }}'
-            tar -xzf "$CACHE_DIR/output_standard.tar.gz" -C "$SHARED_ROOT"
-            test "$(git -C "$build_output/pccl" rev-parse HEAD)" = '${{ github.sha }}'
-            test "$(git -C "$build_output/pccl-tests" rev-parse HEAD)" = '${{ needs.prepare.outputs.pccl_tests_revision }}'
+            bash pccl/.github/workflows/scripts/stage_for_test_bundle.sh "$CACHE_DIR" "$build_output"
             python3 -m venv /workspace/minimal-csv-cluster-env
             /workspace/minimal-csv-cluster-env/bin/python -m pip install --disable-pip-version-check \
               --no-index --find-links "$SOURCE_DIR/deps" \
@@ -984,18 +892,18 @@ jobs:
               --profile "$PROFILE" \
               --map-nvidia-devices \
               --test-root "$build_output" \
-              --binary-dir "$build_output/pccl-tests/build" \
+              --binary-dir "$build_output/pccl_build/multi_process" \
               --hostfile "$CLUSTER_HOSTS_FILE" \
               --mpi-interface "$MPI_INTERFACE" \
               --build-record "$CACHE_DIR/output_standard.build.json" \
-              --pccl-revision '${{ github.sha }}' \
-              --pccl-tests-revision '${{ needs.prepare.outputs.pccl_tests_revision }}' \
+              --pccl-revision '${{ needs.bundle.outputs.pccl_revision }}' \
+              --pccl-tests-revision '${{ needs.bundle.outputs.pccl_tests_revision }}' \
               --expected-sha256 '${{ env.EXPECTED_SHA }}' \
               --output "$RESULT_ROOT"
 
   summary:
     name: Daily grouped result summary and NAS cleanup
-    needs: [prepare, build-standard, stage-cache, execute]
+    needs: [bundle, prepare, stage-cache, execute]
     if: always()
     env:
       HPN_SDK_URL: ${{ needs.prepare.outputs.hpn_sdk_url }}
@@ -1007,6 +915,7 @@ jobs:
       - uses: actions/checkout@v4
         if: always()
         with:
+          ref: ${{ needs.bundle.outputs.pccl_revision || github.sha }}
           path: pccl
           persist-credentials: false
       - uses: t-head/pccl/.github/actions/download-artifact-retry@42c06876282e700ae0434b4577fedd757b6f2db1
@@ -1051,8 +960,8 @@ jobs:
         name: Reconcile every automatic group
         if: always()
         env:
-          PCCL_REVISION: ${{ github.sha }}
-          EXPECTED_SHA: ${{ needs.build-standard.outputs.artifact_sha256 }}
+          PCCL_REVISION: ${{ needs.bundle.outputs.pccl_revision }}
+          EXPECTED_SHA: ${{ needs.bundle.outputs.artifact_sha256 }}
         run: |
           python3 -S -B - <<'PY'
           import json
@@ -1100,7 +1009,7 @@ jobs:
                                    'results/full' / group['id']),
                   '--output', str(group_output),
                   '--pccl-revision', os.environ['PCCL_REVISION'],
-                  '--pccl-tests-revision', '${{ needs.prepare.outputs.pccl_tests_revision }}',
+                  '--pccl-tests-revision', '${{ needs.bundle.outputs.pccl_tests_revision }}',
                   '--expected-sha256', os.environ['EXPECTED_SHA'],
               ])
               report_path = group_output / 'reconciliation.json'
@@ -1148,6 +1057,7 @@ jobs:
         if: always()
         env:
           REPORT_PLATFORM: ${{ inputs.platform || 'all' }}
+          DATASET: ${{ inputs.dataset }}
         run: |
           if [ "$REPORT_PLATFORM" = all ]; then
             set -- m890p oam810e_eic
@@ -1172,9 +1082,9 @@ jobs:
               --output "public-results/PCCL_${report_name}_daily_perf_${{ github.run_id }}.xlsx" \
               --run-id '${{ github.run_id }}' \
               --run-url '${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}' \
-              --dataset '${{ inputs.dataset || (github.event_name == 'schedule' && 'full' || 'smoke') }}' \
-              --source-revision '${{ github.sha }}' \
-              --runner-revision '${{ needs.prepare.outputs.pccl_tests_revision }}' \
+              --dataset "$DATASET" \
+              --source-revision '${{ needs.bundle.outputs.pccl_revision }}' \
+              --runner-revision '${{ needs.bundle.outputs.pccl_tests_revision }}' \
               --image "$VALIDATION_IMAGE" \
               --hpn-sdk-url "$HPN_SDK_URL" || status=1
           done
@@ -1200,7 +1110,7 @@ jobs:
 
           needs = json.loads(os.environ['NEEDS'])
           failed = any(needs[name]['result'] != 'success'
-                       for name in ('prepare', 'build-standard', 'stage-cache', 'execute'))
+                       for name in ('bundle', 'prepare', 'stage-cache', 'execute'))
           outcomes = ('${{ steps.groups.outcome }}', '${{ steps.reconcile.outcome }}',
                       '${{ steps.performance-report.outcome }}', '${{ steps.results-upload.outcome }}',
                       '${{ steps.performance-upload.outcome }}')
@@ -1229,7 +1139,7 @@ jobs:
 
           needs = json.loads(os.environ['NEEDS'])
           failed = {}
-          for name in ('prepare', 'build-standard', 'stage-cache', 'execute'):
+          for name in ('bundle', 'prepare', 'stage-cache', 'execute'):
               if needs[name]['result'] != 'success':
                   failed[name] = needs[name]['result']
           outcomes = {'groups': '${{ steps.groups.outcome }}',

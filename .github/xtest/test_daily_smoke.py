@@ -5,9 +5,13 @@ import csv
 import json
 from pathlib import Path
 import re
+import subprocess
+import tarfile
 import tempfile
 import unittest
 
+import artifact_cache
+import for_test_bundle
 import generate_cases
 import group_cases
 import run_cases
@@ -25,8 +29,8 @@ FULL_INPUT = None
 SMOKE_INPUT = None
 SOURCE_COVERAGE = DEFINITIONS / 'source-coverage.json'
 FULL_WORKFLOW = ROOT / '.github/workflows/pccl-daily-full.yml'
+ARTIFACT_WORKFLOW = ROOT / '.github/workflows/build-artifactory-ppu.yml'
 BUILD_SCRIPT = ROOT / '.github/workflows/scripts/build.sh'
-RETRY_ACTION = ROOT / '.github/actions/download-artifact-retry/action.yml'
 
 
 def generate_input(output, profile, families):
@@ -279,7 +283,7 @@ class DailySmokeTests(unittest.TestCase):
         self.assertEqual(lines[0], "    inputs:")
         self.assertEqual([line.strip() for line in lines[1:]
                           if line.startswith("      ") and not line.startswith("        ")],
-                         ["dataset:", "max_cases_per_group:", "nodes:", "allowed_nodes:",
+                         ["build_artifact_id:", "dataset:", "max_cases_per_group:", "nodes:", "allowed_nodes:",
                           "execution_timeout_minutes:", "platform:", "suite:",
                           "cards_per_node:", "hpn_sdk_url:"])
         self.assertTrue(all(not line.strip() or line.startswith("      ")
@@ -288,7 +292,8 @@ class DailySmokeTests(unittest.TestCase):
     def test_full_workflow_is_grouped_daily_execution_not_a_pr_gate(self):
         text = FULL_WORKFLOW.read_text()
         self.assertIn('workflow_dispatch:', text)
-        self.assertIn('paths: [.github/workflows/pccl-daily-full.yml]', text)
+        self.assertNotIn('  push:', text)
+        self.assertNotIn('  schedule:', text)
         self.assertIn('options: [smoke, full]', text)
         self.assertIn('description: Optional node-count debug filter', text)
         self.assertIn('options: [all, m890p, oam810e_eic]', text)
@@ -301,7 +306,6 @@ class DailySmokeTests(unittest.TestCase):
         self.assertNotIn('daily-minimal-csv', text)
         self.assertIn('default: smoke', text)
         self.assertIn('default: 500', text)
-        self.assertIn('VALIDATION_NODE_SELECTOR: board-type=ZW-M890P,nic-type=cx8', text)
         self.assertIn('execution-coverage.json', text)
         self.assertIn('Unexpected or out-of-policy result groups', text)
         self.assertIn('cancel-in-progress: false', text)
@@ -336,11 +340,10 @@ class DailySmokeTests(unittest.TestCase):
         self.assertNotIn('SHARED_BASE=', text)
         self.assertNotIn('rmdir "$SHARED_PARENT"', text)
         self.assertIn('artifact_cache.py cleanup', text)
-        self.assertIn('name: Publish the standard NAS cache', text)
-        self.assertLess(text.index('name: Publish the standard NAS cache'),
-                        text.index('name: m890p-daily-full-build-standard'))
-        self.assertIn('cache/standard/${{ steps.identity.outputs.artifact_sha256 }}', text)
-        self.assertEqual(text.count('artifact_cache.py probe'), 4)
+        self.assertIn('name: Publish the original for-test tarball to NAS', text)
+        self.assertNotIn('  build-standard:', text)
+        self.assertNotIn('m890p-daily-full-build-standard', text)
+        self.assertEqual(text.count('artifact_cache.py probe'), 2)
         self.assertNotIn('chmod -R a+rwX "$CACHE_DIR"', text)
         self.assertNotIn('chmod -R a+rwX "$BUILD_CACHE"', text)
         self.assertIn('--preserve-cache', text)
@@ -392,17 +395,15 @@ class DailySmokeTests(unittest.TestCase):
         self.assertNotIn('default: device_api_perf_shm_single_node_single_process_suite', text)
         self.assertNotIn('--profile standard --nodes "$NODES" --suite "$SUITE"', text)
 
-    def test_daily_build_and_single_node_use_cluster_run_single_pod_mode(self):
+    def test_daily_single_node_uses_cluster_run_single_pod_mode(self):
         text = FULL_WORKFLOW.read_text()
         action = 'uses: t-head/ci-infra/cluster-run@main'
         self.assertNotIn('t-head/ppu-scheduler-action@', text)
-        self.assertEqual(text.count(action), 4)
-        for name in ('Build standard output', 'Run the automatic group on one node'):
-            with self.subTest(step=name):
-                step = text.split(f'      - name: {name}\n', 1)[1]
-                step = re.split(r'^      - ', step, maxsplit=1, flags=re.M)[0]
-                self.assertEqual(step.count(action), 1)
-                self.assertIn('          nnodes: 0\n', step)
+        self.assertEqual(text.count(action), 3)
+        step = text.split('      - name: Run the automatic group on one node\n', 1)[1]
+        step = re.split(r'^      - ', step, maxsplit=1, flags=re.M)[0]
+        self.assertEqual(step.count(action), 1)
+        self.assertIn('          nnodes: 0\n', step)
 
     def test_cross_rack_groups_use_the_validation_action_without_duplicate_execution(self):
         text = FULL_WORKFLOW.read_text()
@@ -426,51 +427,153 @@ class DailySmokeTests(unittest.TestCase):
         self.assertNotIn('icn-rack=', text)
         self.assertNotIn('t-head/ci-infra/cluster-run@feat/rack-node-allocation', text)
 
-    def test_schedule_runs_full_daily_at_2200_beijing_time(self):
+    def test_artifact_upload_dispatches_full_without_blocking_transfer(self):
         text = FULL_WORKFLOW.read_text()
-        self.assertIn("schedule:\n    # GitHub cron is UTC: 14:00 UTC is 22:00 Asia/Shanghai (UTC+8).\n"
-                        "    - cron: '0 14 * * 1-4'\n    - cron: '0 14 * * 5'", text)
-        self.assertNotIn("- cron: '0 14 * * *'", text)
-        self.assertIn("github.event.schedule == '0 14 * * 5'", text)
+        build = ARTIFACT_WORKFLOW.read_text()
+        build_block = build.split('\n  build:\n', 1)[1].split('\n  upload:\n', 1)[0]
+        dispatch = build_block.split('name: Start full test for this bundle', 1)[1]
+        self.assertIn("- cron: '0 11 * * *'", build)
+        self.assertLess(build_block.index('id: for-test-artifact'),
+                        build_block.index('name: Start full test for this bundle'))
+        self.assertIn("matrix.bundle_name != '' && steps.for-test-artifact.outcome == 'success'", dispatch)
+        self.assertIn('continue-on-error: true', dispatch)
+        self.assertIn('steps.for-test-artifact.outputs.artifact-id', dispatch)
+        self.assertIn("workflow_id: 'pccl-daily-full.yml'", dispatch)
+        self.assertIn('createWorkflowDispatch', dispatch)
+        self.assertIn("dataset: 'full'", dispatch)
+        self.assertIn("allowed_nodes: '1,2,4'", dispatch)
+        self.assertIn("fridayNightly ? '2880' : '1440'", dispatch)
+        self.assertIn('needs: [prepare, build]', build.split('\n  upload:\n', 1)[1])
         self.assertEqual(text.count('ALLOWED_NODES:'), 1)
-        self.assertIn("\n  ALLOWED_NODES: ${{ github.event_name == 'schedule' "
-                      "&& '1,2,4' || inputs.allowed_nodes || '1,2,4,8' }}", text)
+        self.assertIn("ALLOWED_NODES: ${{ inputs.allowed_nodes || '1,2,4,8' }}", text)
         self.assertIn('allowed_nodes:', text)
         self.assertIn('Manual runs default to 1,2,4,8; enter 1,2,4,8,16 to include 16-node cases.', text)
-        self.assertIn(
-            "DATASET: ${{ inputs.dataset || (github.event_name == 'schedule' && 'full' || 'smoke') }}",
-            text)
+        self.assertIn('DATASET: ${{ inputs.dataset }}', text)
         self.assertIn('default: smoke', text)
         self.assertIn('default: 500', text)
         self.assertIn('execution_timeout_minutes:', text)
         self.assertIn('Per-group queue and execution timeout in minutes for manual runs', text)
         self.assertEqual(manual_execution_timeout_default(text), 1440)
-        self.assertIn(
-            "REQUESTED_EXECUTION_TIMEOUT_MINUTES: ${{ github.event_name == 'workflow_dispatch' "
-            "&& format('{0}', inputs.execution_timeout_minutes) || "
-            "(github.event.schedule == '0 14 * * 5' && 2880 || 1440) }}", text)
+        self.assertIn('REQUESTED_EXECUTION_TIMEOUT_MINUTES: ${{ inputs.execution_timeout_minutes }}', text)
         self.assertIn(
             'EXECUTION_TIMEOUT_MINUTES: ${{ needs.prepare.outputs.execution_timeout_minutes }}', text)
 
-    def test_all_daily_downloads_use_the_bounded_retry_action(self):
-        action = RETRY_ACTION.read_text()
-        self.assertEqual(action.count('uses: actions/download-artifact@v4'), 3)
-        self.assertEqual(action.count('continue-on-error: true'), 4)
-        self.assertIn('PREFLIGHT_ONLY', action)
-        self.assertIn('VALIDATOR_PATH', action)
-        self.assertNotIn('github.action_path', action)
-        self.assertEqual(action.count('validation.outcome'), 4)
-        self.assertIn('sleep 15', action)
-        self.assertIn('sleep 30', action)
-        self.assertIn('shutil.rmtree(target)', action)
-        self.assertIn("parent.relative_to(workspace)", action)
-        self.assertIn("target = parent / relative.name", action)
+    def test_daily_auxiliary_downloads_use_the_pinned_retry_action(self):
         text = FULL_WORKFLOW.read_text()
-        self.assertNotIn('uses: actions/download-artifact@v4', text)
         self.assertEqual(text.count('uses: t-head/pccl/.github/actions/download-artifact-retry@'
-                                    '42c06876282e700ae0434b4577fedd757b6f2db1'), 7)
-        self.assertEqual(text.count('expected-sha256: ${{ env.EXPECTED_SHA }}'), 2)
-        self.assertEqual(text.count('sha256-file: output_standard.tar.gz'), 2)
+                                    '42c06876282e700ae0434b4577fedd757b6f2db1'), 5)
+
+    def test_bundle_downloads_by_id_do_not_require_a_local_action(self):
+        text = FULL_WORKFLOW.read_text()
+        self.assertNotRegex(text, r'(?m)^\s*(?:- )?uses: \./')
+        self.assertIn('  actions: read', text)
+        for job, run_id, path in (
+                ('bundle', '${{ steps.origin.outputs.run_id }}', 'for-test-download'),
+                ('execute', '${{ needs.bundle.outputs.build_run_id }}', 'build-download')):
+            with self.subTest(job=job):
+                section = re.search(rf'^  {job}:\n.*?(?=^  [\w-]+:|\Z)', text, re.M | re.S).group()
+                download, = re.findall(r'^      - name: Download the for-test bundle by ID\n'
+                                       r'.*?(?=^      - |\Z)', section, re.M | re.S)
+                for setting in ('uses: actions/download-artifact@v4',
+                                'artifact-ids: ${{ inputs.build_artifact_id }}',
+                                'github-token: ${{ github.token }}', 'merge-multiple: true',
+                                f'run-id: {run_id}', f'path: {path}'):
+                    self.assertIn(setting, download)
+                if job == 'bundle':
+                    self.assertLess(section.index('id: origin'), section.index(download))
+                else:
+                    self.assertIn("if: steps.build-cache.outputs.state == 'miss'", download)
+                    restore = section.split('- name: Restore the NAS build cache\n', 1)[1]
+                    restore = restore.split('\n      - ', 1)[0]
+                    self.assertIn('--expected-sha256 "$EXPECTED_SHA"', restore)
+
+
+class ForTestBundleTests(unittest.TestCase):
+    def test_generated_full_cases_match_the_bundle_binary_contract(self):
+        workflow = FULL_WORKFLOW.read_text()
+        script = (ROOT / '.github/workflows/scripts/pccl_for_test_hggcrt13_ubuntu24_build.sh').read_text()
+        required = set()
+        for platform, variable in (('m890p', 'GENERATED_DEFINITIONS'),
+                                   ('oam810e_eic', 'GENERATED_810E_DEFINITIONS')):
+            start = workflow.index(f'{variable}=(')
+            end = workflow.index('--suites ', start)
+            definitions = re.findall(r'--definition (\S+)', workflow[start:end])
+            self.assertTrue(definitions)
+            for definition in definitions:
+                bundle = generate_cases.generate_bundle(ROOT / definition, DEFINITIONS / 'suites.json',
+                                                        '1' * 40, '2' * 40, 'full', platform=platform)
+                for row in bundle['rows']:
+                    required.update(re.findall(r'\b(?:[a-z0-9_]+_perf|\w+Test)\b', row['cmd']))
+        self.assertTrue({'pcclCommShrinkTest', 'pcclCommGrowTest', 'pcclCommRevokeTest'} <= required)
+        self.assertLessEqual(required, set(for_test_bundle.BINARIES))
+        for binary in required:
+            self.assertRegex(script, rf'\b{re.escape(binary)}\b')
+        self.assertIn('PPU_ARCHS=ppu_10,ppu_15 MPI=1', script)
+        self.assertEqual(workflow.count('--binary-dir "$build_output/pccl_build/multi_process"'), 3)
+        self.assertNotIn("--pccl-revision '${{ github.sha }}'", workflow)
+
+    @staticmethod
+    def make_bundle(directory, *, missing=()):
+        manifest = for_test_bundle.identity('1' * 40, '2' * 40, 'main')
+        files = {name: 'placeholder\n' for name in
+                 for_test_bundle.REQUIRED_FILES + for_test_bundle.REQUIRED_EXECUTABLES}
+        files[for_test_bundle.MANIFEST] = json.dumps(manifest)
+        files['pccl_build/lib/libpccl.so.2'] = 'library\n'
+        for name, text in files.items():
+            if name not in missing:
+                path = directory / 'tree' / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(text)
+                if name in for_test_bundle.REQUIRED_EXECUTABLES:
+                    path.chmod(0o755)
+        (directory / 'tree/pccl_build/lib/libpccl.so').symlink_to('libpccl.so.2')
+        download = directory / 'download'
+        download.mkdir()
+        archive = download / f'{for_test_bundle.NAME}.tar.gz'
+        with tarfile.open(archive, 'w:gz') as tar:
+            tar.add(directory / 'tree', arcname='.')
+        return archive
+
+    def test_original_bundle_stages_and_restores_with_runner_paths(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            archive = self.make_bundle(root)
+            original = archive.read_bytes()
+            staged = for_test_bundle.prepare_cache(archive.parent)
+            self.assertEqual(staged['pccl_revision'], '1' * 40)
+            self.assertEqual(staged['pccl_tests_revision'], '2' * 40)
+            cached = root / 'cache/standard' / staged['artifact_sha256']
+            artifact_cache.publish(archive.parent, cached, 'standard', staged['pccl_revision'],
+                                   staged['pccl_tests_revision'], staged['artifact_sha256'])
+            self.assertEqual((cached / 'output_standard.tar.gz').read_bytes(), original)
+            runtime = root / 'runtime'
+            subprocess.run(['bash', str(ROOT / '.github/workflows/scripts/stage_for_test_bundle.sh'),
+                            str(cached), str(runtime)], check=True)
+            self.assertTrue((runtime / 'lib/libpccl.so').is_file())
+            self.assertEqual(run_cases._runner_root(runtime), runtime / 'pccl-tests')
+            self.assertTrue((runtime / for_test_bundle.BINARY_DIR / 'pcclCommGrowTest').is_file())
+
+    def test_missing_native_test_is_rejected_before_hardware_allocation(self):
+        with tempfile.TemporaryDirectory() as temp:
+            archive = self.make_bundle(Path(temp), missing=(f'{for_test_bundle.BINARY_DIR}/pcclCommGrowTest',))
+            with self.assertRaisesRegex(ValueError, 'missing: .*pcclCommGrowTest'):
+                for_test_bundle.read_bundle(archive)
+
+    def test_restore_rejects_replaced_bundle_bytes(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            original = self.make_bundle(root / 'original')
+            expected = for_test_bundle.prepare_cache(original.parent)
+            replacement = self.make_bundle(root / 'replacement')
+            tree = root / 'replacement/tree'
+            (tree / 'pccl_build/lib/libpccl.so.2').write_text('different library\n')
+            with tarfile.open(replacement, 'w:gz') as bundle:
+                bundle.add(tree, arcname='.')
+            for_test_bundle.prepare_cache(replacement.parent)
+            with self.assertRaisesRegex(ValueError, 'Build record differs'):
+                artifact_cache.publish(replacement.parent, root / 'cache/standard' / expected['artifact_sha256'],
+                                       'standard', expected['pccl_revision'], expected['pccl_tests_revision'],
+                                       expected['artifact_sha256'])
 
 
 if __name__ == '__main__':

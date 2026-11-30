@@ -134,15 +134,17 @@ For daily debug runs, `groups.json` retains the command-derived
 the result artifact retains it in `groups.json` and `daily-summary.json`.
 This is the requested allocation, not a claim that pending Pods received devices.
 
-The 22:00 Asia/Shanghai schedule selects `full`, which uses the same JSON
-generation path as manual dispatch. Every scheduled run (Monday through Friday)
-allows only 1/2/4 nodes. The dual-platform selection has 17,160 Cases in 50 groups
-with 719 exclusions. Manual dispatch defaults to 1/2/4/8 nodes and can opt in to
-16 nodes with `allowed_nodes`. No legacy daily CSV dataset remains.
+After the for-test artifact is uploaded, `build_artifactory` dispatches `full`
+with that exact GitHub Actions artifact ID and allows only 1/2/4 nodes. There
+is no separate 22:00 Asia/Shanghai test schedule. The dual-platform selection
+has 17,160 Cases in 50 groups with 719 exclusions. Manual dispatch uses the same
+JSON generation path, requires `build_artifact_id` from a compatible build on
+the same ref, defaults to 1/2/4/8 nodes, and can opt in to 16 nodes with
+`allowed_nodes`. No legacy daily CSV dataset remains.
 
 The per-group `cluster-run` queue-and-execution timeout is 1,440 minutes
-(24 hours) for the Monday-Thursday schedule and 2,880 minutes (48 hours) for the
-Friday schedule. Manual dispatch uses `execution_timeout_minutes`, which defaults
+(24 hours) for automatic runs and 2,880 minutes (48 hours) for Friday's nightly
+build. Manual dispatch uses `execution_timeout_minutes`, which defaults
 to 1,440 and can be set explicitly. The execute Job allows 30 additional minutes
 for setup and cleanup. Suite and Case timeouts are unchanged.
 
@@ -150,13 +152,14 @@ Both dispatch choices install HPN SDK 2.1.3 by default. Manual runs can use
 `hpn_sdk_url` to select another trusted HTTPS package; dispatch inputs are not
 secrets. Credentials, query parameters and fragments are rejected on the hosted
 prepare runner before exporting the selected public URL to worker jobs. The
-trusted URL is downloaded and installed once per worker
-before building or testing, including scheduled runs. Installation failure is
-fatal and never falls back to the image package. One run uses one URL.
+trusted URL is downloaded and installed once per worker before testing.
+Installation failure is fatal and never falls back to the image package.
+One run uses one URL.
 Signed URLs are not supported by this public dispatch interface. Installer
 validation also rejects query parameters and fragments without logging them.
 The image and HPN selection are common to M890P and 810E; they are not platform
-profile fields. The standard build artifact is shared by both platforms.
+profile fields. Both platforms test the same for-test bundle, without rebuilding
+the library or binaries. The report records the source revisions and bundle digest.
 
 Every executed Case inherits `NCCL_IB_ADAPTIVE_ROUTING=1` and
 `NCCL_IB_OOO_RQ=1`, including Cases with `NCCL_IB_DISABLE=1`. The executor
