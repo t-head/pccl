@@ -11,6 +11,7 @@
       "reason": "Main change updates topology parsing/PCI-class handling to recognize `0x00ff00` as NIC and tightens NET-node selection with `keep=\"1\"` during NIC\u2192NET resolution; test fixture edits only support this behavior and do not introduce an independent module change."
     }
   },
+  "pending_run_id": 46568278579,
   "reviewers": {
     "device-topology": 341355176
   }
