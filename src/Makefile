@@ -128,14 +128,6 @@ endif
 
 RELEASE_YAML_NAME := pccl
 
-ifeq ($(HGGCRT_VERSION),12)
-RELEASE_YAML_HGGCRT_VERSION := v2
-else ifeq ($(HGGCRT_VERSION),13)
-RELEASE_YAML_HGGCRT_VERSION := v3
-else
-RELEASE_YAML_HGGCRT_VERSION := unknown
-endif
-
 ##### rules
 ifeq ($(DISABLE_TESTS), 1)
 build : lib staticlib binary release_yaml
@@ -165,7 +157,7 @@ release_yaml :
 	@echo "Generating $(BUILDDIR)/release.yaml"
 	@echo "version: $(RELEASE_YAML_VERSION)" > $(BUILDDIR)/release.yaml
 	@echo "name: $(RELEASE_YAML_NAME)" >> $(BUILDDIR)/release.yaml
-	@echo "hggcrt_version: $(RELEASE_YAML_HGGCRT_VERSION)" >> $(BUILDDIR)/release.yaml
+	@echo "hggcrt_version: $(if $(HGGCRT_MAJOR),v$(HGGCRT_MAJOR),unknown)" >> $(BUILDDIR)/release.yaml
 
 # Empty target to force rebuild
 ALWAYS_REBUILD:

@@ -9,7 +9,6 @@
 # Build against the installed PPU SDK.
 PPU_SDK ?= /usr/local/PPU_SDK
 SPLIT_ARCHS ?= $(shell echo $(PPU_ARCHS) | tr ',' ' ')
-HGGCRT_VERSION ?= 12
 
 HGCC ?= $(PPU_SDK)/bin/hgcc
 ifeq ($(wildcard $(HGCC)),)
@@ -20,15 +19,15 @@ ifeq (, $(shell which $(HGCC) 2>/dev/null))
   $(error "$(HGCC) Not Found. Please set PPU_SDK to a path with PPU SDK >= 2.1 installed.")
 endif
 
-# Detect HGGC version: try hgcc --version first, fall back to PPU_SDK path
-HGGC_VERSION = $(strip $(shell $(HGCC) --version 2>/dev/null | grep version | sed 's/.*version //' | sed 's/\,.*//'))
+HGGC_VERSION := $(shell $(HGCC) --version 2>/dev/null | sed -n 's/^Release version \([^ ,]*\).*/\1/p')
 ifeq ($(HGGC_VERSION),)
-  # hgcc --version not supported (SDK < 2.2); parse from PPU_SDK path (e.g. PPU_SDK_v2.1.0 → 2.1.0)
-  HGGC_VERSION = $(strip $(shell echo $(PPU_SDK) | sed -n 's|.*/PPU_SDK_v*\([0-9][0-9.]*\).*|\1|p'))
+  # Older hgcc versions do not report the SDK release.
+  HGGC_VERSION := $(shell echo $(PPU_SDK) | sed -n 's|.*/PPU_SDK_v*\([0-9][0-9.]*\).*|\1|p')
 endif
 ifeq ($(HGGC_VERSION),)
-  HGGC_VERSION = 0.0.0
+  HGGC_VERSION := 0.0.0
 endif
+
 HGGC_MAJOR = $(shell echo $(HGGC_VERSION) | cut -d "." -f 1)
 HGGC_MINOR = $(shell echo $(HGGC_VERSION) | cut -d "." -f 2)
 HGGC_PATCH = $(shell echo $(HGGC_VERSION) | cut -d "." -f 3 | sed 's/[^0-9].*//')
@@ -62,6 +61,18 @@ MAX_VREGS ?= 96
 DISABLE_TESTS ?= 1
 NO_DLTO ?= 1
 
+HGGCRT_MAJOR := $(shell $(HGCC) --version 2>/dev/null | sed -n 's/^Runtime API version v\([0-9][0-9]*\)$$/\1/p')
+ifeq ($(HGGCRT_MAJOR),)
+  # Older SDKs record the runtime version in VERSION.txt next to bin/.
+  HGCC_BINDIR := $(dir $(shell command -v $(HGCC) 2>/dev/null))
+  HGGCRT_MAJOR := $(shell sed -n 's/^hggcrt_version:v\([0-9][0-9]*\)$$/\1/p' "$(HGCC_BINDIR)../VERSION.txt" 2>/dev/null)
+endif
+ifeq ($(shell test "$(HGGCRT_MAJOR)" -ge 3 2>/dev/null && echo 1),1)
+  CXXSTD ?= -std=c++17
+else
+  CXXSTD ?= -std=c++14
+endif
+
 # Maxrregcount needs to be set accordingly to NCCL_MAX_NTHREADS (otherwise it will cause kernel launch errors)
 # 512 : 120, 640 : 96, 768 : 80, 1024 : 60
 #
@@ -70,12 +81,12 @@ NO_DLTO ?= 1
 CXXFLAGS   := -DHGGC_MAJOR=$(HGGC_MAJOR) -DHGGC_MINOR=$(HGGC_MINOR) \
               -DPCCL_HGGC_VERSION=$(PCCL_HGGC_VERSION) -fPIC \
               -Wall -Wno-unused-function -Wno-sign-compare -Wno-deprecated-declarations \
-              -std=c++14 -Wvla \
+              $(CXXSTD) -Wvla \
               $(PPU_INC:%=-I%) \
               -DPCCL_OS_LINUX \
               $(CXXFLAGS)
 
-HGFLAGS    := -std=c++14 -Xcompiler -fPIC \
+HGFLAGS    := $(CXXSTD) -Xcompiler -fPIC \
               -DPCCL_OS_LINUX -DPCCL_HGGC_VERSION=$(PCCL_HGGC_VERSION) $(PPU_INC:%=-I%)
 
 HGCC_THREADS ?= 1

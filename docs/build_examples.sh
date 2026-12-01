@@ -21,7 +21,7 @@
 #   ./docs/build_examples.sh --example 6.2         # group.index shorthand
 #
 # Or invoked transparently by build.sh --examples (which forwards PCCL's
-# PPU_ARCHS / HGGCRT_VERSION / REBUILD / VERBOSE / IGNORE_FAIL).
+# PPU_ARCHS / REBUILD / VERBOSE / IGNORE_FAIL).
 set -e
 
 ARGPARSE_DESCRIPTION="pccl examples build script"
@@ -31,7 +31,6 @@ argparse "$@" <<EOF || exit 1
 parser.add_argument('--rebuild', default=False, action='store_true', help="make clean each example before rebuilding")
 parser.add_argument('--use_mpi', default=False, action='store_true', help="Build with MPI=1. The resulting binary still runs as a single process when invoked directly (OpenMPI singleton); mpirun -np N works as usual.")
 parser.add_argument('--ppu_archs', default='ppu_10,ppu_15', type=str, help="Comma-separated hgcc target archs for fat binaries. Default 'ppu_10,ppu_15' mixes 1.0 and 1.5.")
-parser.add_argument('--hggcrt_version', default=12, type=int, help="HGGC runtime version (12 or 13). Default 12 (aligned with build.sh).", choices=[12, 13])
 parser.add_argument('--mpi_home', default='', type=str, help="MPI install prefix (used with --use_mpi)")
 parser.add_argument('--debug', default=False, action='store_true', help="Build with -O0 -g")
 parser.add_argument('--verbose', default=False, action='store_true', help="make VERBOSE=1")
@@ -173,7 +172,6 @@ rm -f /dev/null.o 2>/dev/null  # cleanup if -o /dev/null didn't work as expected
 
 MAKE_VARS=(
   "PPU_SDK=$PPU_SDK"
-  "HGGCRT_VERSION=$HGGCRT_VERSION"
   "PPU_ARCHS=$PPU_ARCHS"
   "PCCL_SRC_ROOT=$PCCL_ROOT"
   "FILE_PREFIX_MAP=$FILE_PREFIX_MAP"
@@ -191,7 +189,6 @@ echo "  rebuild      : ${REBUILD:-0}"
 echo "  use_mpi      : ${USE_MPI:-0}    MPI_HOME=$MPI_HOME"
 echo "  ppu_sdk      : $PPU_SDK"
 echo "  ppu_archs    : $PPU_ARCHS"
-echo "  hggcrt_ver   : $HGGCRT_VERSION"
 echo "  debug        : ${DEBUG:-0}"
 echo "  jobs         : -j$JOBS"
 echo "  examples     : ${#LEAF_DIRS[@]} target(s)"
