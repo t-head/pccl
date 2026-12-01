@@ -1,0 +1,23 @@
+{
+  "classification": {
+    "base_ref": "release/v2.3.0",
+    "head_sha": "b1f8144d49b1318e249307ef6dcdc240b4670f96",
+    "input_fingerprint": "6e26b92dc97a7830c82db024006ad5cbe49311bb4170257ae47f208eba3f48f9",
+    "omitted_patches": [],
+    "pr_number": 275,
+    "proposal": {
+      "additional_modules": [],
+      "modules": [
+        "copy-engine",
+        "communicator"
+      ],
+      "reason": "- copy-engine: `src/ce_coll.cc` switches CE batch execution to OKI-ring mode (`pcclCeUsesOkiRings`, `pcclCeHintMemcpyStream`, `pcclCeLaunchBatchOpsImpl`) and changes requested-feature gating (`pcclCeOkiRequestedFeatures`), which directly alters CE/OKI ring usage and DMA-path behavior.\n- communicator: `src/init.cc` + `src/include/transport.h` add cross-rank `okiEnable` capability exchange and consensus checks, then gate `comm->okiSupport` and OKI QP setup/teardown (queue-id mapping, resource lifecycle), changing communicator init/readiness contract beyond incidental caller edits."
+    },
+    "run_number": 151
+  },
+  "pending_run_id": 46570058606,
+  "reviewers": {
+    "communicator": 335730053,
+    "copy-engine": 333277982
+  }
+}
