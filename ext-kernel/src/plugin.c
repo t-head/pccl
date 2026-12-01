@@ -45,6 +45,7 @@ static ssize_t getFlagsSize(int nRanks) {
 ncclResult_t configHostParams(int nRanks, extTopo topo, struct extKernelHostParams* hostParams) {
   ncclResult_t result = ncclSuccess;
   size_t llEpochsSize;
+  size_t llEpochsOffset = 0;
   size_t bufAllocSize;
   size_t pushLimit = 0;
   size_t pushBufferSize;
@@ -141,7 +142,13 @@ ncclResult_t configHostParams(int nRanks, extTopo topo, struct extKernelHostPara
   hostParams->regionConfig[DEV_REGION_BARRIER_OUT]    = { true,                       true,  hostParams->barrierSize };
   hostParams->regionConfig[DEV_REGION_PEER_RMT_ADDR]  = { true,                       true,  hostParams->peerRmtAddrSize };
   hostParams->regionConfig[DEV_REGION_LL_BUFFER]      = { true,                       true,  hostParams->llBufferSize };
-  hostParams->regionConfig[DEV_REGION_LL_EPOCHS]      = { true,                       false, llEpochsSize };
+
+  // Pad LL_EPOCHS so its end offset is bulk-aligned within the workspace.
+  for (int r = 0; r < DEV_REGION_LL_EPOCHS; ++r) {
+    if (hostParams->regionConfig[r].enabled) llEpochsOffset += hostParams->regionConfig[r].elementSize;
+  }
+  llEpochsSize = ROUNDUP(llEpochsOffset + llEpochsSize, RMT_BULK_ALIGN_SIZE) - llEpochsOffset;
+  hostParams->regionConfig[DEV_REGION_LL_EPOCHS]   = { true, false, llEpochsSize };
   hostParams->regionConfig[DEV_REGION_PUSH_BUFFER] = { pushEnabled, pushEnabled, pushBufferSize };
   hostParams->regionConfig[DEV_REGION_PUSH_PHASE]  = { pushEnabled, false, EXT_KERNEL_PUSH_BLOCKS * sizeof(uint32_t) };
 

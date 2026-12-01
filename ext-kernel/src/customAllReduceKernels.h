@@ -328,7 +328,9 @@ pcclResult_t customAllReduceImpl(struct extKernelDevParams& devParams, struct ex
 #define ONESHOT_PUSH_FUNCS_DTYPE(dtype) \
   ONESHOT_PUSH_FUNCS_RANK(2, dtype) \
   ONESHOT_PUSH_FUNCS_RANK(4, dtype) \
-  ONESHOT_PUSH_FUNCS_RANK(8, dtype)
+  ONESHOT_PUSH_FUNCS_RANK(8, dtype) \
+  ONESHOT_PUSH_FUNCS_RANK(16, dtype) \
+  ONESHOT_PUSH_FUNCS_RANK(32, dtype)
 
 #define ONESHOT_PUSH_FUNCS() \
   ONESHOT_PUSH_FUNCS_DTYPE(half) \
@@ -352,7 +354,7 @@ static inline int dtypeToIndex(pcclDataType_t dtype) {
 #define CUSTOM_AR_DTYPES_NUM 3
 #define CUSTOM_AR_DB_NUM 2
 #define ONESHOT_PUSH_DTYPES_NUM 3
-#define ONESHOT_PUSH_RANKS_NUM 3
+#define ONESHOT_PUSH_RANKS_NUM 5
 
 // Kernel variant counts used across collectives
 #define ONESHOT_FUNCS_NUM (CUSTOM_AR_DTYPES_NUM * CUSTOM_NRANKS_NUM * CUSTOM_ALIGN_NUM)
