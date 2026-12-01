@@ -207,7 +207,8 @@
       "key_files": ["src/dev_runtime.cc", "src/include/pccl_device/comm.h", "src/include/pccl_device/lsa_bulk.h"],
       "maintainer": {"login": "wensuyang", "id": 333277982},
       "reviewers": [
-        {"login": "snowdrift-zw", "id": 341341178}
+        {"login": "snowdrift-zw", "id": 341341178},
+        {"login": "OtoriEmu000", "id": 335834228}
       ]
     },
     "gin": {
@@ -227,7 +228,8 @@
       "key_files": ["CONTRIBUTING.md", ".github/scripts/review_automation.py", ".github/workflows/review-routing.yml", ".github/skills/pccl-review-assignment/SKILL.md", ".github/skills/pccl-review-assignment/modules.json"],
       "maintainer": {"login": "honganlxh", "id": 335730053},
       "reviewers": [
-        {"login": "wensuyang", "id": 333277982}
+        {"login": "wensuyang", "id": 333277982},
+        {"login": "xiangzhixyc", "id": 341355176}
       ]
     },
     "ci": {
@@ -236,7 +238,8 @@
       "key_files": [".github/workflows/pr-test-ppu.yml", ".github/workflows/scripts/pr-ut-runner.py", ".github/workflows/scripts/casecmd.list"],
       "maintainer": {"login": "guanqi808", "id": 340459893},
       "reviewers": [
-        {"login": "xuyinxin-xyx", "id": 333302477}
+        {"login": "xuyinxin-xyx", "id": 333302477},
+        {"login": "xiaoxiao-Shawn", "id": 359605308}
       ]
     },
     "other": {
@@ -245,7 +248,8 @@
       "key_files": [],
       "maintainer": {"login": "lishusen2026", "id": 340101345},
       "reviewers": [
-        {"login": "honganlxh", "id": 335730053}
+        {"login": "honganlxh", "id": 335730053},
+        {"login": "ck-milo", "id": 341349555}
       ]
     }
   }
