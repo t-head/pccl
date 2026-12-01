@@ -33,6 +33,49 @@ ncclResult_t ncclIbFreeRequest(struct ncclIbRequest* r) {
   return ncclSuccess;
 }
 
+ncclResult_t ncclSendCheck(struct ncclIbSendComm* comm) {
+  ncclResult_t res = ncclSuccess;
+  struct ncclIbConnectionMetadata remMeta;
+  int ready = 1;
+
+  int bytes = 0;
+  NCCLCHECKGOTO(ncclSocketProgress(NCCL_SOCKET_RECV, &comm->base.sock, &remMeta, sizeof(remMeta), &bytes), res, fail);
+  if (bytes == 0) return ncclSuccess;
+  NCCLCHECKGOTO(ncclSocketWait(NCCL_SOCKET_RECV, &comm->base.sock, &remMeta, sizeof(remMeta), &bytes), res, fail);
+
+  for (int q=0; q<comm->base.nqps; q++) {
+    struct ibv_qp* qp = comm->base.qps[q];
+    if (remMeta.qpInfo[q].ece_supported) {
+      NCCLCHECKGOTO(wrap_ibv_set_ece(qp, &remMeta.qpInfo[q].ece, &remMeta.qpInfo[q].ece_supported), res, fail);
+    }
+    NCCLCHECKGOTO(ncclIbRtrQp(qp, remMeta.qpInfo[q].qpn, &remMeta, comm->netDev, remMeta.tc, remMeta.sl), res, fail);
+    NCCLCHECKGOTO(ncclIbRtsQp(qp), res, fail);
+  }
+  NCCLCHECKGOTO(ncclSocketSend(&comm->base.sock, &ready, sizeof(ready)), res, fail);
+  comm->base.ready = 1;
+
+  return ncclSuccess;
+fail:
+  comm->base.ready = 0;
+  NCCLCHECKIGNORE(ncclSocketClose(&comm->base.sock), res);
+  return res;
+}
+
+ncclResult_t ncclRecvCheck(struct ncclIbRecvComm* comm) {
+  ncclResult_t res = ncclSuccess;
+  int ready = 0;
+  int bytes = 0;
+  NCCLCHECKGOTO(ncclSocketProgress(NCCL_SOCKET_RECV, &comm->base.sock, &ready, sizeof(ready), &bytes), res, fail);
+  if (bytes == 0) return ncclSuccess;
+  NCCLCHECKGOTO(ncclSocketWait(NCCL_SOCKET_RECV, &comm->base.sock, &ready, sizeof(ready), &bytes), res, fail);
+  comm->base.ready = ready;
+  return ncclSuccess;
+fail:
+  comm->base.ready = 0;
+  NCCLCHECKIGNORE(ncclSocketClose(&comm->base.sock), res);
+  return res;
+}
+
 ncclResult_t ncclIbMultiSend(struct ncclIbSendComm* comm, int slot) {
   struct ncclIbRequest** reqs = comm->fifoReqs[slot];
   volatile struct ncclIbSendFifo* slots = comm->ctsFifo[slot];
@@ -139,11 +182,8 @@ ncclResult_t ncclIbMultiSend(struct ncclIbSendComm* comm, int slot) {
 
 ncclResult_t ncclIbIsend(void* sendComm, void* data, int size, int tag, void* mhandle, void** request) {
   struct ncclIbSendComm* comm = (struct ncclIbSendComm*)sendComm;
-  if (comm->base.ready == 0) {
-    WARN("NET/IB: ncclIbIsend called before connection is ready");
-    *request = NULL;
-    return ncclInternalError;
-  }
+  if (comm->base.ready == 0) { NCCLCHECK(ncclSendCheck(comm)); }
+  if (comm->base.ready == 0) { *request = NULL; return ncclSuccess; }
   NCCLCHECK(ncclIbStatsCheckFatalCount(&comm->base.stats, __func__));
 
   struct ibv_mr* mr = (struct ibv_mr*)mhandle;
@@ -282,11 +322,8 @@ ncclResult_t ncclIbPostFifo(struct ncclIbRecvComm* comm, int n, void** data, int
 
 ncclResult_t ncclIbIrecv(void* recvComm, int n, void** data, int* sizes, int* tags, void** mhandles, void** request) {
   struct ncclIbRecvComm* comm = (struct ncclIbRecvComm*)recvComm;
-  if (comm->base.ready == 0) {
-    WARN("NET/IB: ncclIbIrecv called before connection is ready");
-    *request = NULL;
-    return ncclInternalError;
-  }
+  if (comm->base.ready == 0) NCCLCHECK(ncclRecvCheck(comm));
+  if (comm->base.ready == 0) { *request = NULL; return ncclSuccess; }
 
   if (n > NCCL_NET_IB_MAX_RECVS) return ncclInternalError;
   NCCLCHECK(ncclIbStatsCheckFatalCount(&comm->base.stats, __func__));

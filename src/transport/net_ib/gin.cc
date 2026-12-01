@@ -533,6 +533,10 @@ ncclResult_t ncclGinIbProxyCreateContext(void* collComm, ncclGinConfig_v13_t* co
                         ret, end);
       } while ((gc->fullSendComm[connectPeer] == NULL) ||
                (gc->fullRecvComm[acceptPeer] == NULL));
+      while (((struct ncclIbSendComm*)gc->fullSendComm[connectPeer])->base.ready == 0)
+        NCCLCHECKGOTO(ncclSendCheck((struct ncclIbSendComm*)gc->fullSendComm[connectPeer]), ret, end);
+      while (((struct ncclIbRecvComm*)gc->fullRecvComm[acceptPeer])->base.ready == 0)
+        NCCLCHECKGOTO(ncclRecvCheck((struct ncclIbRecvComm*)gc->fullRecvComm[acceptPeer]), ret, end);
       NCCLCHECKGOTO(ncclGinIbP2PBarrier(cComm), ret, end);
     }
   }
