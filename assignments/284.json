@@ -1,0 +1,21 @@
+{
+  "classification": {
+    "base_ref": "main",
+    "head_sha": "758c539fe2f9db194848d50647a955c8835c586f",
+    "input_fingerprint": "c64a1c6da6f222d13729e44444c069639110cc4a89bcd7dea44c6df08e538edc",
+    "omitted_patches": [],
+    "pr_number": 284,
+    "proposal": {
+      "additional_modules": [],
+      "modules": [
+        "copy-engine"
+      ],
+      "reason": "src/ce_coll_oki.cc and pcclCeOkiReduceFused in src/collectives/device/symmetric/ce_kernel.cu change CE/OKI execution semantics: launcher now passes full launch grid width and enables subdispatch, and the kernel\u2019s completion gate switches from gridDim.x to host-provided launchGridX to advance epochs only after all CTAs finish. This is a copy-engine ownership change (ltOki/OKI CE kernel launch and completion synchronization), so it takes priority over symmetric."
+    },
+    "run_number": 175
+  },
+  "pending_run_id": 46646513203,
+  "reviewers": {
+    "copy-engine": 341341178
+  }
+}
