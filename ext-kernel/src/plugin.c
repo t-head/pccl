@@ -142,6 +142,14 @@ ncclResult_t configHostParams(int nRanks, extTopo topo, struct extKernelHostPara
   hostParams->regionConfig[DEV_REGION_PEER_RMT_ADDR]  = { true,                       true,  hostParams->peerRmtAddrSize };
   hostParams->regionConfig[DEV_REGION_LL_BUFFER]      = { true,                       true,  hostParams->llBufferSize };
   hostParams->regionConfig[DEV_REGION_LL_EPOCHS]      = { true,                       false, llEpochsSize };
+  if (pushEnabled) {
+    // Pad the last region before PUSH_BUFFER so the first Push slot starts on a bulk boundary.
+    size_t pushOffset = 0;
+    for (int r = 0; r < DEV_REGION_PUSH_BUFFER; ++r) {
+      if (hostParams->regionConfig[r].enabled) pushOffset += hostParams->regionConfig[r].elementSize;
+    }
+    hostParams->regionConfig[DEV_REGION_LL_EPOCHS].elementSize += ROUNDUP(pushOffset, RMT_BULK_ALIGN_SIZE) - pushOffset;
+  }
   hostParams->regionConfig[DEV_REGION_PUSH_BUFFER] = { pushEnabled, pushEnabled, pushBufferSize };
   hostParams->regionConfig[DEV_REGION_PUSH_PHASE]  = { pushEnabled, false, EXT_KERNEL_PUSH_BLOCKS * sizeof(uint32_t) };
 
