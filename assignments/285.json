@@ -1,0 +1,21 @@
+{
+  "classification": {
+    "base_ref": "release/v2.3.0",
+    "head_sha": "340ee33ceaf7b6c0ba82f30fd60ff435cab7fc35",
+    "input_fingerprint": "faa3f88245ea4afa0d64fdc91bd29113a328b0f2163f53c49fcf638c7f84f645",
+    "omitted_patches": [],
+    "pr_number": 285,
+    "proposal": {
+      "additional_modules": [],
+      "modules": [
+        "copy-engine"
+      ],
+      "reason": "src/ce_coll_oki.cc and pcclCeOkiReduceFused in src/collectives/device/symmetric/ce_kernel.cu change CE ltOKI reduction completion synchronization: host launch now passes full launchGridX and the kernel uses it (not partitioned gridDim.x) to decide the last-CTA epoch advance under symmetric subdispatch. That core behavior is CE/DMA execution and completion-sync ownership, which the catalog assigns to copy-engine even for symmetric-path CE kernels."
+    },
+    "run_number": 176
+  },
+  "pending_run_id": 46647536275,
+  "reviewers": {
+    "copy-engine": 333277982
+  }
+}
