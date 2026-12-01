@@ -1,0 +1,21 @@
+{
+  "classification": {
+    "base_ref": "main",
+    "head_sha": "e539979a58a89b11086097925f6c2a913bf41d90",
+    "input_fingerprint": "f96c8fb61462124021653a3b2dd4efa7f1e6ed50dc2e707c3d64139189fb5da3",
+    "omitted_patches": [],
+    "pr_number": 273,
+    "proposal": {
+      "additional_modules": [],
+      "modules": [
+        "workflow"
+      ],
+      "reason": "The substantive change is module-catalog maintenance for reviewer routing: `.github/skills/pccl-review-assignment/modules.json` updates `reviewers` rosters (including `workflow`, `ci`, `device-api`, and `other`) to expand assignment rotation and author exclusion behavior. Per catalog scope, reviewer assignment policy/data belongs to `workflow`, while listed library modules are only referenced as metadata targets and have no implementation or contract changes in this PR."
+    },
+    "run_number": 149
+  },
+  "pending_run_id": 46569538452,
+  "reviewers": {
+    "workflow": 333277982
+  }
+}
