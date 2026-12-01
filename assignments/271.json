@@ -1,0 +1,21 @@
+{
+  "classification": {
+    "base_ref": "main",
+    "head_sha": "590dc098c6403b5cd4e291134858e603350b22e3",
+    "input_fingerprint": "46ec0101ebf829c5d54711111278327e385e7ba1e6e89f71a0094378b7811fe0",
+    "omitted_patches": [],
+    "pr_number": 271,
+    "proposal": {
+      "additional_modules": [],
+      "modules": [
+        "workflow"
+      ],
+      "reason": ".github/workflows/review-routing.yml changes reviewer-routing handoff by switching manual dispatch pr_number to fromJSON(needs.classify.outputs.recommendation).pr_number so the reusable review-module workflow receives a numeric PR identifier; this is a review/assignment workflow contract fix owned by workflow."
+    },
+    "run_number": 145
+  },
+  "pending_run_id": 46567000320,
+  "reviewers": {
+    "workflow": 333277982
+  }
+}
