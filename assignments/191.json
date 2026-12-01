@@ -1,17 +1,20 @@
 {
   "classification": {
-    "base_sha": "173ba6ac40c60b68410acc28c18902c7f24241ca",
-    "head_sha": "15a72e7b7a9472188fb58cc779185e421cfd665b",
-    "input_fingerprint": "48460067ae3a8f0a59ef841ae292f70e6be58fabe54032fcf14014b2762a464c",
+    "base_ref": "main",
+    "head_sha": "e70e100ae8ba81cb90d3526a737f0cfe1f731222",
+    "input_fingerprint": "1bcdd4e634017c2746b92b6f941b111a71ed535984bf4b2c2b120628357bab66",
+    "omitted_patches": [],
     "pr_number": 191,
     "proposal": {
+      "additional_modules": [],
       "modules": [
         "device-topology"
       ],
-      "reason": "Main change updates topology parsing/PCI-class handling to recognize `0x00ff00` as NIC and tightens NET-node selection with `keep=\"1\"` during NIC\u2192NET resolution; test fixture edits only support this behavior and do not introduce an independent module change."
-    }
+      "reason": "src/graph/topo.cc changes topology parsing/classification behavior by adding PCI class mapping `0x00ff00 -> NIC` in `kvDictPciClass` and filtering `<net>` nodes by `keep=\"1\"` in `pcclTopoGetNetFromNIC`, which directly affects NIC discovery/imported-NET selection. This is the core functional change; the `tests/graph_search_test/.../topo.xml` edit is fixture support for that behavior rather than an independent graph-search policy change."
+    },
+    "run_number": 153
   },
-  "pending_run_id": 46568278579,
+  "pending_run_id": 46575267218,
   "reviewers": {
     "device-topology": 341355176
   }
