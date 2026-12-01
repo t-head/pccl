@@ -546,8 +546,6 @@ ncclResult_t ncclIbConnect(int dev, void* opaqueHandle, void** sendComm) {
 
   if (stage->state == ncclIbCommStateConnect) goto ib_connect_check;
   if (stage->state == ncclIbCommStateSend) goto ib_send;
-  if (stage->state == ncclIbCommStateConnecting) goto ib_connect;
-  if (stage->state == ncclIbCommStateConnected) goto ib_send_ready;
   if (stage->state != ncclIbCommStateStart) {
     ERROR("Error: trying to connect already connected sendComm");
     return ncclInternalError;
@@ -643,33 +641,7 @@ ib_send:
   if (stage->offset != sizeof(meta))
     return ncclSuccess;
 
-  stage->state = ncclIbCommStateConnecting;
-  stage->offset = 0;
-ib_connect:
-  NCCLCHECKGOTO(ncclSocketProgress(NCCL_SOCKET_RECV, &comm->base.sock, stage->buffer, sizeof(meta),
-                                   &stage->offset), res, fail);
-  if (stage->offset != sizeof(meta)) return ncclSuccess;
-
-  struct ncclIbConnectionMetadata remMeta;
-  memcpy(&remMeta, stage->buffer, sizeof(remMeta));
-  for (int q = 0; q < comm->base.nqps; q++) {
-    struct ibv_qp* qp = comm->base.qps[q];
-    if (remMeta.qpInfo[q].ece_supported) {
-      NCCLCHECKGOTO(wrap_ibv_set_ece(qp, &remMeta.qpInfo[q].ece, &remMeta.qpInfo[q].ece_supported), res, fail);
-    }
-    NCCLCHECKGOTO(ncclIbRtrQp(qp, remMeta.qpInfo[q].qpn, &remMeta, comm->netDev,
-                               remMeta.tc, remMeta.sl), res, fail);
-    NCCLCHECKGOTO(ncclIbRtsQp(qp), res, fail);
-  }
-
-  comm->base.ready = 1;
   stage->state = ncclIbCommStateConnected;
-  stage->offset = 0;
-ib_send_ready:
-  NCCLCHECKGOTO(ncclSocketProgress(NCCL_SOCKET_SEND, &comm->base.sock, &comm->base.ready, sizeof(int),
-                                   &stage->offset), res, fail);
-  if (stage->offset != sizeof(int)) return ncclSuccess;
-
   *sendComm = comm;
 exit:
   NCCLCHECK(ncclFree(stage->buffer));
@@ -719,7 +691,6 @@ static ncclResult_t ncclIbAcceptInternal(void* listenComm, void** recvComm, bool
   if (stage->state == ncclIbCommStateAccept) goto ib_accept_check;
   if (stage->state == ncclIbCommStateRecv) goto ib_recv;
   if (stage->state == ncclIbCommStateSend) goto ib_send;
-  if (stage->state == ncclIbCommStatePendingReady) goto ib_recv_ready;
   if (stage->state != ncclIbCommStateStart) {
     ERROR("Listencomm in unknown state %d\n", stage->state);
     return ncclInternalError;
@@ -869,13 +840,6 @@ ib_send:
   NCCLCHECKGOTO(ncclSocketProgress(NCCL_SOCKET_SEND, &rComm->base.sock, stage->buffer, sizeof(struct ncclIbConnectionMetadata),
                                    &stage->offset), res, fail);
   if (stage->offset < sizeof(struct ncclIbConnectionMetadata)) return ncclSuccess;
-
-  stage->state = ncclIbCommStatePendingReady;
-  stage->offset = 0;
-ib_recv_ready:
-  NCCLCHECKGOTO(ncclSocketProgress(NCCL_SOCKET_RECV, &rComm->base.sock, &rComm->base.ready, sizeof(int),
-                                   &stage->offset), res, fail);
-  if (stage->offset != sizeof(int)) return ncclSuccess;
 
   /* reset lComm stage */
   stage->state = ncclIbCommStateStart;
