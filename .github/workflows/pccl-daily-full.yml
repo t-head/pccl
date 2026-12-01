@@ -407,7 +407,7 @@ jobs:
     outputs:
       artifact_sha256: ${{ steps.identity.outputs.artifact_sha256 }}
     env:
-      # The pinned scheduler automatically forwards job env through USER_ENV_JSON.
+      # cluster-run forwards job environment variables to the worker.
       HPN_SDK_URL: ${{ needs.prepare.outputs.hpn_sdk_url }}
     runs-on: k8s-runner-group-cpu-thead
     container:
@@ -425,7 +425,7 @@ jobs:
           path: pccl-tests
           persist-credentials: false
       - name: Build standard output
-        uses: t-head/ppu-scheduler-action@aac83e464f2a3fcbddddc60c8016021c996092a6
+        uses: t-head/ci-infra/cluster-run@main
         with:
           image: ${{ env.VALIDATION_IMAGE }}
           nnodes: 0
@@ -433,6 +433,7 @@ jobs:
           node_selector: ${{ env.VALIDATION_NODE_SELECTOR }}
           namespace: ppu-sched
           timeout_minutes: 300
+          # Kept for compatibility; cluster-run removes the pod in all terminal states.
           cleanup_policy: on_success
           command: |
             set -euo pipefail
@@ -682,7 +683,7 @@ jobs:
             --directory "$GROUPS_CACHE" --expected-sha256 '${{ env.EXPECTED_GROUPS_SHA }}'
       - name: Run the automatic group on one node
         if: env.NODES == '1'
-        uses: t-head/ppu-scheduler-action@aac83e464f2a3fcbddddc60c8016021c996092a6
+        uses: t-head/ci-infra/cluster-run@main
         with:
           image: ${{ env.VALIDATION_IMAGE }}
           nnodes: 0
