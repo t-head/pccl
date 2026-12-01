@@ -1,0 +1,21 @@
+{
+  "classification": {
+    "base_ref": "main",
+    "head_sha": "60d68ee3269cd63702a6786ab2d1da2dd925d9fd",
+    "input_fingerprint": "37633b536c869ad4b5fe1198e807697def26c48f9d98ba66a94b7641567d70d0",
+    "omitted_patches": [],
+    "pr_number": 280,
+    "proposal": {
+      "additional_modules": [],
+      "modules": [
+        "kernel-plugin"
+      ],
+      "reason": "The main functional change is in extension-kernel behavior: `ext-kernel/src/plugin.c` changes workspace-region sizing to pad `LL_EPOCHS` so `PUSH_BUFFER` starts at bulk-aligned boundaries, and `ext-kernel/src/customAllReduceKernels.{h,cu}` plus `ext-kernel/src/ext_topo.c` expand OneShotPush rank coverage (adds 16-rank variants) and SHM push-selection limits; these are plugin-provided kernel execution/eligibility and workspace-lifecycle policy owned by `kernel-plugin`, not core built-in `kernels` or generic topology discovery."
+    },
+    "run_number": 157
+  },
+  "pending_run_id": 46591930763,
+  "reviewers": {
+    "kernel-plugin": 335730053
+  }
+}
