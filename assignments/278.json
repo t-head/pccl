@@ -1,0 +1,248 @@
+{
+  "classification": {
+    "base_ref": "main",
+    "head_sha": "aed2bc39eb2f234e6f782010e5986e6194c99ca2",
+    "input_fingerprint": "967f666dad34a347593b9b86703c51ee3fbfe22068502da4ff6240c9ef3e89cc",
+    "omitted_patches": [
+      {
+        "filename": "plugins/gin/README.md",
+        "reason": "GitHub API did not provide a patch"
+      },
+      {
+        "filename": "plugins/gin/troce/exports.map",
+        "reason": "GitHub API did not provide a patch"
+      },
+      {
+        "filename": "plugins/gin/troce/gin_host_troce.cc",
+        "reason": "GitHub API did not provide a patch"
+      },
+      {
+        "filename": "plugins/gin/troce/gin_host_troce.h",
+        "reason": "GitHub API did not provide a patch"
+      },
+      {
+        "filename": "plugins/gin/troce/gin_troce.cc",
+        "reason": "GitHub API did not provide a patch"
+      },
+      {
+        "filename": "plugins/gin/troce/trocedvwrap.cc",
+        "reason": "GitHub API did not provide a patch"
+      },
+      {
+        "filename": "plugins/gin/troce/trocedvwrap.h",
+        "reason": "GitHub API did not provide a patch"
+      },
+      {
+        "filename": "plugins/kernel/pccl/ext_kernel.h",
+        "reason": "GitHub API did not provide a patch"
+      },
+      {
+        "filename": "plugins/kernel/pccl/ext_kernel_dispatch.h",
+        "reason": "GitHub API did not provide a patch"
+      },
+      {
+        "filename": "plugins/kernel/pccl/ext_kernel_eit.h",
+        "reason": "GitHub API did not provide a patch"
+      },
+      {
+        "filename": "plugins/kernel/pccl/ext_kernel_launch.h",
+        "reason": "GitHub API did not provide a patch"
+      },
+      {
+        "filename": "plugins/kernel/src/customAllGatherKernels.cu",
+        "reason": "GitHub API did not provide a patch"
+      },
+      {
+        "filename": "plugins/kernel/src/customAllGatherKernels.h",
+        "reason": "GitHub API did not provide a patch"
+      },
+      {
+        "filename": "plugins/kernel/src/customAllReduceKernels.cu",
+        "reason": "GitHub API did not provide a patch"
+      },
+      {
+        "filename": "plugins/kernel/src/customAllReduceKernels.h",
+        "reason": "GitHub API did not provide a patch"
+      },
+      {
+        "filename": "plugins/kernel/src/customDeviceUtils.cu",
+        "reason": "GitHub API did not provide a patch"
+      },
+      {
+        "filename": "plugins/kernel/src/customDeviceUtils.cuh",
+        "reason": "GitHub API did not provide a patch"
+      },
+      {
+        "filename": "plugins/kernel/src/customDeviceUtils.h",
+        "reason": "GitHub API did not provide a patch"
+      },
+      {
+        "filename": "plugins/kernel/src/customKernels.cu",
+        "reason": "GitHub API did not provide a patch"
+      },
+      {
+        "filename": "plugins/kernel/src/customKernels.h",
+        "reason": "GitHub API did not provide a patch"
+      },
+      {
+        "filename": "plugins/kernel/src/customReduceScatterKernels.cu",
+        "reason": "GitHub API did not provide a patch"
+      },
+      {
+        "filename": "plugins/kernel/src/customReduceScatterKernels.h",
+        "reason": "GitHub API did not provide a patch"
+      },
+      {
+        "filename": "plugins/kernel/src/ext_kernel_dispatch.cc",
+        "reason": "GitHub API did not provide a patch"
+      },
+      {
+        "filename": "plugins/kernel/src/ext_topo.c",
+        "reason": "GitHub API did not provide a patch"
+      },
+      {
+        "filename": "plugins/kernel/src/ext_topo.h",
+        "reason": "GitHub API did not provide a patch"
+      },
+      {
+        "filename": "plugins/kernel/src/plugin.c",
+        "reason": "GitHub API did not provide a patch"
+      },
+      {
+        "filename": "plugins/net/dummy/plugin.c",
+        "reason": "GitHub API did not provide a patch"
+      },
+      {
+        "filename": "plugins/profiler/example/event.h",
+        "reason": "GitHub API did not provide a patch"
+      },
+      {
+        "filename": "plugins/profiler/example/pccl/profiler.h",
+        "reason": "GitHub API did not provide a patch"
+      },
+      {
+        "filename": "plugins/profiler/example/pccl/profiler_net.h",
+        "reason": "GitHub API did not provide a patch"
+      },
+      {
+        "filename": "plugins/profiler/example/plugin.cc",
+        "reason": "GitHub API did not provide a patch"
+      },
+      {
+        "filename": "plugins/profiler/example/plugin.h",
+        "reason": "GitHub API did not provide a patch"
+      },
+      {
+        "filename": "plugins/profiler/example/print_event.cc",
+        "reason": "GitHub API did not provide a patch"
+      },
+      {
+        "filename": "plugins/profiler/example/print_event.h",
+        "reason": "GitHub API did not provide a patch"
+      },
+      {
+        "filename": "plugins/profiler/example/profiler_plugin_ce.cc",
+        "reason": "GitHub API did not provide a patch"
+      },
+      {
+        "filename": "plugins/profiler/example/profiler_plugin_ce.h",
+        "reason": "GitHub API did not provide a patch"
+      },
+      {
+        "filename": "plugins/profiler/example/queue.h",
+        "reason": "GitHub API did not provide a patch"
+      },
+      {
+        "filename": "plugins/profiler/inspector/exporter/example/perf_summary_exporter.py",
+        "reason": "GitHub API did not provide a patch"
+      },
+      {
+        "filename": "plugins/profiler/inspector/exporter/example/requirements.txt",
+        "reason": "GitHub API did not provide a patch"
+      },
+      {
+        "filename": "plugins/profiler/inspector/inspector.cc",
+        "reason": "GitHub API did not provide a patch"
+      },
+      {
+        "filename": "plugins/profiler/inspector/inspector.h",
+        "reason": "GitHub API did not provide a patch"
+      },
+      {
+        "filename": "plugins/profiler/inspector/inspector_hggcwrap.cc",
+        "reason": "GitHub API did not provide a patch"
+      },
+      {
+        "filename": "plugins/profiler/inspector/inspector_hggcwrap.h",
+        "reason": "GitHub API did not provide a patch"
+      },
+      {
+        "filename": "plugins/profiler/inspector/inspector_plugin.cc",
+        "reason": "GitHub API did not provide a patch"
+      },
+      {
+        "filename": "plugins/profiler/inspector/inspector_prom.cc",
+        "reason": "GitHub API did not provide a patch"
+      },
+      {
+        "filename": "plugins/profiler/inspector/inspector_prom.h",
+        "reason": "GitHub API did not provide a patch"
+      },
+      {
+        "filename": "plugins/profiler/inspector/json.cc",
+        "reason": "GitHub API did not provide a patch"
+      },
+      {
+        "filename": "plugins/profiler/inspector/json.h",
+        "reason": "GitHub API did not provide a patch"
+      },
+      {
+        "filename": "plugins/profiler/inspector/pccl/common.h",
+        "reason": "GitHub API did not provide a patch"
+      },
+      {
+        "filename": "plugins/profiler/inspector/pccl/profiler.h",
+        "reason": "GitHub API did not provide a patch"
+      },
+      {
+        "filename": "plugins/profiler/inspector/pccl/profiler_net.h",
+        "reason": "GitHub API did not provide a patch"
+      },
+      {
+        "filename": "plugins/profiler/inspector/utils/extract_git_version.sh",
+        "reason": "GitHub API did not provide a patch"
+      },
+      {
+        "filename": "plugins/profiler/inspector/version.h",
+        "reason": "GitHub API did not provide a patch"
+      },
+      {
+        "filename": "plugins/tuner/example/810.config",
+        "reason": "GitHub API did not provide a patch"
+      },
+      {
+        "filename": "plugins/tuner/example/pccl/tuner.h",
+        "reason": "GitHub API did not provide a patch"
+      },
+      {
+        "filename": "plugins/tuner/example/plugin.c",
+        "reason": "GitHub API did not provide a patch"
+      }
+    ],
+    "pr_number": 278,
+    "proposal": {
+      "additional_modules": [],
+      "modules": [
+        "enqueue",
+        "build"
+      ],
+      "reason": "- enqueue: `src/collectives.cc` now contains all host collective/P2P/RMA signal entry points (`pcclAllReduce`, `pcclSend/Recv`, `pcclPutSignal/WaitSignal`), replacing deleted `src/collectives/*.cc`; this is the core behavior surface and enqueue owns host operation entry points.\n- build: `src/Makefile`, top-level `Makefile`, and plugin Makefiles (`plugins/kernel/Makefile`, `plugins/tuner/example/Makefile`, etc.) change source-file selection and plugin build/clean paths (`ext-*` to `plugins/*`) plus prefix-map flag handling, an independent build-system/layout change requiring build review."
+    },
+    "run_number": 152
+  },
+  "pending_run_id": 46573548268,
+  "reviewers": {
+    "build": 341355176,
+    "enqueue": 341355176
+  }
+}
