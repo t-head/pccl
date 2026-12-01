@@ -1,0 +1,21 @@
+{
+  "classification": {
+    "base_ref": "release/v2.3.0",
+    "head_sha": "dafb329e81cc791f3c26bdcd8a0ef8f3ceac6075",
+    "input_fingerprint": "39063317fbb40107b6eb0054a2db18c6612f0b4a2103b2a85d6eb8aaae7d77d3",
+    "omitted_patches": [],
+    "pr_number": 287,
+    "proposal": {
+      "additional_modules": [],
+      "modules": [
+        "graph-search"
+      ],
+      "reason": "src/graph/connect.cc and src/graph/search.cc implement the core behavior changes: ring reversal is moved to postset with node-aware swapping, channel duplication/shuffle now preserves per-channel graph mappings via channelMap, and ncclTopoGetNetDev tightens cached proxy use to matching sender+NIC before path fallback. These are logical graph construction/mapping/connection semantics (with shared fields added in src/include/graph.h), so graph-search owns the main functional backport over other modules."
+    },
+    "run_number": 179
+  },
+  "pending_run_id": 46656218887,
+  "reviewers": {
+    "graph-search": 341355176
+  }
+}
