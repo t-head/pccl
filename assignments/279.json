@@ -1,0 +1,21 @@
+{
+  "classification": {
+    "base_ref": "release/v2.3.0",
+    "head_sha": "69b8b1e012e86c392c59aca42d5fb3e37dda15fe",
+    "input_fingerprint": "1dc14d86107c08236bc519d9f690014c54d7e860162363c6dd3b6e2f53f810c1",
+    "omitted_patches": [],
+    "pr_number": 279,
+    "proposal": {
+      "additional_modules": [],
+      "modules": [
+        "ci"
+      ],
+      "reason": ".github/workflows/pccl-daily-full.yml makes the substantive change by switching two nightly job steps from t-head/ppu-scheduler-action to t-head/ci-infra/cluster-run@main (with CI execution inputs/behavior preserved), which is CI workflow orchestration. .github/xtest/test_daily_smoke.py is supporting CI regression coverage for those workflow call sites and does not introduce an independent non-CI module change."
+    },
+    "run_number": 154
+  },
+  "pending_run_id": 46588759413,
+  "reviewers": {
+    "ci": 333302477
+  }
+}
