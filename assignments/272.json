@@ -1,0 +1,21 @@
+{
+  "classification": {
+    "base_ref": "release/v2.3.0",
+    "head_sha": "c0a376f2c5426e484a803e107896dbeaac1b2970",
+    "input_fingerprint": "25210a0ae33d6c683cd1bf98e866163c22fca577cdaac854fdc9cdf15ffbfc55",
+    "omitted_patches": [],
+    "pr_number": 272,
+    "proposal": {
+      "additional_modules": [],
+      "modules": [
+        "copy-engine"
+      ],
+      "reason": "copy-engine is the primary owner because the substantive changes are to CE/DMA ltOki execution details: src/collectives/device/symmetric/oki_utils.cuh aligns per-die lane splits to 4-byte DMA boundaries, src/collectives/device/symmetric/p2p_dma_oki.cuh suppresses doorbell/CQ activity for lanes with zero bytes, and src/collectives/device/symmetric/ce_kernel_oki.cuh fixes remaining-element byte sizing and bounds pre-copy tails in Reduce/AllReduce paths."
+    },
+    "run_number": 148
+  },
+  "pending_run_id": 46568808954,
+  "reviewers": {
+    "copy-engine": 341341178
+  }
+}
