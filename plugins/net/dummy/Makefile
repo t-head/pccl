@@ -5,7 +5,7 @@
 #
 # See LICENSE.txt for more license information
 #
-PCCL_HOME:=../../build/
+PCCL_HOME:=../../../build/
 HGGC_HOME:=/usr/local/PPU_SDK/
 INC:= -I$(PCCL_HOME)/include -I$(HGGC_HOME)/include
 PLUGIN_SO:=libpccl-net.so

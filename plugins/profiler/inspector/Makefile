@@ -6,10 +6,10 @@
 # See LICENSE.txt for more license information
 #
 .DEFAULT_GOAL: build
-include ../../makefiles/common.mk
+include ../../../makefiles/common.mk
 # Variables
 BUILDDIR ?= .
-PCCL_SOURCE_HOME ?= ../..
+PCCL_SOURCE_HOME ?= ../../..
 INC := -Ipccl -I$(PCCL_SOURCE_HOME)/build/include -I$(PCCL_SOURCE_HOME)/src/include -I$(PCCL_SOURCE_HOME)/src/include/plugin -I$(PCCL_SOURCE_HOME)/src/include/plugin/profiler  -I$(PCCL_SOURCE_HOME)/src
 PLUGIN_SO := libpccl-profiler-inspector.so
 VERSION_FILE := version.cc

@@ -6,19 +6,19 @@
 # See LICENSE.txt for more license information
 #
 
-include ../makefiles/common.mk
+include ../../../makefiles/common.mk
 
-INC:= ./pccl ../build/include ../src/include
+INC:= ./pccl ../../../build/include ../../../src/include
 
 LIB_NAME = libpccl-tuner.so
-BUILDDIR ?= $(abspath ../build/lib)
+BUILDDIR ?= $(abspath ../../../build/lib)
 PLUGIN_SO:=$(BUILDDIR)/$(LIB_NAME)
 
 build: $(PLUGIN_SO)
 
 $(PLUGIN_SO): plugin.c
 	mkdir -p $(BUILDDIR)
-	$(CXX) $(INC:%=-I%) $(PPU_INC:%=-I%) $(FILE_PREFIX_MAP)=$(PCCL_SRC_ROOT)=. $(CXXSTD) -fPIC -shared -o $@ -Wl,-soname,$(LIB_NAME) $^
+	$(CXX) $(INC:%=-I%) $(PPU_INC:%=-I%) $(if $(PCCL_SRC_ROOT),$(FILE_PREFIX_MAP)=$(PCCL_SRC_ROOT)=.) $(CXXSTD) -fPIC -shared -o $@ -Wl,-soname,$(LIB_NAME) $^
 
 clean:
 	rm -f $(PLUGIN_SO)

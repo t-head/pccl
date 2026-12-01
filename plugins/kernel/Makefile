@@ -29,9 +29,9 @@ endif
 HGGCRT_LDFLAG = -lhggc_wrapper -lhg_wrapper
 
 LIB_NAME = libpccl-ext-kernel.so
-BUILDDIR ?= $(abspath ../build/lib)
+BUILDDIR ?= $(abspath ../../build/lib)
 PLUGIN_SO := $(BUILDDIR)/$(LIB_NAME)
-OBJDIR := $(abspath $(BUILDDIR)/../obj)/ext-kernel
+OBJDIR := $(abspath $(BUILDDIR)/../obj)/plugins/kernel
 
 CROSS_COMPILE_OPTION =
 ifneq ($(PPU_HOST_ARCH),$(PPU_TARGET_ARCH))
@@ -45,7 +45,9 @@ ifeq ($(strip $(LINKER)),)
 endif
 
 CXXFLAGS += -Xcompiler -Werror,-Wno-address-of-temporary,-fPIC
-CXXFLAGS += -Xcompiler $(FILE_PREFIX_MAP)=$(PCCL_SRC_ROOT)=.
+ifneq ($(PCCL_SRC_ROOT),)
+  CXXFLAGS += -Xcompiler $(FILE_PREFIX_MAP)=$(PCCL_SRC_ROOT)=.
+endif
 
 ifeq ($(HGTX), 0)
   CXXFLAGS  += -Xcompiler -DHGTX_DISABLE

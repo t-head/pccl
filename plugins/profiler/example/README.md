@@ -23,11 +23,11 @@ source /usr/local/PPU_SDK/envsetup.sh # or your SDK path
 ## Using the profiler plugin
 
 1. Add the directory of this profiler plugin to your `LD_LIBRARY_PATH` and set `PCCL_PROFILER_PLUGIN=example`,
-   as documented in `ext-profiler/README.md`.
+   as documented in `plugins/profiler/README.md`.
 
 2. Set `PCCL_PROFILE_EVENT_MASK` bitmask to specify the PCCL events you want to instrument. By
    default, all collectives and send/recv operations will be traced. For more details about the event
-   representation used by the profiler refer to `ext-profiler/README.md`.
+   representation used by the profiler refer to `plugins/profiler/README.md`.
 
    As an example, setting:
 
@@ -137,7 +137,7 @@ The `AllGather` entry presents information about the `pcclAllGather` operation. 
 - nChannels   : Number of channels used to process the pcclAllGather
 
 If the proxy events are not active (e.g., the `pcclAllGather` is intranode) the end timestamp will match the time
-consumed by the CPU to launch the collective. For more details refer to `ext-profiler/README.md`, section `Profiling
+consumed by the CPU to launch the collective. For more details refer to `plugins/profiler/README.md`, section `Profiling
 of collective and p2p operations`.
 
 The Proxy send trace gives a summary of the proxy progress thread activity for the channel. If more details are

@@ -6,11 +6,11 @@
 #
 
 .DEFAULT_GOAL := build
-include ../../makefiles/common.mk
+include ../../../makefiles/common.mk
 
-BUILDDIR ?= $(abspath ../../build)
-PCCL_SOURCE_HOME := $(abspath ../..)
-OBJDIR := $(BUILDDIR)/obj/ext-gin/troce
+BUILDDIR ?= $(abspath ../../../build)
+PCCL_SOURCE_HOME := $(abspath ../../..)
+OBJDIR := $(BUILDDIR)/obj/plugins/gin/troce
 PLUGIN_SO := $(BUILDDIR)/lib/libpccl-gin-troce.so
 INCDIRS := $(PCCL_SOURCE_HOME)/src/include $(PCCL_SOURCE_HOME)/src/include/plugin \
            $(PCCL_SOURCE_HOME)/src $(BUILDDIR)/include
