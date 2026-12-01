@@ -1,0 +1,22 @@
+{
+  "classification": {
+    "base_ref": "main",
+    "head_sha": "d261fca475a503d2c165a18dc991badcbae53659",
+    "input_fingerprint": "4fe399c3d31fe12df567b83e66767011aea14151c37766e725d1b40f0a7e6903",
+    "omitted_patches": [],
+    "pr_number": 270,
+    "proposal": {
+      "additional_modules": [],
+      "modules": [
+        "ci",
+        "build"
+      ],
+      "reason": "- ci: `.github/workflows/pccl-daily-full.yml` is reworked from scheduled/self-build flow to artifact-ID `workflow_dispatch`, adding bundle-origin verification, download-by-ID, NAS staging, and execute/summary wiring; `.github/workflows/build-artifactory-ppu.yml` now dispatches full-test after for-test upload, which is the core test-orchestration change.\n- build: `.github/workflows/scripts/pccl_for_test_hggcrt13_ubuntu24_build.sh` and new `.github/xtest/for_test_bundle.py` change for-test bundle contents/contract (required MPI test binaries, helper files, manifest, digest-preserving cache prep), a substantive artifact packaging/build-output change needing build ownership."
+    },
+    "run_number": 139
+  },
+  "pending_run_id": 46559951158,
+  "reviewers": {
+    "build": 333277982
+  }
+}
