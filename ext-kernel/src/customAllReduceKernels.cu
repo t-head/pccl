@@ -728,7 +728,8 @@ __global__ void pcclKernel_oneShotPushAllReduceKernel(struct oneShotPushDevParam
 #define ONESHOT_PUSH_FUNCS_IMPL_DTYPE(dtype) \
   ONESHOT_PUSH_FUNCS_IMPL_RANK(2, dtype) \
   ONESHOT_PUSH_FUNCS_IMPL_RANK(4, dtype) \
-  ONESHOT_PUSH_FUNCS_IMPL_RANK(8, dtype)
+  ONESHOT_PUSH_FUNCS_IMPL_RANK(8, dtype) \
+  ONESHOT_PUSH_FUNCS_IMPL_RANK(16, dtype)
 
 #define ONESHOT_PUSH_FUNCS_IMPL() \
   ONESHOT_PUSH_FUNCS_IMPL_DTYPE(half) \

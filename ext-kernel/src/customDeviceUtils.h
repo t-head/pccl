@@ -61,10 +61,10 @@
 //   * BUFFER_D with enabled==false still has a pointer table; pluginConfigWorkspace
 //     aliases its dataBase to BUFFER's so kernels can use the same indexing
 //     code regardless of whether double buffering is on.
-//   * Regions are packed back-to-back without per-region alignment padding.
-//     LL_BUFFER and PUSH_BUFFER require 16-byte alignment for uint4 accesses.
-//     Preceding region sizes preserve this alignment on the supported topologies.
-//     Each Push slot has a communicator-wide stride in 16-byte vectors.
+//   * Data regions are packed in order. LL_BUFFER is 16-byte aligned for uint4
+//     accesses. With Push enabled, LL_EPOCHS includes the padding needed to
+//     start PUSH_BUFFER on a 512-byte boundary. All Push slots use the same
+//     communicator-wide stride in 16-byte vectors.
 // ============================================================================
 #define FOR_EACH_DEV_REGION(X)       \
     X(BUFFER)                         \
@@ -182,7 +182,7 @@ struct extKernelParams {
 #define EXT_KERNEL_LL_MAX_ELT_SIZE 64
 #define LL_EFFICIENCY (1/2)
 
-// Push launch limits shared by supported 2-, 4-, and 8-rank SHM topologies.
+// Push launch limits shared by supported 2-, 4-, 8-, and 16-rank SHM topologies.
 // Grow the grid after 128 vectors per block, then use more threads when the grid is capped.
 // The workspace reserves a phase slot for every possible block.
 #define EXT_KERNEL_PUSH_TARGET_THREADS 128
