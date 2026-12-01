@@ -132,18 +132,18 @@ ncclResult_t configHostParams(int nRanks, extTopo topo, struct extKernelHostPara
   hostParams->pushStrideVecs = pushLimit / PACKED_ELEMS_SIZE;
   pushEnabled = hostParams->pushStrideVecs != 0;
   pushBufferSize = 2 * nRanks * static_cast<size_t>(hostParams->pushStrideVecs) * PACKED_ELEMS_SIZE;
-  hostParams->regionConfig[DEV_REGION_BUFFER]         = { true,                       true,  bufAllocSize };
-  hostParams->regionConfig[DEV_REGION_BUFFER_D]       = { hostParams->doubleBuffer != 0, true,  bufAllocSize };
-  hostParams->regionConfig[DEV_REGION_BARRIER_IN]     = { true,                       true,  hostParams->barrierSize };
-  hostParams->regionConfig[DEV_REGION_BARRIER_PRE]    = { true,                       true,  hostParams->barrierSize };
-  hostParams->regionConfig[DEV_REGION_BARRIER_REDUCE] = { true,                       true,  hostParams->barrierSize };
-  hostParams->regionConfig[DEV_REGION_BARRIER_POST]   = { true,                       true,  hostParams->barrierSize };
-  hostParams->regionConfig[DEV_REGION_BARRIER_OUT]    = { true,                       true,  hostParams->barrierSize };
-  hostParams->regionConfig[DEV_REGION_PEER_RMT_ADDR]  = { true,                       true,  hostParams->peerRmtAddrSize };
-  hostParams->regionConfig[DEV_REGION_LL_BUFFER]      = { true,                       true,  hostParams->llBufferSize };
-  hostParams->regionConfig[DEV_REGION_LL_EPOCHS]      = { true,                       false, llEpochsSize };
-  hostParams->regionConfig[DEV_REGION_PUSH_BUFFER] = { pushEnabled, pushEnabled, pushBufferSize };
-  hostParams->regionConfig[DEV_REGION_PUSH_PHASE]  = { pushEnabled, false, EXT_KERNEL_PUSH_BLOCKS * sizeof(uint32_t) };
+  hostParams->regionConfig[DEV_REGION_BUFFER]         = { true,                          true,        bufAllocSize };
+  hostParams->regionConfig[DEV_REGION_BUFFER_D]       = { hostParams->doubleBuffer != 0, true,        bufAllocSize };
+  hostParams->regionConfig[DEV_REGION_BARRIER_IN]     = { true,                          true,        hostParams->barrierSize };
+  hostParams->regionConfig[DEV_REGION_BARRIER_PRE]    = { true,                          true,        hostParams->barrierSize };
+  hostParams->regionConfig[DEV_REGION_BARRIER_REDUCE] = { true,                          true,        hostParams->barrierSize };
+  hostParams->regionConfig[DEV_REGION_BARRIER_POST]   = { true,                          true,        hostParams->barrierSize };
+  hostParams->regionConfig[DEV_REGION_BARRIER_OUT]    = { true,                          true,        hostParams->barrierSize };
+  hostParams->regionConfig[DEV_REGION_PEER_RMT_ADDR]  = { true,                          true,        hostParams->peerRmtAddrSize };
+  hostParams->regionConfig[DEV_REGION_LL_BUFFER]      = { true,                          true,        hostParams->llBufferSize };
+  hostParams->regionConfig[DEV_REGION_LL_EPOCHS]      = { true,                          false,       llEpochsSize };
+  hostParams->regionConfig[DEV_REGION_PUSH_BUFFER]    = { pushEnabled,                   pushEnabled, pushBufferSize };
+  hostParams->regionConfig[DEV_REGION_PUSH_PHASE]     = { pushEnabled,                   false,       EXT_KERNEL_PUSH_BLOCKS * sizeof(uint32_t) };
 
   return ncclSuccess;
 fail:
