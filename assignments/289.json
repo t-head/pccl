@@ -1,0 +1,25 @@
+{
+  "classification": {
+    "base_ref": "main",
+    "head_sha": "883edb0c7e9c2d4e321519fd02c1dcecbf8f756a",
+    "input_fingerprint": "ed3d54bdee67d447b98e92a1288a1d6bf832fa9956043b41c4bfe410f0caa9cc",
+    "omitted_patches": [],
+    "pr_number": 289,
+    "proposal": {
+      "additional_modules": [
+        "copy-engine"
+      ],
+      "modules": [
+        "transport",
+        "memory"
+      ],
+      "reason": "- transport: `src/transport/shm.cc` is the core change, replacing direct `/dev/shm` peer setup with proxy-managed SHM buffer setup/import/teardown (`ncclProxyMsgSetup/Connect`, `ncclShmAllocateShareableBuffer`, `ncclShmImportShareableBuffer`) and new locality/mode wiring, so SHM connection/resource lifecycle ownership is primary here.\n- memory: `src/include/alloc.h` plus SHM import paths add Host VMM pinned-host allocation/map/import/free (`ncclHgMemHostAlloc/Free`, FD-based handle import), changing allocation/mapping ownership semantics beyond a mechanical transport call-site edit.\n- copy-engine: `src/transport/shm.cc` adds independent CE memcpy proxy progress (`hggcMemcpyAsync`, stream/events, FIFO/tail synchronization, send/recv CE modes), which is a substantive transfer/completion-path change needing optional specialist review."
+    },
+    "run_number": 183
+  },
+  "pending_run_id": 46823427191,
+  "reviewers": {
+    "memory": 340404662,
+    "transport": 341355176
+  }
+}
