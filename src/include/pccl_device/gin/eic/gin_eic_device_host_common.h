@@ -32,6 +32,17 @@ struct pcclxGinEicMemHandle {
   size_t segments;
 };
 
+// One zero-initialized slot per issue QP. The NOFETCH_ADD response SGE
+// covers only atomicResponse. The two software frontiers last as long as the QP.
+struct pcclxGinEicQpSink {
+  uint64_t atomicResponse;
+  unsigned long long requested;
+  unsigned long long acknowledged;
+  uint64_t reserved[5];
+};
+static_assert(sizeof(pcclxGinEicQpSink) == 64, "EIC v100 QP sink stride");
+static_assert(offsetof(pcclxGinEicQpSink, atomicResponse) == 0, "EIC atomic response offset");
+
 struct pcclxGinEicQp {
   uint32_t qpn;
   uint32_t cqn;

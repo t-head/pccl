@@ -10,12 +10,30 @@ import tempfile
 root = pathlib.Path(__file__).resolve().parents[3]
 header = root / 'src/include/pccl_device/gin/eic/gin_eic.h'
 source = header.read_text()
+
+def scoped_function(declaration):
+    return source.rindex('template <bool ctaShared', 0, source.index(declaration))
+
+state_fence = source[scoped_function('PCCL_DEVICE_INLINE void qpStateFence'):
+                     source.index('// NIC-visibility fence')]
+release_lock = source[scoped_function('PCCL_DEVICE_INLINE void lockRelease'):
+                      source.index('// A warp must not receive interleaved tickets')]
 routing = source[source.index('struct Segment {'):source.index('PCCL_DEVICE_INLINE pcclxGinEicGPUContext* getContext')]
-transfer = source[source.index('PCCL_DEVICE_INLINE uint64_t postTransfer'):source.index('struct Request {')]
+transfer = source[scoped_function('PCCL_DEVICE_INLINE uint64_t postTransfer'):
+                  source.index('PCCL_DEVICE_INLINE uint64_t postTransfer(pcclGinCtx')]
 put_value_start = source.index('struct pcclGinApi_PutValue<')
 put_value_start = source.index('      checkRange(static_cast<pcclxGinEicMemHandle*>(dstWin)', put_value_start)
 put_value_end = source.index('\n    }\n    coop.sync();', put_value_start)
 put_value = source[put_value_start:put_value_end]
+sq_doorbell = source[source.index('PCCL_DEVICE_INLINE uint64_t eicReadSqFrontier'):
+                     source.index('PCCL_DEVICE_INLINE void eicRingCqDbSerialized')]
+try_pending_doorbell = source[scoped_function('PCCL_DEVICE_INLINE void eicTryRingPendingDb'):
+                              source.index('PCCL_DEVICE_INLINE bool eicCqeSingleEp')]
+poll_cq = source[scoped_function('PCCL_DEVICE_INLINE int eicPollCqAt'):
+                 source.index('PCCL_DEVICE_INLINE void eicQuiet')]
+cq_decoder = source[source.index('PCCL_DEVICE_INLINE bool eicCqeSingleEp'):
+                    source.index('// EIC reserves two CQ slots')]
+assert 'eicPollCqAt(qp, ticket, ctx.abortFlag) == 0' in source
 prelude = r'''
 #include <cassert>
 #include <cstdlib>
@@ -45,6 +63,7 @@ uint64_t eicReserveWqeSlots(pcclxGinEicQp* qp, uint32_t count) {
   *qp->resvHead += count;
   return base;
 }
+template <bool ctaShared>
 bool eicEnsureSlots(pcclxGinEicQp*, uint64_t end) { return end <= capacity; }
 void eicWriteRdmaWqe(pcclxGinEicQp*, uint64_t local, uint32_t lkey,
                     uint64_t remote, uint32_t rkey, uint32_t size, uint64_t index, bool write) {
@@ -60,6 +79,7 @@ void eicWriteAtomicAddWqe(pcclxGinEicQp*, uint64_t value, uint64_t remote, uint3
   assert(index == entries.size() && value == 5);
   entries.push_back({0, remote, 0, rkey, 8, false, true});
 }
+template <bool ctaShared>
 void eicSubmit(pcclxGinEicQp*, uint64_t base, uint64_t last, bool ring) {
   assert(base <= last && last + 1 == entries.size());
   published.push_back(last);
@@ -74,6 +94,7 @@ void runPutValue(pcclxGinEicQp* qp, pcclxGinEicMemHandle* dstWin,
   enum pcclGinSignalOp_t { pcclGinSignalInc };
   auto op = pcclGinSignalInc;
   uint64_t value = 0;
+  constexpr bool ctaShared = true;
   constexpr uint32_t pcclGinOptFlagsAggregateRequests = 2;
   uint32_t flags = 0;
 '''
@@ -208,6 +229,8 @@ register_local = host_source[host_source.index('static ncclResult_t eicRegisterL
                              host_source.index('ncclResult_t ncclGinEicRegMrSym')]
 deregister = host_source[host_source.index('ncclResult_t ncclGinEicDeregMrSym(void*,'):
                          host_source.index('ncclResult_t ncclGinEicCloseColl')]
+attach_stats = host_source[host_source.index('static void eicAttachAsyncStats'):
+                           host_source.index('struct EicContext {')]
 host_prelude = r'''
 #include <cassert>
 #include <climits>
@@ -291,3 +314,392 @@ with tempfile.TemporaryDirectory(prefix='eic-va-reg-test-') as tmp:
     subprocess.run(['c++', '-std=c++14', '-Wall', '-Wextra', '-Werror', '-I', str(root / 'src/include'),
                     str(path), '-o', str(binary)], check=True)
     subprocess.run([str(binary)], check=True)
+
+async_prelude = r'''
+#include <cassert>
+#include <cstdio>
+struct ncclIbStats { int fatalErrorCount; };
+struct ibv_qp { void* qp_context; };
+struct ibv_cq { void* cq_context; };
+struct pcclEicQpContext { int alloc_type; };
+struct pcclEicCqContext { int alloc_type; };
+struct EicQp {
+  ibv_qp* qp;
+  ibv_cq* sendCq;
+  ibv_cq* recvCq;
+  pcclEicQpContext qpContext{};
+  pcclEicCqContext sendCqContext{};
+  pcclEicCqContext recvCqContext{};
+  ncclIbStats qpStats{};
+  ncclIbStats sendCqStats{};
+  ncclIbStats recvCqStats{};
+};
+'''
+async_tests = r'''
+int main() {
+  ibv_qp qp{};
+  ibv_cq sendCq{}, recvCq{};
+  EicQp out{&qp, &sendCq, &recvCq};
+  out.qpContext.alloc_type = out.sendCqContext.alloc_type = out.recvCqContext.alloc_type = 4;
+  eicAttachAsyncStats(out);
+  assert(qp.qp_context == &out.qpStats);
+  assert(sendCq.cq_context == &out.sendCqStats && recvCq.cq_context == &out.recvCqStats);
+  __atomic_fetch_add(&static_cast<ncclIbStats*>(qp.qp_context)->fatalErrorCount, 1, __ATOMIC_RELAXED);
+  __atomic_fetch_add(&static_cast<ncclIbStats*>(sendCq.cq_context)->fatalErrorCount, 1, __ATOMIC_RELAXED);
+  __atomic_fetch_add(&static_cast<ncclIbStats*>(recvCq.cq_context)->fatalErrorCount, 1, __ATOMIC_RELAXED);
+  assert(out.qpStats.fatalErrorCount == 1 && out.sendCqStats.fatalErrorCount == 1);
+  assert(out.recvCqStats.fatalErrorCount == 1);
+  assert(out.qpContext.alloc_type == 4 && out.sendCqContext.alloc_type == 4);
+  assert(out.recvCqContext.alloc_type == 4);
+  puts("EIC_ASYNC_CONTEXT_PASS stats_without_provider_context_corruption");
+}
+'''
+with tempfile.TemporaryDirectory(prefix='eic-async-context-test-') as tmp:
+    path = pathlib.Path(tmp) / 'test.cc'
+    path.write_text(async_prelude + attach_stats + async_tests)
+    binary = path.with_suffix('')
+    subprocess.run(['c++', '-std=c++14', '-Wall', '-Wextra', '-Werror', str(path), '-o', str(binary)], check=True)
+    subprocess.run([str(binary)], check=True)
+
+doorbell_prelude = r'''
+#include <cassert>
+#include <cstdint>
+#include <cstdio>
+#include <vector>
+#include "pccl_device/gin/eic/gin_eic_device_host_common.h"
+#define PCCL_DEVICE_INLINE inline
+static bool mmioNeedsFence = false;
+static pcclxGinEicQpSink* activeSink = nullptr;
+static void (*onBusy)() = nullptr;
+static std::vector<uint64_t> rings;
+int blockFences = 0;
+int deviceFences = 0;
+void __threadfence_block() { ++blockFences; }
+void __threadfence() { ++deviceFences; mmioNeedsFence = false; }
+void atomicExch(int* ptr, int value) { assert(!mmioNeedsFence); *ptr = value; }
+void membar() { __threadfence(); }
+namespace pccl { namespace utility { int lane() { return 17; } } }
+uint32_t __activemask() { return 1u << pccl::utility::lane(); }
+uint32_t __ballot_sync(uint32_t mask, bool vote) { assert(mask == __activemask()); return vote ? mask : 0; }
+bool __any_sync(uint32_t mask, bool vote) { return __ballot_sync(mask, vote) != 0; }
+int __ffs(uint32_t mask) { return __builtin_ffs(static_cast<int>(mask)); }
+namespace hggc {
+enum thread_scope { thread_scope_device };
+enum memory_order { memory_order_relaxed };
+template<typename T, thread_scope> struct atomic_ref {
+  T& word;
+  explicit atomic_ref(T& w) : word(w) {}
+  T load(memory_order) const { return word; }
+};
+}
+template <typename T> T atomicRead(T* ptr) { return *ptr; }
+int atomicCAS(int* ptr, int expected, int value) {
+  int old = *ptr;
+  if (old == expected) *ptr = value;
+  else if (onBusy != nullptr) onBusy();
+  return old;
+}
+unsigned long long atomicMax(unsigned long long* ptr, unsigned long long value) {
+  if (activeSink != nullptr && ptr == &activeSink->acknowledged) {
+    assert(!mmioNeedsFence && !rings.empty() && rings.back() >= value);
+  }
+  unsigned long long old = *ptr;
+  if (value > old) *ptr = value;
+  return old;
+}
+void eicRingDb(pcclxGinEicQp*, uint64_t next) { rings.push_back(next); mmioNeedsFence = true; }
+'''
+doorbell_tests = r'''
+int main() {
+  uint64_t ready = 0, producer = 0;
+  int lock = 0;
+  pcclxGinEicQp qp{};
+  pcclxGinEicQpSink sink{};
+  qp.readyHead = &ready;
+  qp.prodIdx = &producer;
+  qp.postLock = &lock;
+  qp.sinkAddr = reinterpret_cast<uintptr_t>(&sink);
+  activeSink = &sink;
+  eicTryRingPendingDb(&qp);
+  assert(rings.empty());
+  ready = 2;
+  eicTryRingPendingDb(&qp);
+  assert((rings == std::vector<uint64_t>{2}) && producer == 2 && lock == 0);
+  eicAdvanceSqDoorbell(&qp, 2);
+  assert(rings.size() == 1);
+  ready = 4;
+  lock = 1;
+  eicTryRingPendingDb(&qp);
+  assert(rings.size() == 1 && producer == 2);
+  lock = 0;
+  eicTryRingPendingDb(&qp);
+  assert((rings == std::vector<uint64_t>{2, 4}) && producer == 4);
+  ready = producer = 6;
+  eicTryRingPendingDb(&qp);
+  assert(rings.size() == 2);
+  ready = 7;
+  blockFences = deviceFences = 0;
+  eicTryRingPendingDb<true>(&qp);
+  // CTA scope for the software acquisition, device scope after the MMIO.
+  assert(blockFences == 1 && deviceFences == 1 && producer == 7 && lock == 0);
+  ready = 8;
+  blockFences = deviceFences = 0;
+  eicTryRingPendingDb<false>(&qp);
+  assert(blockFences == 0 && deviceFences == 2 && producer == 8 && lock == 0);
+
+  // The owner published 12 but has not issued its MMIO. Advertise 6 while it
+  // is paused, then return after its physical acknowledgement, still under lock.
+  producer = 12;
+  ready = 48;
+  lock = 1;
+  static int attempts = 0;
+  onBusy = [] {
+    assert(++attempts <= 2);
+    if (attempts == 2) {
+      assert(activeSink->requested == 6 && activeSink->acknowledged == 0);
+      eicRingDb(nullptr, 12);
+      membar();
+      atomicMax(&activeSink->acknowledged, 12);
+    }
+  };
+  eicRingSharedSqDb(&qp, 6);
+  assert(attempts == 2 && lock == 1 && rings.back() == 12);
+  onBusy = nullptr;
+  atomicExch(&lock, 0);
+  sink.requested = 32;
+  eicRingSharedSqDb(&qp, 24);
+  assert(producer == 32 && sink.acknowledged == 32 && rings.back() == 32);
+  const size_t count = rings.size();
+  eicRingSharedSqDb(&qp, 20);
+  assert(rings.size() == count && sink.acknowledged == 32);
+  eicRingSqDbSerialized<true>(&qp, 40);
+  assert(producer == 40 && sink.acknowledged == 32);
+  eicTryRingPendingDb(&qp);
+  assert(producer == 48 && rings.back() == 48 && lock == 0);
+  puts("EIC_CREDIT_DOORBELL_PASS retry_only_new_frontier acknowledged_mmio deferred_suffix");
+}
+'''
+with tempfile.TemporaryDirectory(prefix='eic-credit-doorbell-test-') as tmp:
+    path = pathlib.Path(tmp) / 'test.cc'
+    path.write_text(doorbell_prelude + state_fence + release_lock + sq_doorbell +
+                    try_pending_doorbell + doorbell_tests)
+    binary = path.with_suffix('')
+    subprocess.run(['c++', '-std=c++14', '-Wall', '-Wextra', '-Werror', '-I', str(root / 'src/include'),
+                    str(path), '-o', str(binary)], check=True)
+    subprocess.run([str(binary)], check=True)
+
+poll_prelude = r'''
+#include <cassert>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <errno.h>
+#include "pccl_device/gin/eic/gin_eic_hw.h"
+#define PCCL_DEVICE_INLINE inline
+struct pcclxGinEicQp {
+  int* pollLock;
+  uint64_t* consIdx;
+  uint64_t* cqTail;
+  void* cqCqe;
+  uint32_t ncqes;
+  int* postLock;
+  uint64_t* prodIdx;
+};
+uint32_t __activemask() { return 1; }
+uint32_t __match_any_sync(uint32_t mask, unsigned long long) { return mask; }
+int __ffs(uint32_t value) { return value ? 1 : 0; }
+bool __any_sync(uint32_t, bool value) { return value; }
+uint32_t __ballot_sync(uint32_t, bool value) { return value ? 1u : 0u; }
+template <typename T> T __shfl_sync(uint32_t, T value, int) { return value; }
+namespace pccl { namespace utility {
+int lane() { return 0; }
+bool testAbort(uint32_t* abortFlag, uint32_t&) { return abortFlag && *abortFlag; }
+}}
+template <typename T> T atomicRead(T* ptr) { return *ptr; }
+int atomicCAS(int* ptr, int expected, int value) {
+  int old = *ptr;
+  if (old == expected) *ptr = value;
+  return old;
+}
+unsigned long long atomicCAS(unsigned long long* ptr, unsigned long long expected,
+                             unsigned long long value) {
+  unsigned long long old = *ptr;
+  if (old == expected) *ptr = value;
+  return old;
+}
+unsigned long long atomicMax(unsigned long long* ptr, unsigned long long value) {
+  unsigned long long old = *ptr;
+  if (value > old) *ptr = value;
+  return old;
+}
+template <bool ctaShared> void qpStateFence() {}
+void membar() {}
+int systemFences = 0;
+void __threadfence_system() { systemFences++; }
+template <bool ctaShared = false> void lockRelease(int* lock) { *lock = 0; }
+int eicNextWarpIssuer(uint32_t mask, bool candidate, unsigned&) {
+  return candidate ? __ffs(mask) - 1 : -1;
+}
+int refreshes = 0, notifications = 0, delayedScans = 0;
+uint64_t deferredReady = 0;
+bool delayedCredit = false;
+template <bool ctaShared> void eicTryRingPendingDb(pcclxGinEicQp* qp) {
+  refreshes++;
+  if (deferredReady > *qp->prodIdx) {
+    *qp->prodIdx = deferredReady;
+    notifications++;
+  }
+}
+int readyReads = 0;
+bool readyCqe = false;
+#define eicCqeReady decodeRingCqe
+''' + cq_decoder + r'''
+#undef eicCqeReady
+bool eicCqeReady(pcclxGinEicQp* qp, uint64_t index, fic2_soe_hw_cqe** out) {
+  if (qp->cqCqe) return decodeRingCqe(qp, index, out);
+  if (delayedCredit && *qp->prodIdx == 0) {
+    assert(++delayedScans <= 2);
+    if (delayedScans == 2) deferredReady = 1;
+    return false;
+  }
+  if (!readyCqe) return false;
+  static fic2_soe_hw_cqe good{};
+  *out = &good;
+  assert(++readyReads <= 4);
+  if (readyReads == 4) *qp->postLock = 0;
+  return true;
+}
+void eicUpdateCqDb(pcclxGinEicQp*, uint64_t) {}
+'''
+poll_tests = r'''
+template <bool ctaShared>
+void testCreditBatch() {
+  constexpr uint64_t first = 65534; // Cross both the physical ring and 16-bit request ID wrap.
+  constexpr unsigned batchLimit = ctaShared ? 8 : 16;
+  constexpr unsigned cqSlots = 128;
+  fic2_soe_hw_cqe cq[cqSlots];
+  uint64_t completed, tail, submitted;
+  int pollLock = 0, postLock = 0;
+  pcclxGinEicQp qp{&pollLock, &completed, &tail, cq, cqSlots, &postLock, &submitted};
+  auto reset = [&]() {
+    memset(cq, 0xff, sizeof(cq));
+    completed = first;
+    tail = first * PCCLX_EIC_EP_NUM;
+    submitted = first + batchLimit + 2;
+    for (uint64_t ticket = first; ticket < submitted; ++ticket) {
+      uint64_t pos = ticket * PCCLX_EIC_EP_NUM;
+      auto& c = cq[pos % qp.ncqes];
+      c.raw = 0;
+      auto* raw = reinterpret_cast<uint8_t*>(&c);
+      raw[4] = uint8_t(ticket);
+      raw[5] = uint8_t(ticket >> 8);
+      c.opcode = (ticket & 1) ? FIC2_SOE_WC_READ : FIC2_SOE_WC_WRITE;
+      c.own = uint8_t(1 ^ ((pos / qp.ncqes) & 1));
+      cq[(pos + 1) % qp.ncqes].own = c.own;
+    }
+  };
+  auto expect = [&](unsigned count, bool credit) {
+    int before = systemFences;
+    assert(eicPollCqAt<ctaShared>(&qp, first, nullptr, credit) == 0);
+    assert(completed == first + count && tail == completed * PCCLX_EIC_EP_NUM);
+    assert(systemFences == before + 1);
+    assert(eicPollCqAt<ctaShared>(&qp, completed - 1, nullptr) == 0 && systemFences == before + 2);
+  };
+  reset();
+  expect(batchLimit, true);
+  reset();
+  auto& last = cq[((first + batchLimit - 1) * PCCLX_EIC_EP_NUM) % qp.ncqes];
+  last.raw = 0x40;
+  expect(batchLimit - 1, true);
+  assert(eicPollCqAt<ctaShared>(&qp, first + batchLimit - 1, nullptr, true) == -EIO);
+  assert(completed == first + batchLimit - 1 && tail == completed * PCCLX_EIC_EP_NUM);
+  reset();
+  expect(1, false);
+  reset();
+  submitted = first + 3;
+  expect(3, true);
+  reset();
+  auto& third = cq[((first + 2) * PCCLX_EIC_EP_NUM) % qp.ncqes];
+  third.raw = 0x40;
+  expect(2, true);
+  assert(eicPollCqAt<ctaShared>(&qp, first + 2, nullptr, true) == -EIO && completed == first + 2);
+  reset();
+  reinterpret_cast<uint8_t*>(&third)[4] ^= 1;
+  expect(2, true);
+  reset();
+  cq[((first + 1) * PCCLX_EIC_EP_NUM + 1) % qp.ncqes].own = 0xff;
+  expect(1, true);
+}
+int main() {
+  int pollLock = 0;
+  uint64_t completed = 1, cqTail = 0, producer = 1;
+  int sharedPostLock = 0;
+  pcclxGinEicQp qp{&pollLock, &completed, &cqTail, nullptr, 2, &sharedPostLock, &producer};
+  assert(eicPollCqAt(&qp, 0, nullptr, true) == 0 && refreshes == 0);
+  assert(systemFences == 1 && pollLock == 0);
+  completed = 0;
+  uint32_t abort = 1;
+  assert(eicPollCqAt(&qp, 0, &abort) == -1);
+  assert(systemFences == 1 && completed == 0 && pollLock == 0);
+  readyCqe = true;
+  sharedPostLock = 1;
+  assert(eicPollCqAt<true>(&qp, 0, nullptr, true) == 0 && refreshes == 0);
+  assert(readyReads == 4 && systemFences == 2 && completed == 1 && cqTail == 2);
+  assert(eicPollCqAt(&qp, 0, nullptr) == 0);
+  assert(readyReads == 4 && systemFences == 3);
+  completed = cqTail = producer = 0;
+  readyReads = 0;
+  delayedCredit = true;
+  assert(eicPollCqAt(&qp, 0, nullptr, true) == 0);
+  assert(delayedScans == 2 && refreshes == 3 && notifications == 1);
+  assert(producer == 1 && completed == 1 && cqTail == 2 && systemFences == 4);
+  testCreditBatch<true>();
+  testCreditBatch<false>();
+  puts("EIC_POLL_ABORT_ACQUIRE_PASS abort_and_cached_completion");
+}
+'''
+with tempfile.TemporaryDirectory(prefix='eic-poll-abort-test-') as tmp:
+    path = pathlib.Path(tmp) / 'test.cc'
+    path.write_text(poll_prelude + poll_cq + poll_tests)
+    binary = path.with_suffix('')
+    subprocess.run(['c++', '-std=c++14', '-Wall', '-Wextra', '-Werror', '-Wno-unknown-pragmas',
+                    '-I', str(root / 'src/include'),
+                    str(path), '-o', str(binary)], check=True)
+    subprocess.run([str(binary)], check=True)
+
+macro_compat = r'''
+#define MAX_INLINE_DATA 128
+#define MAX_SEND_SGE 16
+#define MAX_RECV_SGE 4
+#define PKT_LIMITE_WRITE 32
+#define CID_OFFSET 123
+#define QP_OFFSET 7
+#define EIC_GDA 1
+#define EIC_EP_NUM 8
+#define EP_DEVICE_ASSERT(cond) ((void)(cond))
+#include "pccl_device/gin/eic/gin_eic_hw.h"
+#if MAX_INLINE_DATA != 128 || MAX_SEND_SGE != 16 || MAX_RECV_SGE != 4
+#error "application SGE macros were modified"
+#endif
+#if PKT_LIMITE_WRITE != 32 || CID_OFFSET != 123 || QP_OFFSET != 7
+#error "application offset macros were modified"
+#endif
+#if EIC_GDA != 1 || EIC_EP_NUM != 8
+#error "application EIC macros were modified"
+#endif
+#if PCCLX_EIC_MAX_INLINE_DATA != 96 || PCCLX_EIC_MAX_SEND_SGE != 8
+#error "EIC inline/SGE ABI changed"
+#endif
+#if PCCLX_EIC_CID_OFFSET != 65536 || PCCLX_EIC_EP_NUM != 2
+#error "EIC queue ABI changed"
+#endif
+int main() { return 0; }
+'''
+with tempfile.TemporaryDirectory(prefix='eic-macro-compat-test-') as tmp:
+    path = pathlib.Path(tmp) / 'test.cc'
+    path.write_text(macro_compat)
+    binary = path.with_suffix('')
+    subprocess.run(['c++', '-std=c++14', '-Wall', '-Wextra', '-Werror', '-I', str(root / 'src/include'),
+                    str(path), '-o', str(binary)], check=True)
+    subprocess.run([str(binary)], check=True)
+    print('EIC_MACRO_COMPAT_PASS application_definitions_preserved')

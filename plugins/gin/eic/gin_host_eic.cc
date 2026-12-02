@@ -230,6 +230,9 @@ struct EicQp {
   struct pcclEicQpContext qpContext = {};
   struct pcclEicCqContext sendCqContext = {};
   struct pcclEicCqContext recvCqContext = {};
+  ncclIbStats qpStats = {};
+  ncclIbStats sendCqStats = {};
+  ncclIbStats recvCqStats = {};
   void* sqBase = nullptr;
   void* rqBase = nullptr;
   void* sendCqBase = nullptr;
@@ -244,6 +247,12 @@ struct EicQp {
   size_t rqLength = 0;
   size_t cqLength = 0;
 };
+
+static void eicAttachAsyncStats(EicQp& out) {
+  out.qp->qp_context = &out.qpStats;
+  out.sendCq->cq_context = &out.sendCqStats;
+  out.recvCq->cq_context = &out.recvCqStats;
+}
 
 struct EicContext {
   EicCollComm* comm = nullptr;
@@ -309,6 +318,7 @@ static ncclResult_t eicCreateQp(EicContext* context, EicQp* out) {
   out->sendCq = context->functions->createCq(
     context->comm->net->ib.context, numCqe, &out->sendCqContext, nullptr, 0);
   if (out->sendCq == nullptr) return ncclSystemError;
+  out->sendCq->cq_context = &out->sendCqStats;
 
   out->recvCqContext.alloc_type = PCCL_EIC_ALLOC_GPU;
   out->recvCqContext.addr = out->recvCqBuffer;
@@ -316,6 +326,7 @@ static ncclResult_t eicCreateQp(EicContext* context, EicQp* out) {
   out->recvCq = context->functions->createCq(
     context->comm->net->ib.context, numCqe, &out->recvCqContext, nullptr, 0);
   if (out->recvCq == nullptr) return ncclSystemError;
+  out->recvCq->cq_context = &out->recvCqStats;
 
   struct ibv_qp_init_attr init = {};
   init.send_cq = out->sendCq;
@@ -332,6 +343,7 @@ static ncclResult_t eicCreateQp(EicContext* context, EicQp* out) {
   out->qpContext.rq_len = out->rqLength;
   init.qp_context = &out->qpContext;
   NCCLCHECK(wrap_ibv_create_qp(&out->qp, context->comm->net->ib.pd, &init));
+  eicAttachAsyncStats(*out);
 
   NCCLCHECK(directMapMmio(out->qpContext.sq_tail_reg, &out->sqDoorbellGpu));
   NCCLCHECK(directMapMmio(out->sendCqContext.cq_tail_reg, &out->cqDoorbellGpu));
@@ -483,7 +495,7 @@ static ncclResult_t eicExportContext(EicContext* context) {
   const size_t issueQps = size_t(context->nContexts) * net->nranks;
   constexpr size_t stateSlots = 5;
   constexpr size_t lockSlots = 2;
-  constexpr size_t sinkSlotBytes = 64;
+  constexpr size_t sinkSlotBytes = sizeof(pcclxGinEicQpSink);
   const size_t sinkBytes = issueQps * sinkSlotBytes;
   if (sinkBytes > pcclxGinEicMrSegmentBytes) return ncclInvalidArgument;
 
@@ -761,8 +773,15 @@ ncclResult_t ncclGinEicQueryLastError(void* ginCtx, bool* hasError) {
   ctx->lastErrorQueryTime = now;
   const int count = ctx->nContexts * (ctx->comm->net->nranks + 1);
   for (int i = 0; i < count; i++) {
-    auto* qp = ctx->mainQps[i].qp;
+    auto& mainQp = ctx->mainQps[i];
+    auto* qp = mainQp.qp;
     if (qp == nullptr) continue;
+    if (__atomic_load_n(&mainQp.qpStats.fatalErrorCount, __ATOMIC_RELAXED) ||
+        __atomic_load_n(&mainQp.sendCqStats.fatalErrorCount, __ATOMIC_RELAXED) ||
+        __atomic_load_n(&mainQp.recvCqStats.fatalErrorCount, __ATOMIC_RELAXED)) {
+      *hasError = true;
+      break;
+    }
     // Modern verbs may fill the public rate_limit tail even for a state query.
     struct { struct ibv_qp_attr attr; uint32_t rateLimit; } state{};
     struct ibv_qp_init_attr init{};

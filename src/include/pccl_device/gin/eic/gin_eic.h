@@ -8,6 +8,8 @@
 #ifndef _PCCLX_DEVICE_GIN_EIC_H_
 #define _PCCLX_DEVICE_GIN_EIC_H_
 
+#include <errno.h>
+
 #include "gin_eic_device_host_common.h"
 #include "gin_eic_hw.h"
 
@@ -20,7 +22,13 @@ namespace eic {
 // this NIC are volatile load/store plus __threadfence. Anything stronger (e.g.
 // system-scoped atomic_ref) risks emitting an instruction the NIC BAR cannot
 // service when the target is a mapped doorbell register.
-PCCL_DEVICE_INLINE void mfence() { __threadfence_block(); }
+// The caller supplies the QP sharing mode for this operation. Only the
+// ordering between software issuers can be narrowed to the owning CTA.
+template <bool ctaShared = false>
+PCCL_DEVICE_INLINE void qpStateFence() {
+  if (ctaShared) __threadfence_block();
+  else __threadfence();
+}
 // NIC-visibility fence on the WQE->doorbell path. sailSHMEM's IBGDA_MEMBAR uses
 // __threadfence() when the NIC buffers live in GPU memory, which is our case
 // (SQ/CQ are device allocations), so device scope matches the reference.
@@ -42,8 +50,9 @@ PCCL_DEVICE_INLINE T atomicRead(T *ptr) {
   return *(volatile T *)ptr;
 }
 
+template <bool ctaShared = false>
 PCCL_DEVICE_INLINE void lockRelease(int *lock) {
-  mfence();
+  qpStateFence<ctaShared>();
   atomicExch(lock, 0);
 }
 
@@ -94,12 +103,12 @@ PCCL_DEVICE_INLINE void eicFillCommon(pcclxGinEicQp* qp,
   sqe->opcode = opcode;
   sqe->req_id = (__be16)index;
   sqe->debug_order_id = (__be16)index;
-  sqe->local_cid = qp->qpn + CID_OFFSET;
+  sqe->local_cid = qp->qpn + PCCLX_EIC_CID_OFFSET;
   sqe->remote_vir_addr = remoteAddr;
   sqe->remote_mr_key = remoteKey;
   // SE enables the normal EIC send processing/completion path. CE remains
-  // enabled because FIC2_HW_DISABLE_CE is intentionally not set.
-  sqe->se = FIC2_HW_ENABLE_SE;
+  // enabled because PCCLX_EIC_HW_DISABLE_CE is intentionally not set.
+  sqe->se = PCCLX_EIC_HW_ENABLE_SE;
 }
 
 PCCL_DEVICE_INLINE void eicWriteRdmaWqe(
@@ -110,7 +119,7 @@ PCCL_DEVICE_INLINE void eicWriteRdmaWqe(
   eicFillCommon(qp, &sqe, index,
                 write ? FIC2_SOE_WR_WRITE : FIC2_SOE_WR_READ,
                 remoteAddr, remoteKey);
-  sqe.ctrl = FIC2_SQE_FLAG_SGE;
+  sqe.ctrl = PCCLX_EIC_SQE_FLAG_SGE;
   sqe.sg_num = 1;
   sqe.sge[0].addr = localAddr;
   sqe.sge[0].key_hi = (localKey >> 16) & 1;
@@ -125,7 +134,7 @@ PCCL_DEVICE_INLINE void eicWriteInlineWqe(
   fic2_soe_hw_sqe sqe = {};
   eicFillCommon(qp, &sqe, index, FIC2_SOE_WR_WRITE,
                 remoteAddr, remoteKey);
-  sqe.ctrl = FIC2_SQE_FLAG_INLINE_DATA;
+  sqe.ctrl = PCCLX_EIC_SQE_FLAG_INLINE_DATA;
   sqe.inline_len = (uint8_t)bytes;
   const uint8_t* src = (const uint8_t*)value;
   for (uint32_t i = 0; i < bytes; i++) sqe.data[i] = src[i];
@@ -138,12 +147,12 @@ PCCL_DEVICE_INLINE void eicWriteAtomicAddWqe(
   fic2_soe_hw_sqe sqe = {};
   eicFillCommon(qp, &sqe, index, FIC2_SOE_WR_NOFETCH_ADD,
                 remoteAddr, remoteKey);
-  sqe.ctrl = FIC2_SQE_FLAG_INLINE_DATA;
-  sqe.inline_len = MAX_INLINE_DATA;
+  sqe.ctrl = PCCLX_EIC_SQE_FLAG_INLINE_DATA;
+  sqe.inline_len = PCCLX_EIC_MAX_INLINE_DATA;
   sqe.atomic.inline_mode.data.atomic_8B.swap_and = addValue;
   // libfic2 still describes the response SGE for NOFETCH_ADD. The value is
   // discarded in PCCL, so every QP owns an independent registered sink slot.
-  sqe.atomic.inline_mode.resp.len = sizeof(uint64_t);
+  sqe.atomic.inline_mode.resp.len = sizeof(pcclxGinEicQpSink::atomicResponse);
   sqe.atomic.inline_mode.resp.addr = qp->sinkAddr;
   sqe.atomic.inline_mode.resp.key_hi = (qp->sinkLkey >> 16) & 1;
   sqe.atomic.inline_mode.resp.key_lo = qp->sinkLkey & 0xffff;
@@ -163,6 +172,11 @@ PCCL_DEVICE_INLINE void eicUpdateCqDb(pcclxGinEicQp* qp,
   storeRelease((uint32_t*)qp->cqDoorbell, value);
 }
 
+PCCL_DEVICE_INLINE uint64_t eicReadSqFrontier(unsigned long long& word) {
+  return hggc::atomic_ref<unsigned long long, hggc::thread_scope_device>(word)
+      .load(hggc::memory_order_relaxed);
+}
+
 // MMIO writes from different issuing lanes are emitted one at a time. Keep all
 // participants in the vote until completion, including under --no-simt. The
 // cursor lets other QPs progress when one QP's lock or completion is pending.
@@ -176,8 +190,19 @@ PCCL_DEVICE_INLINE int eicNextWarpIssuer(uint32_t mask, bool candidate,
   return issuer;
 }
 
+template <bool ctaShared = false>
+PCCL_DEVICE_INLINE void eicAdvanceSqDoorbell(pcclxGinEicQp* qp, uint64_t next) {
+  qpStateFence<ctaShared>();
+  uint64_t old = atomicMax((unsigned long long*)qp->prodIdx,
+                           (unsigned long long)next);
+  if (next > old) {
+    eicRingDb(qp, next);
+  }
+}
+
 // Locks protect each QP's producer/MMIO ordering across warps. Release inside
 // the retry loop so no successful lane holds a lock across another warp vote.
+template <bool ctaShared = false>
 PCCL_DEVICE_INLINE void eicRingSqDbSerialized(pcclxGinEicQp* qp,
                                              uint64_t next) {
   uint32_t mask = __activemask();
@@ -187,15 +212,47 @@ PCCL_DEVICE_INLINE void eicRingSqDbSerialized(pcclxGinEicQp* qp,
   while (__any_sync(mask, pending)) {
     int issuer = eicNextWarpIssuer(mask, pending, cursor);
     if (pending && lane == issuer && atomicCAS(qp->postLock, 0, 1) == 0) {
-      mfence();
-      uint64_t old = atomicMax((unsigned long long*)qp->prodIdx,
-                               (unsigned long long)next);
-      if (next > old) {
-        membar();
-        eicRingDb(qp, next);
-      }
+      eicAdvanceSqDoorbell<ctaShared>(qp, next);
+      // Order MMIO from this issuer before another can ring the doorbell.
       lockRelease(qp->postLock);
       pending = false;
+    }
+  }
+}
+
+// Shared submitters advertise only explicit targets. A flush can still use
+// the ordinary serialized path and leave this confirmed prefix conservative.
+PCCL_DEVICE_INLINE void eicRingSharedSqDb(pcclxGinEicQp* qp, uint64_t next) {
+  const uint32_t mask = __activemask();
+  const int lane = pccl::utility::lane();
+  unsigned cursor = 0;
+  bool pending = true;
+  bool advertised = false;
+  auto* sink = reinterpret_cast<pcclxGinEicQpSink*>(qp->sinkAddr);
+  while (__any_sync(mask, pending)) {
+    int issuer = eicNextWarpIssuer(mask, pending, cursor);
+    if (pending && lane == issuer) {
+      if (atomicCAS(qp->postLock, 0, 1) == 0) {
+        uint64_t target = next;
+        uint64_t requested = eicReadSqFrontier(sink->requested);
+        // eicAdvanceSqDoorbell acquires at device scope before it publishes
+        // the producer, including when taking another submitter's target.
+        if (requested > next && requested <= atomicRead(qp->readyHead)) target = requested;
+        eicAdvanceSqDoorbell(qp, target);
+        // Order MMIO before confirming the prefix or releasing postLock. Lock
+        // acquisition order may differ from ticket order, so use a monotonic ack.
+        membar();
+        atomicMax(&sink->acknowledged, (unsigned long long)target);
+        atomicExch(qp->postLock, 0);
+        pending = false;
+      } else if (eicReadSqFrontier(sink->acknowledged) >= next) {
+        membar();
+        pending = false;
+      } else if (!advertised) {
+        membar();
+        atomicMax(&sink->requested, (unsigned long long)next);
+        advertised = true;
+      }
     }
   }
 }
@@ -209,7 +266,7 @@ PCCL_DEVICE_INLINE void eicRingCqDbSerialized(pcclxGinEicQp* qp,
   while (__any_sync(mask, pending)) {
     int issuer = eicNextWarpIssuer(mask, pending, cursor);
     if (pending && lane == issuer && atomicCAS(qp->postLock, 0, 1) == 0) {
-      mfence();
+      qpStateFence<>();
       eicUpdateCqDb(qp, tail);
       lockRelease(qp->postLock);
       pending = false;
@@ -217,6 +274,7 @@ PCCL_DEVICE_INLINE void eicRingCqDbSerialized(pcclxGinEicQp* qp,
   }
 }
 
+template <bool ctaShared = false>
 PCCL_DEVICE_INLINE void eicSubmit(pcclxGinEicQp* qp, uint64_t base,
                                   uint64_t end, bool ringDb) {
   uint64_t next = end + 1;
@@ -228,16 +286,30 @@ PCCL_DEVICE_INLINE void eicSubmit(pcclxGinEicQp* qp, uint64_t base,
                    (unsigned long long)next) !=
          (unsigned long long)base)
     continue;
-  mfence();
   if (!ringDb) return;
+  // Only a ringing publisher must acquire earlier batches before the doorbell.
+  qpStateFence<ctaShared>();
 
-  eicRingSqDbSerialized(qp, next);
+  if (ctaShared) eicRingSqDbSerialized<true>(qp, next);
+  else eicRingSharedSqDb(qp, next);
 }
 
+template <bool ctaShared = false>
 PCCL_DEVICE_INLINE void eicRingPendingDb(pcclxGinEicQp* qp) {
   uint64_t ready = atomicRead(qp->readyHead);
   if (ready == atomicRead(qp->prodIdx)) return;
-  eicRingSqDbSerialized(qp, ready);
+  eicRingSqDbSerialized<ctaShared>(qp, ready);
+}
+
+// Avoid nested warp votes while siblings participate in the CQ polling protocol.
+template <bool ctaShared = false>
+PCCL_DEVICE_INLINE void eicTryRingPendingDb(pcclxGinEicQp* qp) {
+  uint64_t ready = atomicRead(qp->readyHead);
+  if (ready <= atomicRead(qp->prodIdx)) return;
+  if (atomicCAS(qp->postLock, 0, 1) != 0) return;
+  ready = atomicRead(qp->readyHead);
+  eicAdvanceSqDoorbell<ctaShared>(qp, ready);
+  lockRelease(qp->postLock);
 }
 
 PCCL_DEVICE_INLINE bool eicCqeSingleEp(uint8_t opcode) {
@@ -245,6 +317,11 @@ PCCL_DEVICE_INLINE bool eicCqeSingleEp(uint8_t opcode) {
          opcode == FIC2_SOE_WC_SEND_WITH_IMM ||
          opcode == FIC2_SOE_WC_WRITE ||
          opcode == FIC2_SOE_WC_WRITE_WITH_IMM;
+}
+
+PCCL_DEVICE_INLINE uint8_t eicCqeStatus(fic2_soe_hw_cqe* cqe) {
+  // The first wire byte is the status, independent of the alignment of raw.
+  return atomicRead(reinterpret_cast<uint8_t*>(cqe));
 }
 
 PCCL_DEVICE_INLINE uint16_t eicCqeReqId(fic2_soe_hw_cqe* cqe) {
@@ -276,8 +353,9 @@ PCCL_DEVICE_INLINE bool eicCqeReady(pcclxGinEicQp* qp,
 // different QPs independently, so each QP serialises its own CQ scan while SQ
 // issue remains concurrent. This follows lib_rpm's backward scan and advances
 // the hardware consumer to the newest ready pair found in the scan window.
+template <bool ctaShared = false>
 PCCL_DEVICE_INLINE int eicPollCqAt(pcclxGinEicQp* qp, uint64_t index,
-                                   uint32_t* abortFlag) {
+                                   uint32_t* abortFlag, bool refreshPending = false) {
   using pccl::utility::testAbort;
   uint32_t steps = 0;
   uint32_t mask = __activemask();
@@ -295,7 +373,8 @@ PCCL_DEVICE_INLINE int eicPollCqAt(pcclxGinEicQp* qp, uint64_t index,
   index = target;
   bool pending = true;
   int result = 0;
-  const uint64_t targetEnd = (index + 1) * EIC_EP_NUM;
+  uint64_t acquiredEnd = 0;
+  const uint64_t targetEnd = (index + 1) * PCCLX_EIC_EP_NUM;
   const uint16_t targetReq = (uint16_t)index;
   unsigned pollCursor = 0;
   #pragma unroll 1
@@ -303,44 +382,67 @@ PCCL_DEVICE_INLINE int eicPollCqAt(pcclxGinEicQp* qp, uint64_t index,
     int pollIssuer = eicNextWarpIssuer(mask, pending && pollingLane, pollCursor);
     bool aborted = pending && abortFlag && testAbort(abortFlag, steps);
     uint32_t aborts = __ballot_sync(mask, aborted);
-    if (group & aborts) {
+    const bool groupAborted = (group & aborts) != 0;
+    const bool completed = !groupAborted && pending && pollingLane && atomicRead(qp->consIdx) > index;
+    const bool issuePoll = !groupAborted && !completed && pccl::utility::lane() == pollIssuer;
+    // prodIdx is exclusive. A doorbell already covering the target can still
+    // be in flight under postLock. Only an uncovered target needs a refresh.
+    if (refreshPending && issuePoll && atomicRead(qp->prodIdx) <= index)
+      eicTryRingPendingDb<ctaShared>(qp);
+    if (groupAborted) {
       result = -1;
       pending = false;
-    } else if (pending && pollingLane && atomicRead(qp->consIdx) > index) {
+    } else if (completed) {
       // A waiter for future credit can repeatedly win pollLock. A completed
       // issuer must still be able to publish the WQEs that waiter needs, so
       // observe the monotonic completion frontier without competing for it.
       pending = false;
-    } else if (pending && pollingLane && pccl::utility::lane() == pollIssuer &&
-               atomicCAS(qp->pollLock, 0, 1) == 0) {
-      mfence();
+    } else if (issuePoll && atomicCAS(qp->pollLock, 0, 1) == 0) {
+      qpStateFence<ctaShared>();
       if (atomicRead(qp->consIdx) > index) {
         pending = false;
       } else {
         uint64_t oldTail = atomicRead(qp->cqTail);
         uint64_t scanBegin = targetEnd > qp->ncqes ? targetEnd - qp->ncqes : 0;
         if (scanBegin < oldTail) scanBegin = oldTail;
-        scanBegin = (scanBegin + EIC_EP_NUM - 1) & ~(uint64_t)(EIC_EP_NUM - 1);
+        scanBegin = (scanBegin + PCCLX_EIC_EP_NUM - 1) & ~(uint64_t)(PCCLX_EIC_EP_NUM - 1);
         bool sawReady = false;
         bool found = false;
         bool failed = false;
         uint64_t newestTail = oldTail;
+        uint64_t completedEnd = index + 1;
 
         for (uint64_t scan = targetEnd; scan > scanBegin;) {
-          scan -= EIC_EP_NUM;
+          scan -= PCCLX_EIC_EP_NUM;
           fic2_soe_hw_cqe* cqe = nullptr;
           if (!eicCqeReady(qp, scan, &cqe)) continue;
-          uint8_t status = atomicRead((uint8_t*)&cqe->raw);
+          uint8_t status = eicCqeStatus(cqe);
           if (status != EIC_SOE_CQE_SUCCESS) {
             failed = true;
             break;
           }
           if (!sawReady) {
-            newestTail = scan + EIC_EP_NUM;
+            newestTail = scan + PCCLX_EIC_EP_NUM;
             sawReady = true;
           }
           if (eicCqeReqId(cqe) == targetReq) {
             found = true;
+            // Under credit pressure adjacent submitted WQEs may already be
+            // complete. Reclaim only a consecutive prefix at its expected CQ
+            // positions, stopping before any gap, unexpected ID, or error.
+            if (refreshPending && scan + PCCLX_EIC_EP_NUM == targetEnd) {
+              constexpr int maxCreditBatch = ctaShared ? 8 : 16;
+              const uint64_t posted = atomicRead(qp->prodIdx);
+              #pragma unroll 1
+              for (int count = 1; count < maxCreditBatch && completedEnd < posted; ++count) {
+                fic2_soe_hw_cqe* next = nullptr;
+                if (!eicCqeReady(qp, newestTail, &next) ||
+                    eicCqeStatus(next) != EIC_SOE_CQE_SUCCESS ||
+                    eicCqeReqId(next) != (uint16_t)completedEnd) break;
+                ++completedEnd;
+                newestTail += PCCLX_EIC_EP_NUM;
+              }
+            }
             break;
           }
         }
@@ -353,6 +455,12 @@ PCCL_DEVICE_INLINE int eicPollCqAt(pcclxGinEicQp* qp, uint64_t index,
             pending = false;
           }
         } else if (found) {
+          // A retry may observe additional completions. Acquire each extension
+          // before exposing its CQ tail or software completion frontier.
+          if (acquiredEnd < completedEnd) {
+            __threadfence_system();
+            acquiredEnd = completedEnd;
+          }
           // A scan now releases pollLock even while its target is pending.
           // Do not consume older CQEs without retiring their WQEs: another
           // waiter may still need them before this target completes.
@@ -365,20 +473,20 @@ PCCL_DEVICE_INLINE int eicPollCqAt(pcclxGinEicQp* qp, uint64_t index,
             if (atomicCAS(qp->postLock, 0, 1) != 0) {
               retired = false;
             } else {
-              mfence();
+              qpStateFence<ctaShared>();
               eicUpdateCqDb(qp, newestTail);
               atomicMax((unsigned long long*)qp->cqTail, (unsigned long long)newestTail);
               lockRelease(qp->postLock);
             }
           }
           if (retired) {
-            atomicMax((unsigned long long*)qp->consIdx, (unsigned long long)(index + 1));
-            mfence();
+            membar();
+            atomicMax((unsigned long long*)qp->consIdx, (unsigned long long)completedEnd);
             pending = false;
           }
         }
       }
-      lockRelease(qp->pollLock);
+      lockRelease<ctaShared>(qp->pollLock);
     }
     // Positive means pending, zero success, negative preserves the poll error.
     int state = __shfl_sync(group, pending ? 1 : result, leader);
@@ -388,6 +496,7 @@ PCCL_DEVICE_INLINE int eicPollCqAt(pcclxGinEicQp* qp, uint64_t index,
     // particular, a completed lane must not enter another same-warp protocol
     // while a sibling is still acquiring this QP's polling lock.
   }
+  if (result == 0 && acquiredEnd == 0) __threadfence_system();
   return result;
 }
 
@@ -400,21 +509,21 @@ PCCL_DEVICE_INLINE void eicQuiet(pcclxGinEicQp* qp,
   }
 }
 
+template <bool ctaShared = false>
 PCCL_DEVICE_INLINE bool eicEnsureSlots(
     pcclxGinEicQp* qp, uint64_t endExclusive) {
   // An EIC completion may consume two 64-byte CQ entries. Keep one WQE worth
   // of CQ capacity unused, matching lib_rpm/sailSHMEM's send-window rule, so a
   // full producer/consumer ring is never ambiguous to hardware.
   uint64_t capacity = qp->nwqes;
-  uint64_t cqCapacity = qp->ncqes / EIC_EP_NUM;
+  uint64_t cqCapacity = qp->ncqes / PCCLX_EIC_EP_NUM;
   if (cqCapacity < capacity) capacity = cqCapacity;
   if (capacity > 1) capacity--;
   uint64_t completed = atomicRead(qp->consIdx);
-  // Cached completions already grant these slots. Only pressure needs to
-  // submit a deferred batch before waiting for more credit.
+  // The credit poll submits pending prefixes, including ones published after
+  // this reservation. Cached credits need no CQ or doorbell access.
   if (endExclusive > completed && endExclusive - completed > capacity) {
-    eicRingPendingDb(qp);
-    return eicPollCqAt(qp, endExclusive - capacity - 1, nullptr) == 0;
+    return eicPollCqAt<ctaShared>(qp, endExclusive - capacity - 1, nullptr, true) == 0;
   }
   return true;
 }
@@ -472,6 +581,7 @@ PCCL_DEVICE_INLINE void releaseFence(hggc::thread_scope required, hggc::thread_s
   if (required == hggc::thread_scope_system && given > required) __threadfence_system();
 }
 
+template <bool ctaShared = false>
 PCCL_DEVICE_INLINE uint64_t postTransfer(pcclxGinEicQp* qp, const pcclxGinEicMemHandle* remoteWin,
     size_t remoteOff, const pcclxGinEicMemHandle* localWin, size_t localOff, size_t bytes,
     int peer, bool write, bool hasSignal, Segment signal, uint64_t signalValue, bool submit) {
@@ -497,18 +607,29 @@ PCCL_DEVICE_INLINE uint64_t postTransfer(pcclxGinEicQp* qp, const pcclxGinEicMem
     const uint32_t count = (chunk != 0 ? 1u : 0u) + (sendSignal ? 1u : 0u);
     if (count == 0) return ticket;
     const uint64_t base = eicReserveWqeSlots(qp, count);
-    if (!eicEnsureSlots(qp, base + count)) return UINT64_MAX;
+    if (!eicEnsureSlots<ctaShared>(qp, base + count)) return UINT64_MAX;
     if (chunk != 0)
       eicWriteRdmaWqe(qp, local.address, local.key, remote.address, remote.key,
                       static_cast<uint32_t>(chunk), base, write);
     if (sendSignal) eicWriteAtomicAddWqe(qp, signalValue, signal.address, signal.key, base + count - 1);
     ticket = base + count - 1;
-    eicSubmit(qp, base, ticket, last && submit);
+    eicSubmit<ctaShared>(qp, base, ticket, last && submit);
     bytes -= chunk;
     localOff += chunk;
     remoteOff += chunk;
   } while (bytes != 0);
   return ticket;
+}
+
+PCCL_DEVICE_INLINE uint64_t postTransfer(pcclGinCtx ctx, pcclxGinEicQp* qp,
+    const pcclxGinEicMemHandle* remoteWin, size_t remoteOff, const pcclxGinEicMemHandle* localWin,
+    size_t localOff, size_t bytes, int peer, bool write, bool hasSignal, Segment signal,
+    uint64_t signalValue, bool submit) {
+  if (ctx.resourceSharingMode == PCCL_GIN_RESOURCE_SHARING_CTA)
+    return postTransfer<true>(qp, remoteWin, remoteOff, localWin, localOff, bytes, peer,
+                              write, hasSignal, signal, signalValue, submit);
+  return postTransfer<false>(qp, remoteWin, remoteOff, localWin, localOff, bytes, peer,
+                             write, hasSignal, signal, signalValue, submit);
 }
 
 struct Request {
@@ -548,13 +669,13 @@ struct pcclGinApi_Put<PCCLX_NET_DEVICE_GIN_EIC> {
       const bool hasData = hasWins && bytes != 0;
       uint64_t ticket = UINT64_MAX;
       if (hasData || hasSignal) {
-        ticket = postTransfer(qp, static_cast<pcclxGinEicMemHandle*>(dstWin), dstOff,
+        ticket = postTransfer(ctx, qp, static_cast<pcclxGinEicMemHandle*>(dstWin), dstOff,
                      static_cast<pcclxGinEicMemHandle*>(srcWin), srcOff, hasData ? bytes : 0, peer,
                      true, hasSignal, getSignal(context, peer, signal), op == pcclGinSignalInc ? 1 : value, submit);
       } else if (submit) {
         ticket = flushAsync(qp);
       }
-      if (hasCounter && ((ticket != UINT64_MAX && eicPollCqAt(qp, ticket, nullptr) == 0) ||
+      if (hasCounter && ((ticket != UINT64_MAX && eicPollCqAt(qp, ticket, ctx.abortFlag) == 0) ||
                         (!hasData && !hasSignal && ticket == UINT64_MAX))) {
         auto* counters = loadConst(&context->counters);
         hggc::atomic_ref<uint64_t, hggc::thread_scope_device> localCounter(counters[counter]);
@@ -579,7 +700,7 @@ struct pcclGinApi_Get<PCCLX_NET_DEVICE_GIN_EIC> {
       const bool submit = !(flags & pcclGinOptFlagsAggregateRequests);
       if (bytes == 0 && submit) flushAsync(qp);
       if (bytes != 0)
-        (void)postTransfer(qp, static_cast<pcclxGinEicMemHandle*>(remoteWin), remoteOff,
+        (void)postTransfer(ctx, qp, static_cast<pcclxGinEicMemHandle*>(remoteWin), remoteOff,
                            static_cast<pcclxGinEicMemHandle*>(localWin), localOff,
                            bytes, peer, false, false, {}, 0, submit);
     }
@@ -594,9 +715,20 @@ struct pcclGinApi_PutValue<PCCLX_NET_DEVICE_GIN_EIC> {
       pcclGinWindow_t dstWin, size_t dstOff, T data, pcclGinSignalDescriptor signal,
       pcclGinSignalOp_t op, uint64_t value, bool, pcclGinDescriptorSmem*,
       hggc::thread_scope required, hggc::thread_scope given, uint32_t flags) {
+    if (ctx.resourceSharingMode == PCCL_GIN_RESOURCE_SHARING_CTA)
+      callMode<true>(ctx, coop, peer, dstWin, dstOff, data, signal, op, value, required, given, flags);
+    else
+      callMode<false>(ctx, coop, peer, dstWin, dstOff, data, signal, op, value, required, given, flags);
+  }
+
+  template <bool ctaShared, typename Coop, typename T>
+  PCCL_DEVICE_INLINE static void callMode(pcclGinCtx ctx, Coop coop, int peer,
+      pcclGinWindow_t dstWin, size_t dstOff, T data, pcclGinSignalDescriptor signal,
+      pcclGinSignalOp_t op, uint64_t value, hggc::thread_scope required, hggc::thread_scope given,
+      uint32_t flags) {
     using namespace pccl::gin::eic;
     using pccl::utility::loadConst;
-    static_assert(sizeof(T) <= MAX_INLINE_DATA, "EIC inline data size");
+    static_assert(sizeof(T) <= PCCLX_EIC_MAX_INLINE_DATA, "EIC inline data size");
     coop.sync();
     if (coop.thread_rank() == 0) {
       const bool hasSignal = signal.type != PCCL_GIN_SIGNAL_TYPE_NONE;
@@ -614,13 +746,13 @@ struct pcclGinApi_PutValue<PCCLX_NET_DEVICE_GIN_EIC> {
         const bool last = remaining == chunk;
         const uint32_t count = last && hasSignal ? 2 : 1;
         const uint64_t base = eicReserveWqeSlots(qp, count);
-        if (!eicEnsureSlots(qp, base + count)) break;
+        if (!eicEnsureSlots<ctaShared>(qp, base + count)) break;
         eicWriteInlineWqe(qp, reinterpret_cast<const char*>(&data) + sent,
                           static_cast<uint32_t>(chunk), segment.address, segment.key, base);
         if (count == 2)
           eicWriteAtomicAddWqe(qp, op == pcclGinSignalInc ? 1 : value,
                               remoteSignal.address, remoteSignal.key, base + 1);
-        eicSubmit(qp, base, base + count - 1, last && !(flags & pcclGinOptFlagsAggregateRequests));
+        eicSubmit<ctaShared>(qp, base, base + count - 1, last && !(flags & pcclGinOptFlagsAggregateRequests));
         sent += chunk;
       }
     }

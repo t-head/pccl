@@ -273,6 +273,10 @@ class WorkflowContractTests(unittest.TestCase):
         self.assertIn('reconcile_results.load_selections(', prepare)
         self.assertIn('--cards-per-node', results)
 
+    def test_prepare_runs_eic_cpu_regression(self):
+        prepare = self.text[self.text.index('  prepare:'):self.text.index('  ai-code-review:')]
+        self.assertIn('python3 -S -B ext-gin/eic/test_va_segments.py', prepare)
+
     def test_prepare_runs_every_xtest_regression_module(self):
         prepare = self.text[self.text.index('  prepare:'):self.text.index('  ai-code-review:')]
         modules = sorted(path.name for path in (ROOT / '.github/xtest').glob('test_*.py'))

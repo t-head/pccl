@@ -8,37 +8,25 @@
 #ifndef _PCCLX_DEVICE_GIN_EIC_HW_H_
 #define _PCCLX_DEVICE_GIN_EIC_HW_H_
 
-#define MAX_INLINE_DATA			96
-#define MAX_SEND_SGE			8
-#define MAX_RECV_SGE			2
-#define PKT_LIMITE_WRITE		(64u * 1024 * 1024)
-#define CID_OFFSET			65536
-#define QP_OFFSET			6
-#define EIC_GDA
-#define EIC_EP_NUM			2
-#define FIC2_HW_ENABLE_SE		0x01
-#define FIC2_HW_DISABLE_CE		0x02
-#define FIC2_HW_ENABLE_FENCE		0x04
-#define FIC2_HW_FORCE_RX_PORT		0x08
-#define FIC2_HW_DISABLE_PATH0		0x10
-#define FIC2_HW_DISABLE_PATH1		0x20
-#define FIC2_HW_DISABLE_PATH2		0x40
-#define FIC2_HW_DISABLE_PATH3		0x80
-#define FIC2_OSN_ATOMIC_00		0x000a
-#define FIC2_OSN_ATOMIC_01		0x000b
-#define FIC2_SQE_FLAG_INLINE_DATA	1
-#define FIC2_SQE_FLAG_SGE		0
+#include <linux/types.h>
+#include <stdint.h>
 
-
-#ifndef EP_DEVICE_ASSERT
-#define EP_DEVICE_ASSERT(cond) \
-do { \
-    if (not (cond)) { \
-        printf("Assertion failed: %s:%d, condition: %s\n", __FILE__, __LINE__, #cond); \
-        asm("trap;"); \
-    } \
-} while (0)
-#endif
+#define PCCLX_EIC_MAX_INLINE_DATA		96
+#define PCCLX_EIC_MAX_SEND_SGE			8
+#define PCCLX_EIC_CID_OFFSET			65536
+#define PCCLX_EIC_EP_NUM			2
+#define PCCLX_EIC_HW_ENABLE_SE			0x01
+#define PCCLX_EIC_HW_DISABLE_CE			0x02
+#define PCCLX_EIC_HW_ENABLE_FENCE		0x04
+#define PCCLX_EIC_HW_FORCE_RX_PORT		0x08
+#define PCCLX_EIC_HW_DISABLE_PATH0		0x10
+#define PCCLX_EIC_HW_DISABLE_PATH1		0x20
+#define PCCLX_EIC_HW_DISABLE_PATH2		0x40
+#define PCCLX_EIC_HW_DISABLE_PATH3		0x80
+#define PCCLX_EIC_OSN_ATOMIC_00			0x000a
+#define PCCLX_EIC_OSN_ATOMIC_01			0x000b
+#define PCCLX_EIC_SQE_FLAG_INLINE_DATA		1
+#define PCCLX_EIC_SQE_FLAG_SGE			0
 
 enum fic2_soe_wr_opcode {
 	FIC2_SOE_WR_SEND,
@@ -110,7 +98,7 @@ struct fic2_soe_hw_cqe {
 	};
 
 	__be32 own_rsv:8;
-	__be32 local_cid:24; /* start from 0, not CID_OFFSET */
+	__be32 local_cid:24; /* start from 0, not PCCLX_EIC_CID_OFFSET */
 	__be32 pkt_psn;
 	__be32 win_psn;
 	__be32 msn;
@@ -167,8 +155,8 @@ struct fic2_soe_hw_sqe {
 	__be16 debug_order_id;
 
 	union {
-		__u8 data[MAX_INLINE_DATA];
-		struct fic2_soe_hw_sq_sge sge[MAX_SEND_SGE];
+		__u8 data[PCCLX_EIC_MAX_INLINE_DATA];
+		struct fic2_soe_hw_sq_sge sge[PCCLX_EIC_MAX_SEND_SGE];
 		struct {
 			__le16 sport;
 		} tpb_req_head;
