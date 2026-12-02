@@ -13,8 +13,8 @@ set -e
 # Keep the body in sync with pccl_hggcrt13_tar_build.sh by hand; the two are meant to start out
 # identical and diverge only on purpose. This script diverges by building with --enable_tests and
 # shipping the complete pccl/tests subtree: the test pipeline runs graphSearchTest from
-# tests/graph_search_test/build/ and reads the topology XMLs next to it. A second, test-free build
-# pass adds the pcclras/pcclparam binaries that the test target omits.
+# tests/graph_search_test/build/ and reads the topology XMLs next to it. The test-free build
+# pass adds pcclras/pcclparam; the separate MPI unit-test build feeds the daily full test.
 #
 # Validate required environment variables.
 if [ -z "${source_home}" ]; then
@@ -798,6 +798,18 @@ assert_symmetric_tables() {
 }
 assert_symmetric_tables
 
+# Leave the existing test-box paths alone. The daily runner uses the MPI variants even for
+# one-node groups; communicator Shrink/Grow/Revoke are MPI-only targets.
+native_mpi_dir="${build_output}/pccl_build/multi_process"
+native_mpi_targets=()
+for binary in collPcclUnitTest hggcGraphUnitTest pcclCommAbortTest \
+              pcclCommShrinkTest pcclCommGrowTest pcclCommRevokeTest; do
+    native_mpi_targets+=("${native_mpi_dir}/${binary}")
+done
+env -u LDFLAGS make -j"${cpu_num}" -C "${source_home}/pccl/tests/unit_test/src" \
+    PCCL_HOME="${source_home}/pccl/build" PPU_ARCHS=ppu_10,ppu_15 MPI=1 \
+    BUILDDIR="${native_mpi_dir}" "${native_mpi_targets[@]}"
+
 mkdir -p ${build_output}/pccl_build
 mkdir -p ${build_output}/pccl_build/lib
 
@@ -816,26 +828,22 @@ cp ${source_home}/pccl/LICENSE.txt ${build_output}/pccl_build/LICENSE.txt
 
 cp ${source_home}/pccl/build/release.yaml ${build_output}/pccl_build/release.yaml
 
-# Fail the row early when --enable_tests silently skipped the test targets. The graph-search
-# binary and every topology/reference XML it reads live under tests/, which the test pipeline
-# addresses as {test_root}/pccl/tests/..., so ship that complete subtree under pccl/.
-for binary in build/collPcclUnitTest build/hggcGraphUnitTest build/pcclCommAbortTest \
-              tests/graph_search_test/build/graphSearchTest; do
-    if [ ! -x "${source_home}/pccl/${binary}" ]; then
-        echo "::error::--enable_tests did not produce ${binary}"
-        exit 1
-    fi
-done
+# The graph-search binary and its topology/reference XMLs live under tests/, which the test
+# pipeline addresses as {test_root}/pccl/tests/..., so ship that complete subtree under pccl/.
+if [ ! -x "${source_home}/pccl/tests/graph_search_test/build/graphSearchTest" ]; then
+    echo '::error::--enable_tests did not produce graphSearchTest'
+    exit 1
+fi
 mkdir -p ${build_output}/pccl
 cp -a ${source_home}/pccl/tests ${build_output}/pccl/
+cp -a "${source_home}/pccl/tests/graph_search_test/build/graphSearchTest" "${native_mpi_dir}/"
 
 echo "BUILD PCCL FINISHED"
 
 # pccl-tests ships from this same run: the perf binaries are linked against the libpccl.so built a
 # few lines above, so packaging both here guarantees they belong to the same commit, SDK and
 # toolchain instead of two workflows that can drift apart. The stage reuses ${source_home}/pccl/build
-# rather than rebuilding pccl, and it is skipped (with a warning) when the job did not check
-# pccl-tests out, which keeps this script usable on its own.
+# rather than rebuilding pccl. A paired pccl-tests checkout is required for a usable bundle.
 build_pccl_tests_variant() {
     local log="/tmp/$1.log"
     local rc
@@ -853,11 +861,11 @@ build_pccl_tests_variant() {
 package_pccl_tests() {
     local repo="${source_home}/pccl-tests"
     local bins="all_gather_perf all_reduce_perf broadcast_perf reduce_scatter_perf reduce_perf"
-    local component bin
+    local bin
     bins="${bins} alltoall_perf alltoallv_perf gather_perf scatter_perf sendrecv_perf hypercube_perf"
     if [ ! -f "${repo}/build.sh" ]; then
-        echo "::warning::${repo} is not checked out, skipping the pccl-tests tarball"
-        return 0
+        echo "::error::${repo} must be checked out before building the for-test bundle"
+        exit 1
     fi
     if [ ! -f "${source_home}/pccl/build/lib/libpccl.so" ]; then
         echo "::error::${source_home}/pccl/build/lib/libpccl.so is missing, pccl-tests cannot link against this build"
@@ -892,6 +900,19 @@ package_pccl_tests() {
 package_pccl_tests
 mkdir -p ${build_output}/comm-internal-testbox/tests/pccl-tests
 cp -r ${source_home}/pccl-tests/* ${build_output}/comm-internal-testbox/tests/pccl-tests
+
+# Include the small runtime helpers at their worker-visible paths and record the commits actually
+# checked out for compilation, which may differ from the commits that triggered a pinned build.
+xtest="${source_home}/pccl/.github/xtest"
+xtest_output="${build_output}/pccl/.github/xtest"
+mkdir -p "${xtest_output}"
+cp -a "${xtest}"/{artifact_cache.py,run_cases.py,requirements.txt,device_map_exec.sh,remote_recovery.py,cluster-bin} \
+    "${xtest_output}/"
+python3 -S -B "${xtest}/for_test_bundle.py" manifest \
+    --output "${build_output}/for-test-build.json" \
+    --pccl-revision "$(git -c safe.directory="${source_home}/pccl" -C "${source_home}/pccl" rev-parse HEAD)" \
+    --pccl-tests-revision "$(git -c safe.directory="${source_home}/pccl-tests" -C "${source_home}/pccl-tests" rev-parse HEAD)" \
+    --pccl-tests-branch "${pccl_tests_branch:-unknown}"
 
 # This row exists to hand a ready-to-run test box to the test pipeline, so the whole ${build_output}
 # tree travels as one archive: pccl_build/ and comm-internal-testbox/ (pccl-tests sources).

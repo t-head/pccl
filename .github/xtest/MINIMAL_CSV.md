@@ -166,8 +166,13 @@ never sufficient.
 ## Dual-platform daily execution
 
 The shared test-family JSON is combined with `platforms/m890p.json` or
-`platforms/oam810e_eic.json`. Image selection, HPN SDK selection and the
-standard build are shared. A platform profile owns only the node selector,
+`platforms/oam810e_eic.json`. Both platforms use the same worker image, HPN SDK
+selection, and `pccl_for_test_hggcrt13_ubuntu24_bundle` from `build_artifactory`.
+The build workflow dispatches a separate test run immediately after the bundle
+is uploaded to GitHub Actions; test failures do not gate Artifactory transfer.
+The test run pins the exact artifact ID, stages its original tarball to NAS,
+and uses the PCCL and pccl-tests commits recorded in `for-test-build.json`.
+A platform profile owns only the node selector,
 card/rank layout, supported node counts and family-specific layout changes.
 The 810E profile requests `board-type=OAM-810E,nic-type=eic`; M890P keeps
 `board-type=ZW-M890P,nic-type=cx8`. Plan/Suite identities, execution groups,
@@ -181,15 +186,18 @@ native collective and graph Cases, two-node RDMA and two-node EIC. The M890P
 unsupported or out-of-scope source selections recorded in
 `test_lists/source-coverage.json`. The notsm daily profile is intentionally
 empty. Generated CSV is a temporary prepare artifact, not a maintained input.
-The Monday-Friday 22:00 Asia/Shanghai schedule executes only 1/2/4-node groups.
+There is no separate full-test cron: the nightly `build_artifactory` starts at
+19:00 Asia/Shanghai, and the automatic full test runs after its for-test row
+uploads the bundle. Automatic runs execute only 1/2/4-node groups.
 For M890P, this selects 9,484 Cases in 25 groups and excludes 719 Cases with
-8 or 16 nodes. Manual dispatch defaults to 1/2/4/8 nodes and can opt in to
+8 or 16 nodes. Manual dispatch requires `build_artifact_id` from a compatible
+build on the same ref, defaults to 1/2/4/8 nodes, and can opt in to
 16 nodes with `allowed_nodes`. Excluded Cases remain in the export.
 `execution-coverage.json` records them in `exclusions` with the reason
 `disabled by daily resource policy`; they are not passed or skipped tests.
 
-The Monday-Thursday schedule allows each execution group 1,440 minutes
-(24 hours) for queueing and execution. Friday cron allows 2,880 minutes
+Automatic runs allow each execution group 1,440 minutes (24 hours) for queueing
+and execution, except Friday's nightly build, which allows 2,880 minutes
 (48 hours). Manual dispatch exposes `execution_timeout_minutes` with a default
 of 1,440; the execute Job adds 30 minutes for setup and cleanup. These workflow
 limits do not change the Suite or Case timeouts in the generated input.
@@ -204,8 +212,10 @@ This is generation coverage only, not a claim that the full hardware dataset
 has been executed.
 
 Both platforms include two Shrink, three Grow and five Revoke native unit
-Cases in `full`. The standard build compiles and stages all three binaries;
-the smoke and PR execution lists exclude these Cases.
+Cases in `full`. The for-test bundle ships the required MPI-native tests next
+to the performance binaries in `pccl_build/multi_process/`. The existing
+test-box paths are unchanged. Smoke and PR execution lists exclude the
+lifecycle Cases.
 
 Dual-platform daily runs generate separate `PCCL_M890P_daily_perf_<run-id>.xlsx`
 and `PCCL_810E_daily_perf_<run-id>.xlsx` workbooks. Manual platform filtering

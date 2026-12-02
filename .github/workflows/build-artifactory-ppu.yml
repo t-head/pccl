@@ -27,6 +27,8 @@ name: build_artifactory
 # the test edition so a query can tell it apart from the release items. It carries no PPU_SDK/: the
 # build script installs the SDK inside the image and the copy used to be bigger than the rest of the
 # bundle together, so a consumer installs the matching SDK version on its side.
+# After the for-test Actions artifact is uploaded, dispatch the full tests separately. Neither
+# release compilation nor transfer back waits for the test run, and its result stays separate.
 #
 # Everything runs on the internal x86-ubuntu2404-8-32 runner pool (8 vCPU / 32 GB): the matching
 # distribution image is started locally with docker and the workspace is bind-mounted at
@@ -95,6 +97,7 @@ on:
       - .github/workflows/scripts/pccl_hggcrt12_tar_build.sh
       - .github/workflows/scripts/pccl_hggcrt13_tar_build.sh
       - .github/workflows/scripts/pccl_for_test_hggcrt13_ubuntu24_build.sh
+      - .github/xtest/for_test_bundle.py
   workflow_dispatch:
     inputs:
       os_versions:
@@ -175,6 +178,7 @@ jobs:
       # The pccl-tests commit resolved from the paired branch, moved back to the pin instant when the
       # run names one, because the pccl-tests tarballs ship from this workspace as well.
       pccl_tests_sha: ${{ steps.matrix.outputs.pccl_tests_commit || steps.pccl_tests.outputs.sha }}
+      pccl_tests_branch: ${{ steps.pccl_tests.outputs.branch }}
     steps:
       - name: Check out source
         uses: actions/checkout@v4
@@ -569,6 +573,9 @@ jobs:
     needs: prepare
     runs-on: x86-ubuntu2404-8-32
     timeout-minutes: 360
+    permissions:
+      contents: read
+      actions: write # Dispatch the separate full-test run once the for-test artifact exists.
     strategy:
       fail-fast: false
       # One row per runner: rows beyond the pool size simply stay queued, so this only has to be
@@ -594,6 +601,7 @@ jobs:
       # The tar build script packages pccl-tests against the pccl build of this job and writes this
       # tarball next to the pccl one.
       pccl_tests_pkg_name: ${{ matrix.tests_pkg_name }}
+      pccl_tests_branch: ${{ needs.prepare.outputs.pccl_tests_branch }}
       # Set for the for-test row only. The build script then tars the whole ${build_output} tree
       # into ${build_output}/${bundle_name}.tar.gz, which is the single package that row delivers.
       bundle_name: ${{ matrix.bundle_name }}
@@ -745,6 +753,7 @@ jobs:
             -e sdk_name \
             -e pkg_name \
             -e pccl_tests_pkg_name \
+            -e pccl_tests_branch \
             -e bundle_name \
             -e package_version \
             -e cpu \
@@ -834,7 +843,8 @@ jobs:
           compression-level: 0
           retention-days: 30
 
-      - name: Upload the for-test bundle as run artifact
+      - id: for-test-artifact
+        name: Upload the for-test bundle as run artifact
         # That row delivers one archive instead of the two packages above, so exactly one of the
         # three upload steps runs per row.
         if: ${{ matrix.bundle_name != '' }}
@@ -846,6 +856,41 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           retention-days: 30
+
+      - name: Start full test for this bundle
+        if: matrix.bundle_name != '' && steps.for-test-artifact.outcome == 'success'
+        # This only submits a separate run. Even a dispatch failure cannot gate transfer back.
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: actions/github-script@v7
+        env:
+          BUILD_ARTIFACT_ID: ${{ steps.for-test-artifact.outputs.artifact-id }}
+          BUILD_VERSION: ${{ needs.prepare.outputs.version }}
+        with:
+          script: |
+            const artifactId = process.env.BUILD_ARTIFACT_ID;
+            if (!/^[1-9]\d*$/.test(artifactId)) throw new Error('Missing for-test artifact ID');
+            const slotDate = new Date(`${process.env.BUILD_VERSION.slice(0, 10)}T19:00:00+08:00`);
+            const fridayNightly = context.eventName === 'schedule' && slotDate.getUTCDay() === 5;
+            try {
+              await github.rest.actions.createWorkflowDispatch({
+                ...context.repo,
+                workflow_id: 'pccl-daily-full.yml',
+                ref: context.ref.replace(/^refs\/(heads|tags)\//, ''),
+                inputs: {
+                  build_artifact_id: artifactId,
+                  dataset: 'full',
+                  max_cases_per_group: '500',
+                  allowed_nodes: '1,2,4',
+                  execution_timeout_minutes: fridayNightly ? '2880' : '1440',
+                  platform: 'all',
+                },
+              });
+              core.info(`Dispatched full test for artifact ${artifactId} of build run ${context.runId}`);
+            } catch (error) {
+              core.warning(`Could not dispatch full test for artifact ${artifactId}: ${error.message}`);
+              throw error;
+            }
 
   # One transfer-back call per package. The reusable workflow publishes the package artifact as the
   # zip it already is, so a consumer downloads <artifact>.zip and unpacks the single tarball inside.
