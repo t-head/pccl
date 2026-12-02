@@ -11,7 +11,7 @@ The PCCL Inspector is a plugin for the PPU Collective Communication Library (PCC
 The Inspector plugin source is located in:
 
 ```
-ext-profiler/inspector/
+plugins/profiler/inspector/
 ```
 
 ## Building the Inspector Plugin
@@ -56,7 +56,7 @@ The main difference between running PCCL with the Inspector plugin versus runnin
 **PCCL Inspector Run:**
 ```bash
 # PCCL Inspector enabled execution
-export PCCL_PROFILER_PLUGIN=/path/to/pccl/ext-profiler/inspector/libpccl-profiler-inspector.so
+export PCCL_PROFILER_PLUGIN=/path/to/pccl/plugins/profiler/inspector/libpccl-profiler-inspector.so
 export PCCL_INSPECTOR_ENABLE=1
 export PCCL_INSPECTOR_DUMP_THREAD_INTERVAL_MICROSECONDS=500
 ./your_pccl_application
@@ -64,7 +64,7 @@ export PCCL_INSPECTOR_DUMP_THREAD_INTERVAL_MICROSECONDS=500
 
 ### Required Environment Variables
 
-- `PCCL_PROFILER_PLUGIN=/path/to/pccl/ext-profiler/inspector/libpccl-profiler-inspector.so`
+- `PCCL_PROFILER_PLUGIN=/path/to/pccl/plugins/profiler/inspector/libpccl-profiler-inspector.so`
   Loads the Inspector plugin into PCCL.
 - `PCCL_INSPECTOR_ENABLE=1`
   Enables the Inspector plugin.
@@ -79,7 +79,7 @@ export PCCL_INSPECTOR_DUMP_THREAD_INTERVAL_MICROSECONDS=500
 
 **Single Node:**
 ```bash
-export PCCL_PROFILER_PLUGIN=/path/to/pccl/ext-profiler/inspector/libpccl-profiler-inspector.so
+export PCCL_PROFILER_PLUGIN=/path/to/pccl/plugins/profiler/inspector/libpccl-profiler-inspector.so
 export PCCL_INSPECTOR_ENABLE=1
 export PCCL_INSPECTOR_DUMP_THREAD_INTERVAL_MICROSECONDS=500
 /path/to/pccl-tests/build/all_reduce_perf -b 8 -e 16G -f 2 -g 8
@@ -88,7 +88,7 @@ export PCCL_INSPECTOR_DUMP_THREAD_INTERVAL_MICROSECONDS=500
 **Multi-Node (SLURM):**
 ```bash
 # Add these environment variables to your SLURM script
-export PCCL_PROFILER_PLUGIN=/path/to/pccl/ext-profiler/inspector/libpccl-profiler-inspector.so
+export PCCL_PROFILER_PLUGIN=/path/to/pccl/plugins/profiler/inspector/libpccl-profiler-inspector.so
 export PCCL_INSPECTOR_ENABLE=1
 export PCCL_INSPECTOR_DUMP_THREAD_INTERVAL_MICROSECONDS=500
 export PCCL_INSPECTOR_DUMP_DIR=/path/to/logs/${SLURM_JOB_ID}/
@@ -239,5 +239,5 @@ Multiple such JSON objects are written, one per collective operation per communi
 ## Additional Notes
 
 - The plugin is compatible with standard PCCL workflows and can be used in both single-node and multi-node (SLURM) environments.
-- For more details, see the source code and comments in `ext-profiler/inspector/`.
+- For more details, see the source code and comments in `plugins/profiler/inspector/`.
 

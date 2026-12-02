@@ -39,66 +39,6 @@ enum {
 static int profilerPluginStatus = profilerPluginLoadReady;
 static pid_t pid;
 
-const char* ncclFuncToString(ncclFunc_t fn) {
-  switch (fn) {
-  case ncclFuncAllGather: return "AllGather";
-  case ncclFuncAllReduce: return "AllReduce";
-  case ncclFuncAlltoAll: return "AlltoAll";
-  case ncclFuncBroadcast: return "Broadcast";
-  case ncclFuncGather: return "Gather";
-  case ncclFuncRecv: return "Recv";
-  case ncclFuncReduce: return "Reduce";
-  case ncclFuncReduceScatter: return "ReduceScatter";
-  case ncclFuncScatter: return "Scatter";
-  case ncclFuncSendRecv: return "SendRecv";
-  case ncclFuncSend: return "Send";
-  case ncclFuncPutSignal: return "PutSignal";
-  case ncclFuncSignal: return "Signal";
-  case ncclFuncWaitSignal: return "WaitSignal";
-  default: return "Invalid";
-  }
-}
-
-const char* ncclDatatypeToString(ncclDataType_t type) {
-  switch (type) {
-  case ncclInt8: return "pcclInt8";
-  case ncclInt32: return "pcclInt32";
-  case ncclUint32: return "pcclUint32";
-  case ncclInt64: return "pcclInt64";
-  case ncclUint64: return "pcclUint64";
-  case ncclFloat16: return "pcclFloat16";
-  case ncclFloat32: return "pcclFloat32";
-  case ncclFloat64: return "pcclFloat64";
-  case ncclBfloat16: return "pcclBfloat16";
-  case ncclFloat8e4m3: return "pcclFloat8e4m3";
-  case ncclFloat8e5m2: return "pcclFloat8e5m2";
-  default: return "Unknown";
-  }
-}
-
-const char* ncclAlgoToString(int algo) {
-  switch (algo) {
-  case NCCL_ALGO_TREE: return "TREE";
-  case NCCL_ALGO_RING: return "RING";
-  case NCCL_ALGO_COLLNET: return "COLLNET"; // Reserved ID; execution is unsupported.
-  case NCCL_ALGO_FC: return "FC";
-  default: return "Unknown";
-  }
-}
-
-const char* ncclProtoToString(int proto) {
-  switch (proto) {
-  case NCCL_PROTO_LL: return "LL";
-  case NCCL_PROTO_LL128: return "LL128";
-  case NCCL_PROTO_SIMPLE: return "SIMPLE";
-  case NCCL_PROTO_SIGNAL: return "SIGNAL";
-  case NCCL_PROTO_SIMPLE_BULK: return "SIMPLE_BULK";
-  case NCCL_PROTO_SIGNAL_BULK: return "SIGNAL_BULK";
-  case NCCL_PROTO_SIMPLE_BULK_AR: return "SIMPLE_BULK_AR";
-  default: return "Unknown";
-  }
-}
-
 static ncclResult_t ncclProfilerPluginLoad(void) {
   const char* profilerName;
   if (profilerPluginLoadFailed == profilerPluginStatus) {

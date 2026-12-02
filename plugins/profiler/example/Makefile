@@ -6,9 +6,9 @@
 # See LICENSE.txt for more license information
 #
 .DEFAULT_GOAL: build
-include ../../makefiles/common.mk
+include ../../../makefiles/common.mk
 BUILDDIR ?= .
-PCCL_SOURCE_HOME ?= ../..
+PCCL_SOURCE_HOME ?= ../../..
 INCDIR ?= pccl $(PCCL_SOURCE_HOME)/build/include $(PCCL_SOURCE_HOME)/src/include/plugin/profiler $(PCCL_SOURCE_HOME)/src/include
 
 SRC_FILES := $(wildcard *.cc)

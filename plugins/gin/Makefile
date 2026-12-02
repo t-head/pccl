@@ -7,7 +7,7 @@
 
 .DEFAULT_GOAL := build
 SUBDIRS := troce
-BUILDDIR ?= $(abspath ../build)
+BUILDDIR ?= $(abspath ../../build)
 
 .PHONY: build clean
 build clean:

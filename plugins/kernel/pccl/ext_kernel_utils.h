@@ -81,7 +81,7 @@ extern ncclDebugLogger_t logFn;
 
 /*========================================================================
  * PCCL_PARAM — self-contained env var reading (no pccl dependency)
- * Pattern copied from ext-tuner/pccl/tuner.h
+ * Pattern copied from plugins/tuner/example/pccl/tuner.h
  *========================================================================*/
 #define PCCL_PARAM(name, env, default_value)                      \
 pthread_mutex_t pcclParamMutex##name = PTHREAD_MUTEX_INITIALIZER; \

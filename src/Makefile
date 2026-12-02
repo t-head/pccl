@@ -18,7 +18,6 @@ LIBSRCFILES := $(filter-out ce_coll_oki.cc,$(wildcard *.cc)) \
                $(wildcard register/*.cc) \
                $(wildcard misc/*.cc) \
                $(filter-out param/pcclparam.cc,$(wildcard param/*.cc)) \
-               $(wildcard collectives/*.cc) \
                $(wildcard rma/*.cc) \
                $(wildcard transport/*.cc) \
                $(wildcard transport/net_ib/*.cc) \
@@ -59,7 +58,7 @@ BINDIR := $(BUILDDIR)/bin
 INCTARGETS := $(INCEXPORTS:%=$(INCDIR)/%)
 
 # DOCA-GPUNetIO headers ship inside src/transport/net_ib/gdaki/doca-gpunetio/
-# but are exposed to downstream consumers (ext-kernel, ext-tuner) under
+# but are exposed to downstream consumers (plugins/kernel, plugins/tuner/example) under
 # build/include/pccl_device/gin/gdaki/doca_gpunetio/. Append the install
 # targets and define the install rules BEFORE any rule that takes
 # $(INCTARGETS) as prerequisites — Make expands the prereq list at the time
