@@ -76,12 +76,12 @@ struct ncclSymkArgsHandler {
   ncclGinInboxA2AHandle const& ginInboxRail;
   ncclGinCounter_t ginCounterPerBlock;
   ncclGinSyncHandle const& ginSyncHandle;
-  struct ncclSymkChannelWorkRange* channelWorkRange;
-  struct ncclSymkDevWork* devWork;
-  struct ncclSymkDevWork const* currentWork;
+  struct pcclSymkChannelWorkRange* channelWorkRange;
+  struct pcclSymkDevWork* devWork;
+  struct pcclSymkDevWork const* currentWork;
   uint32_t nRanks_rcp32;
 
-  __device__ ncclSymkArgsHandler(ncclSymkDevWorkArgs const* args):
+  __device__ ncclSymkArgsHandler(pcclSymkDevWorkArgs const* args):
     comm(args->kcomm.devComm),
     lsaLLA2A(args->kcomm.lsaLLA2A),
     ginOutbox(args->kcomm.ginOutbox),
@@ -108,19 +108,19 @@ struct ncclSymkArgsHandler {
       workLo++;
       fracLo = 0;
     }
-    struct ncclSymkDevWork const& dwLo = devWork[workLo];
+    struct pcclSymkDevWork const& dwLo = devWork[workLo];
     indexLo = ((fracLo * divUp(dwLo.nElts, EltPerCell)) >> 16) * EltPerCell;
 
     workHi = channelWorkRange[block].workHi;
     fracHi = channelWorkRange[block].fracHi + 1;
-    struct ncclSymkDevWork const& dwHi = devWork[workHi];
+    struct pcclSymkDevWork const& dwHi = devWork[workHi];
     indexHi = min(((fracHi * divUp(dwHi.nElts, EltPerCell)) >> 16) * EltPerCell, dwHi.nElts);
   }
 
   template<typename T>
   __device__ void getWorkRangeFused(int blockIdx, int w, int& block, int& nBlocks, size_t& indexLo, size_t& indexHi) {
     constexpr int EltPerCell = NCCL_SYM_KERNEL_CELL_SIZE / sizeof(T);
-    struct ncclSymkDevWork const& dw = devWork[w];
+    struct pcclSymkDevWork const& dw = devWork[w];
     uint32_t fracLo, fracHi;
     int lastBlock;
 
@@ -152,7 +152,7 @@ struct ncclSymkArgsHandler {
 
     #pragma unroll 1
     for (int w = workLo; w <= workHi; w++) {
-      struct ncclSymkDevWork const& dw = devWork[w];
+      struct pcclSymkDevWork const& dw = devWork[w];
       size_t const& nAllElts = dw.nElts;
       size_t currentIndexLo, currentIndexHi;
       int block, nBlocks;
@@ -178,7 +178,7 @@ struct ncclSymkArgsHandler {
   __device__ void singleWork(Fn const& fn) {
     constexpr int EltPerCell = NCCL_SYM_KERNEL_CELL_SIZE / sizeof(T);
     // The single-work contract makes work index zero invariant.
-    struct ncclSymkDevWork const& dw = devWork[0];
+    struct pcclSymkDevWork const& dw = devWork[0];
     size_t nCells = divUp(dw.nElts, EltPerCell);
     uint32_t fracLo = blockIdx.x == 0 ? 0 : channelWorkRange[blockIdx.x-1].fracHi + 1;
     uint32_t fracHi = channelWorkRange[blockIdx.x].fracHi + 1;
@@ -199,7 +199,7 @@ struct ncclSymkArgsHandler {
 
     #pragma unroll 1
     for (int w = workLo; w <= workHi; w++) {
-      struct ncclSymkDevWork const& dw = devWork[w];
+      struct pcclSymkDevWork const& dw = devWork[w];
       size_t const& nAllElts = dw.nElts;
       size_t currentIndexLo, currentIndexHi;
       currentIndexLo = (w > workLo) ? 0 : indexLo;

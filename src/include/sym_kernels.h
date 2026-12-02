@@ -66,12 +66,12 @@ struct ncclSymkState {
   struct ncclSymkDevComm kcomm;
 };
 
-struct ncclSymkChannelWorkRange {
+struct pcclSymkChannelWorkRange {
   uint16_t workHi;
   uint16_t fracHi;
 };
 
-struct alignas(16) ncclSymkDevWork {
+struct alignas(16) pcclSymkDevWork {
   uint64_t redOpArg;
   size_t nElts;
   struct ncclWindow_vidmem* inputWin, *outputWin;
@@ -80,30 +80,30 @@ struct alignas(16) ncclSymkDevWork {
   uint64_t sChannelId:16, nChannels:16, padding:32;
 };
 
-struct alignas(16) ncclSymkDevWorkArgs {
+struct alignas(16) pcclSymkDevWorkArgs {
   struct ncclSymkDevComm kcomm;
   int nMaxChannels;
   int maxDynamicSmem;
 
   __host__ static constexpr size_t calcArgsSize(int nChannels, int nWorks) {
-    return alignUp(sizeof(struct ncclSymkDevWorkArgs), 16)
-         + alignUp(nChannels * sizeof(struct ncclSymkChannelWorkRange), 16)
-         + nWorks * sizeof(struct ncclSymkDevWork);
+    return alignUp(sizeof(struct pcclSymkDevWorkArgs), 16)
+         + alignUp(nChannels * sizeof(struct pcclSymkChannelWorkRange), 16)
+         + nWorks * sizeof(struct pcclSymkDevWork);
   }
-  __host__ __device__ struct ncclSymkChannelWorkRange* getWorkRange() const {
-    return (struct ncclSymkChannelWorkRange*)((uint8_t*)this + alignUp(sizeof(struct ncclSymkDevWorkArgs), 16));
+  __host__ __device__ struct pcclSymkChannelWorkRange* getWorkRange() const {
+    return (struct pcclSymkChannelWorkRange*)((uint8_t*)this + alignUp(sizeof(struct pcclSymkDevWorkArgs), 16));
   }
-  __host__ __device__ struct ncclSymkDevWork* getWorks(int nChannels) const {
-    return (struct ncclSymkDevWork*)((uint8_t*)this->getWorkRange() + alignUp(nChannels * sizeof(struct ncclSymkChannelWorkRange), 16));
+  __host__ __device__ struct pcclSymkDevWork* getWorks(int nChannels) const {
+    return (struct pcclSymkDevWork*)((uint8_t*)this->getWorkRange() + alignUp(nChannels * sizeof(struct pcclSymkChannelWorkRange), 16));
   }
 };
 
 union pcclSymkDevWorkArgs4K {
-  struct ncclSymkDevWorkArgs args;
+  struct pcclSymkDevWorkArgs args;
   char buf4K[4096];
 };
-static_assert(sizeof(ncclSymkDevWork) == 64, "ncclSymkDevWork size");
-static_assert(alignof(ncclSymkDevWork) == 16, "ncclSymkDevWork alignment");
+static_assert(sizeof(pcclSymkDevWork) == 64, "pcclSymkDevWork size");
+static_assert(alignof(pcclSymkDevWork) == 16, "pcclSymkDevWork alignment");
 static_assert(sizeof(pcclSymkDevWorkArgs4K) == 4096, "pcclSymkDevWorkArgs4K size");
 
 // Registration type for symmetric windows
@@ -136,7 +136,7 @@ ncclResult_t ncclSymkPickKernel(struct pcclComm* comm, ncclFunc_t coll, int/*ncc
 
 // Fill a device work descriptor from a task
 struct ncclTaskColl;
-ncclResult_t ncclSymkMakeDevWork(struct pcclComm* comm, struct ncclTaskColl* task, struct ncclSymkDevWork* outDevWork);
+ncclResult_t ncclSymkMakeDevWork(struct pcclComm* comm, struct ncclTaskColl* task, struct pcclSymkDevWork* outDevWork);
 
 extern int const ncclSymkKernelCount;
 extern void* ncclSymkKernelList[];

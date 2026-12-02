@@ -134,8 +134,7 @@ def instantiate(k):
     call_red_ty = "  #if {arch_cond}\n    {run}<{red}, {ty}>(&args4K.args);\n  #endif"
     call_form   = "  #if {arch_cond}\n    {run}(&args4K.args);\n  #endif"
 
-  id = k.coll+'_'+k.algo
-  run = ("pccl_symRun_" if id in ("AllGather_ST_Ring", "AllGather_ST_2D") else "ncclSymkRun_") + id
+  run = "pccl_symRun_" + k.coll + '_' + k.algo
   cname = kernel_cname(k)
   if k.coll in reductions:
     call = call_red_ty.format(run=run, red=red_to_Func[k.red], ty=ty_to_cxxtype[k.ty], arch_cond=arch_cond)

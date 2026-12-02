@@ -147,7 +147,7 @@ ncclResult_t ncclMakeSymmetricTaskList(
         count = alignUp(task->count, cellCount);
         countTotal += count;
         if (count > countMax) countMax = count;
-        bool overflow = useMulti && (ncclSymkDevWorkArgs::calcArgsSize(MAXCHANNELS, nWorks + 1) > sizeof(pcclSymkDevWorkArgs4K));
+        bool overflow = useMulti && (pcclSymkDevWorkArgs::calcArgsSize(MAXCHANNELS, nWorks + 1) > sizeof(pcclSymkDevWorkArgs4K));
         // Empty tasks have no cells to share with a multi-work channel range.
         if (!useMulti || overflow || task->count == 0 || task->next == nullptr || task->next->count == 0) {
           task->isSymLast = 1;
@@ -249,11 +249,11 @@ ncclResult_t ncclSymmetricTaskScheduler(
   int curChannelWork = 0;
   int nMaxChannels = headTask->nMaxChannels;
   ncclDataType_t datatype = headTask->datatype;
-  struct ncclSymkDevWork* workBufPtr = nullptr;
-  struct ncclSymkChannelWorkRange* workRangePtr = nullptr;
+  struct pcclSymkDevWork* workBufPtr = nullptr;
+  struct pcclSymkChannelWorkRange* workRangePtr = nullptr;
   const char* funcName = ncclFuncToString(headTask->func);
   const char* kName = ncclSymkKernelIdToString(headTask->devFuncId);
-  struct ncclSymkDevWorkArgs* argsBuf = nullptr;
+  struct pcclSymkDevWorkArgs* argsBuf = nullptr;
 
   plan->isSymColl = true;
   plan->threadPerBlock = headTask->nWarps * WARP_SIZE;
@@ -273,14 +273,14 @@ ncclResult_t ncclSymmetricTaskScheduler(
     task = task->next;
   }
 
-  size_t actualSize = ncclSymkDevWorkArgs::calcArgsSize(nMaxChannels, workCount);
+  size_t actualSize = pcclSymkDevWorkArgs::calcArgsSize(nMaxChannels, workCount);
   if (actualSize > sizeof(pcclSymkDevWorkArgs4K)) {
     WARN("Symmetric kernel args (%zu bytes) exceed 4KB by-value capacity (nMaxChannels=%d, workCount=%d)",
          actualSize, nMaxChannels, workCount);
     return ncclInternalError;
   }
   plan->kernelArgsSize = actualSize;
-  argsBuf = (struct ncclSymkDevWorkArgs*)
+  argsBuf = (struct pcclSymkDevWorkArgs*)
       ncclMemoryPoolAlloc<pcclSymkDevWorkArgs4K>(&comm->memPool_kernelSymkArgs, &comm->memPermanent);
   if (!argsBuf) {
     WARN("Failed to allocate symmetric kernel args buffer (%zu bytes)", plan->kernelArgsSize);
@@ -294,7 +294,7 @@ ncclResult_t ncclSymmetricTaskScheduler(
   argsBuf->maxDynamicSmem = 0;
 
   while (!ncclIntruQueueEmpty(symTaskQueue)) {
-    struct ncclSymkDevWork devWork = {};
+    struct pcclSymkDevWork devWork = {};
     size_t cellLeft = 0, taskCell = 0;
     uint8_t isSymLast = 0;
 
@@ -349,7 +349,7 @@ ncclResult_t ncclSymmetricTaskScheduler(
         curChannelWork = 0;
       }
     }
-    memcpy(workBufPtr + workIndex, &devWork, sizeof(struct ncclSymkDevWork));
+    memcpy(workBufPtr + workIndex, &devWork, sizeof(struct pcclSymkDevWork));
     workIndex++;
 
     plan->groupApiEventHandle = task->groupApiEventHandle;

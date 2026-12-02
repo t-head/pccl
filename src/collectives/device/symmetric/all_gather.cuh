@@ -226,7 +226,7 @@ static __device__ void bcast(
 }
 
 template<bool RingTraverseOrder>
-__device__ __forceinline__ void pccl_symRun_AllGather_ST_impl(ncclSymkDevWorkArgs const* args) {
+__device__ __forceinline__ void pccl_symRun_AllGather_ST_impl(pcclSymkDevWorkArgs const* args) {
   ncclSymkArgsHandler handler(args);
   ncclLsaBarrierSession<ncclCoopCta> bar(ncclCoopCta(), handler.comm, pcclTeamTagLsa{}, blockIdx.x);
   handler.forEachWork<char>([&](int workBlock, int workNBlocks, size_t nElts, size_t nAllElts,
@@ -327,7 +327,7 @@ static __device__ void allgather_LL_body(
   }
 }
 
-static __device__ void pccl_symRun_AllGather_LL_impl(ncclSymkDevWorkArgs const* args) {
+static __device__ void pccl_symRun_AllGather_LL_impl(pcclSymkDevWorkArgs const* args) {
   ncclSymkArgsHandler handler(args);
   ncclLLA2ASession<ncclCoopCta> ll(ncclCoopCta(), handler.comm, ncclTeamLsa(handler.comm), handler.lsaLLA2A,
                                  pcclSymkLLRow(blockIdx.x), ncclSymkMaxThreads*handler.comm.lsaSize);
@@ -422,7 +422,7 @@ static __device__ void bulkCopy(
   }
 }
 
-__device__ __forceinline__ void pccl_symRun_AllGather_ST_2D_impl(ncclSymkDevWorkArgs const* args) {
+__device__ __forceinline__ void pccl_symRun_AllGather_ST_2D_impl(pcclSymkDevWorkArgs const* args) {
   ncclSymkArgsHandler handler(args);
   ncclLsaBarrierSession<ncclCoopCta> bar(ncclCoopCta(), handler.comm, pcclTeamTagLsa{}, blockIdx.x);
   handler.forEachWork<char>([&](int workBlock, int workNBlocks, size_t nElts, size_t nAllElts,
@@ -510,18 +510,18 @@ __device__ __forceinline__ void pccl_symRun_AllGather_ST_2D_impl(ncclSymkDevWork
   });
 }
 
-__device__ __forceinline__ void ncclSymkRun_AllGather_ST(ncclSymkDevWorkArgs const* args) {
+__device__ __forceinline__ void pccl_symRun_AllGather_ST(pcclSymkDevWorkArgs const* args) {
   pccl_symRun_AllGather_ST_impl<false>(args);
 }
 
-__device__ __forceinline__ void pccl_symRun_AllGather_ST_Ring(ncclSymkDevWorkArgs const* args) {
+__device__ __forceinline__ void pccl_symRun_AllGather_ST_Ring(pcclSymkDevWorkArgs const* args) {
   pccl_symRun_AllGather_ST_impl<true>(args);
 }
 
-__device__ __forceinline__ void pccl_symRun_AllGather_ST_2D(ncclSymkDevWorkArgs const* args) {
+__device__ __forceinline__ void pccl_symRun_AllGather_ST_2D(pcclSymkDevWorkArgs const* args) {
   pccl_symRun_AllGather_ST_2D_impl(args);
 }
 
-__device__ __forceinline__ void ncclSymkRun_AllGather_LL(ncclSymkDevWorkArgs const* args) {
+__device__ __forceinline__ void pccl_symRun_AllGather_LL(pcclSymkDevWorkArgs const* args) {
   pccl_symRun_AllGather_LL_impl(args);
 }

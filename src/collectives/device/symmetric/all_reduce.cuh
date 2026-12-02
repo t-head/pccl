@@ -264,7 +264,7 @@ static __device__ void allreduce(
 }
 
 template<template<typename> class Red, typename T>
-__device__ __forceinline__ void ncclSymkRun_AllReduce_RSxLD_AGxST(ncclSymkDevWorkArgs const* args) {
+__device__ __forceinline__ void pccl_symRun_AllReduce_RSxLD_AGxST(pcclSymkDevWorkArgs const* args) {
   ncclSymkArgsHandler handler(args);
   ncclLsaBarrierSession<ncclCoopCta> bar(ncclCoopCta(), handler.comm, pcclTeamTagLsa{}, blockIdx.x);
   handler.forEachWork<T>([&](int workBlock, int workNBlocks, size_t nElts, size_t nAllElts,
@@ -300,7 +300,7 @@ __device__ __forceinline__ void ncclSymkRun_AllReduce_RSxLD_AGxST(ncclSymkDevWor
 }
 
 template<template<typename> class Red, typename T>
-__device__ __forceinline__ void pccl_symRun_AllReduce_AGxLL_R_impl(ncclSymkDevWorkArgs const* args) {
+__device__ __forceinline__ void pccl_symRun_AllReduce_AGxLL_R_impl(pcclSymkDevWorkArgs const* args) {
   ncclSymkArgsHandler handler(args);
   ncclLLA2ASession<ncclCoopCta> ll(ncclCoopCta(), handler.comm, ncclTeamLsa(handler.comm), handler.lsaLLA2A,
                                  pcclSymkLLRow(blockIdx.x), ncclSymkMaxThreads*handler.comm.lsaSize);
@@ -369,7 +369,7 @@ __device__ __forceinline__ void pccl_symRun_AllReduce_AGxLL_R_impl(ncclSymkDevWo
 }
 
 template<template<typename> class Red, typename T>
-__device__ __forceinline__ void ncclSymkRun_AllReduce_AGxLL_R(ncclSymkDevWorkArgs const* args) {
+__device__ __forceinline__ void pccl_symRun_AllReduce_AGxLL_R(pcclSymkDevWorkArgs const* args) {
   pccl_symRun_AllReduce_AGxLL_R_impl<Red, T>(args);
 }
 

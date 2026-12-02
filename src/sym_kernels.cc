@@ -458,7 +458,7 @@ const char* ncclSymkKernelIdToString(int kernelId) {
   return kernelName[kernelId];
 }
 
-ncclResult_t ncclSymkMakeDevWork(struct pcclComm* comm, struct ncclTaskColl* task, struct ncclSymkDevWork* outDevWork) {
+ncclResult_t ncclSymkMakeDevWork(struct pcclComm* comm, struct ncclTaskColl* task, struct pcclSymkDevWork* outDevWork) {
   outDevWork->rootRank = task->root;
   outDevWork->redOpArg = task->opDev.scalarArg;
   outDevWork->nElts = task->count;
@@ -466,6 +466,15 @@ ncclResult_t ncclSymkMakeDevWork(struct pcclComm* comm, struct ncclTaskColl* tas
   outDevWork->inputOff = task->sendWin ? (uint8_t*)task->sendbuff - (uint8_t*)task->sendWin->userPtr : (size_t)task->sendbuff;
   outDevWork->outputWin = task->recvWin ? task->recvWin->vidmem : nullptr;
   outDevWork->outputOff = task->recvWin ? (uint8_t*)task->recvbuff - (uint8_t*)task->recvWin->userPtr : (size_t)task->recvbuff;
+  if ((1u << task->devFuncId) & kernelMask_LL) {
+    // LL data accesses are local; resolve the same LSA alias before launch.
+    struct ncclDevrState* devr = &comm->devrState;
+    size_t localBase = (uintptr_t)devr->lsaFlatBase + devr->lsaSelf*devr->bigSize;
+    if (task->sendWin) outDevWork->inputOff += localBase + task->sendWin->bigOffset;
+    if (task->recvWin) outDevWork->outputOff += localBase + task->recvWin->bigOffset;
+    outDevWork->inputWin = nullptr;
+    outDevWork->outputWin = nullptr;
+  }
   outDevWork->sChannelId = 0xffff;
   outDevWork->nChannels = 0;
   return ncclSuccess;

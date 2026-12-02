@@ -13,18 +13,18 @@
 #include "sym_kernels.h"
 
 template<template<typename> class Red, typename T>
-__device__ __forceinline__ void ncclSymkRun_AllReduce_AGxLL_R(struct ncclSymkDevWorkArgs const* args);
+__device__ __forceinline__ void pccl_symRun_AllReduce_AGxLL_R(struct pcclSymkDevWorkArgs const* args);
 
 template<template<typename> class Red, typename T>
-__device__ __forceinline__ void ncclSymkRun_AllReduce_RSxLD_AGxST(struct ncclSymkDevWorkArgs const* args);
+__device__ __forceinline__ void pccl_symRun_AllReduce_RSxLD_AGxST(struct pcclSymkDevWorkArgs const* args);
 
-__device__ __forceinline__ void ncclSymkRun_AllGather_LL(struct ncclSymkDevWorkArgs const* args);
-__device__ __forceinline__ void ncclSymkRun_AllGather_ST(struct ncclSymkDevWorkArgs const* args);
-__device__ __forceinline__ void pccl_symRun_AllGather_ST_Ring(struct ncclSymkDevWorkArgs const* args);
-__device__ __forceinline__ void pccl_symRun_AllGather_ST_2D(struct ncclSymkDevWorkArgs const* args);
+__device__ __forceinline__ void pccl_symRun_AllGather_LL(struct pcclSymkDevWorkArgs const* args);
+__device__ __forceinline__ void pccl_symRun_AllGather_ST(struct pcclSymkDevWorkArgs const* args);
+__device__ __forceinline__ void pccl_symRun_AllGather_ST_Ring(struct pcclSymkDevWorkArgs const* args);
+__device__ __forceinline__ void pccl_symRun_AllGather_ST_2D(struct pcclSymkDevWorkArgs const* args);
 
 template<template<typename> class Red, typename T>
-__device__ __forceinline__ void ncclSymkRun_ReduceScatter_LL(struct ncclSymkDevWorkArgs const* args);
+__device__ __forceinline__ void pccl_symRun_ReduceScatter_LL(struct pcclSymkDevWorkArgs const* args);
 template<template<typename> class Red, typename T>
-__device__ __forceinline__ void ncclSymkRun_ReduceScatter_LD(struct ncclSymkDevWorkArgs const* args);
+__device__ __forceinline__ void pccl_symRun_ReduceScatter_LD(struct pcclSymkDevWorkArgs const* args);
 #endif
