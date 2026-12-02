@@ -452,7 +452,7 @@ __device__ void ceLocalReduce(const struct pcclCeOkiReduceArgs& args) {
 }
 
 template<typename T, int NRANKS, bool AVG>
-__global__ void pcclCeOkiReduceFused(struct pcclCeOkiReduceArgs args) {
+__global__ void pcclCeOkiReduceFused(struct pcclCeOkiReduceArgs args, unsigned launchGridX) {
   if (blockIdx.x < pcclCeReduceMaxBlocks) {
     ceLocalReduce<T, NRANKS, AVG>(args);
   } else {
@@ -476,7 +476,7 @@ __global__ void pcclCeOkiReduceFused(struct pcclCeOkiReduceArgs args) {
     // The command CTA alone may finish before an idle reduce CTA has read its base.
     // Advance only after every CTA has finished using the old epochs. The closing
     // CQ fence consumes one extra OKI step; station epochs advance by loopCnt.
-    if (atomicAdd(&sync->okiCompletedBlocks, 1u) == gridDim.x - 1) {
+    if (atomicAdd(&sync->okiCompletedBlocks, 1u) == launchGridX - 1) {
       __threadfence();
       sync->okiStep += (uint64_t)args.loopCnt + 1;
       sync->reduceStep += args.loopCnt;
@@ -486,7 +486,7 @@ __global__ void pcclCeOkiReduceFused(struct pcclCeOkiReduceArgs args) {
 }
 
 #define CE_OKI_REDUCE_IMPL(T, nRanks, avg) \
-  template __global__ void pcclCeOkiReduceFused<T, nRanks, avg>(struct pcclCeOkiReduceArgs args);
+  template __global__ void pcclCeOkiReduceFused<T, nRanks, avg>(struct pcclCeOkiReduceArgs args, unsigned launchGridX);
 
 #define CE_OKI_REDUCE_T_IMPL(nRanks, avg) \
   CE_OKI_REDUCE_IMPL(half, nRanks, avg) \

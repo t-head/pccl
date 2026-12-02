@@ -223,9 +223,10 @@ static ncclResult_t pcclCeOkiReduceLaunch(
   struct dispatchStrategyExAD launchConfig = {/*blocksPerMultiprocessor=*/1, /*gridStepX=*/1, /*gridStepY=*/1, /*subDispatch=*/-2, /*cooperative=*/1};
   dim3 grid = {pcclCeReduceMaxBlocks + 1, 1, 1};
   dim3 block = {pcclCeReduceMaxThreads, 1, 1};
-  void* pargs[] = {&kargs};
+  // Under symmetric subdispatch, some CTAs see only their partition's size in gridDim.x.
+  void* pargs[] = {&kargs, &grid.x};
 
-  LAUNCH_KERNEL(pcclCeOkiReduceFuncs[funcIndex], grid, block, pargs, nullptr, (ssize_t)0, stream, 0, launchConfig);
+  LAUNCH_KERNEL(pcclCeOkiReduceFuncs[funcIndex], grid, block, pargs, nullptr, (ssize_t)0, stream, /*subDispatch=*/1, launchConfig);
 
   return ncclSuccess;
 }
