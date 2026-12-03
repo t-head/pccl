@@ -1,6 +1,6 @@
 /*************************************************************************
  * SPDX-FileCopyrightText: Copyright 2019-2020 Alibaba Group Holding Limited and/or its affiliates.
- * SPDX-FileCopyrightText: Modifications Copyright (c) 2026 T-Head (Shanghai) Semiconductor Co., Ltd.
+ * SPDX-FileCopyrightText: Modifications Copyright (c) 2026 T-Head (Shanghai) Semiconductor Co., Ltd. All rights reserved.
  * SPDX-License-Identifier: BSD-2-Clause AND Apache-2.0
  *
  * The libfic2 declarations are from ali-rdma-core v1.3.9, providers/fic2/fic2dv.h
