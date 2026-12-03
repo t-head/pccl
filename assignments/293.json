@@ -1,0 +1,21 @@
+{
+  "classification": {
+    "base_ref": "main",
+    "head_sha": "958e56051700ca071e8fac0fec5517dda1dcd12a",
+    "input_fingerprint": "61b61b1b65c52a1d4eb6012eee31783e22464ba6ff8533696e86047c7c2aac98",
+    "omitted_patches": [],
+    "pr_number": 293,
+    "proposal": {
+      "additional_modules": [],
+      "modules": [
+        "network"
+      ],
+      "reason": "src/net.cc is the core change: plugin loading moves to versioned discovery (v10\u2192v6), drops v5/v4 runtime loading, and updates init to pass profiler callbacks, which is exactly net-plugin ABI/loading ownership under network. Supporting transport/backend updates in src/transport/net.cc and src/transport/net_ib/* adapt connect/accept/isend/irecv contracts and maxP2pBytes validation to that new network ABI rather than introducing an independent module policy."
+    },
+    "run_number": 238
+  },
+  "pending_run_id": 47108068049,
+  "reviewers": {
+    "network": 341355176
+  }
+}
