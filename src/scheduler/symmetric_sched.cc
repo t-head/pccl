@@ -102,6 +102,7 @@ ncclResult_t ncclMakeSymmetricTaskList(
       NCCLCHECK(ncclDevrFindWindow(comm, task->sendbuff, &task->sendWin));
       NCCLCHECK(ncclDevrFindWindow(comm, task->recvbuff, &task->recvWin));
       NCCLCHECK(ncclGetSymRegType(task->sendWin, task->recvWin, &task->winRegType));
+      // LSA kernels cannot dereference sysmem segments.
       symAvailable = !ncclDevrWindowHasSysmemSegment(task->sendWin) &&
                      !ncclDevrWindowHasSysmemSegment(task->recvWin);
     }
@@ -178,13 +179,6 @@ ncclResult_t ncclMakeSymmetricTaskList(
         if (!needFallback && !forced) {
           needFallback = !ncclParamSymNoWinEnable() && headTask->winRegType == ncclSymSendNonregRecvNonreg;
         }
-      }
-
-      // Override fallback when buffers contain sysmem segments
-      if (!needFallback) {
-        bool hasSysmemSegment = ncclDevrWindowHasSysmemSegment(headTask->sendWin) ||
-                                ncclDevrWindowHasSysmemSegment(headTask->recvWin);
-        needFallback = hasSysmemSegment;
       }
 
       if (kernelId == ncclSymkKernelId_Count || needFallback) {
@@ -279,6 +273,7 @@ ncclResult_t ncclSymmetricTaskScheduler(
          actualSize, nMaxChannels, workCount);
     return ncclInternalError;
   }
+  // Used payload prefix; the pool capacity and by-value signature remain 4 KiB.
   plan->kernelArgsSize = actualSize;
   argsBuf = (struct pcclSymkDevWorkArgs*)
       ncclMemoryPoolAlloc<pcclSymkDevWorkArgs4K>(&comm->memPool_kernelSymkArgs, &comm->memPermanent);
@@ -308,7 +303,7 @@ ncclResult_t ncclSymmetricTaskScheduler(
       ncclMemoryPoolFree(&comm->memPool_ncclTaskColl, task);
       goto fail;
     }
-    devWork.padding = pcclParamSymOpAccPrecisionInc() != 0;
+    devWork.flags = pcclParamSymOpAccPrecisionInc() != 0 ? pcclSymkWorkFlagIncPrecision : 0;
 
     cellLeft = taskCell = DIVUP(task->count, cellCount);
     for (; curChannel < nMaxChannels;) {
@@ -367,7 +362,7 @@ ncclResult_t ncclSymmetricTaskScheduler(
 
   memcpy(&argsBuf->kcomm, &comm->symkState.kcomm, sizeof(comm->symkState.kcomm));
   plan->workBytes = totalCount * ncclTypeSize(datatype);
-  plan->channelMask = uint64_t(-1) >> (64 - curChannel);
+  plan->channelMask = curChannel == 0 ? 0 : uint64_t(-1) >> (64 - curChannel);
   plan->kernelSymkArgs = (void*)argsBuf;
   plan->workStorageType = ncclDevWorkStorageTypeArgs;
 

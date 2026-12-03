@@ -311,7 +311,7 @@ template<template<typename> class Red, typename T>
 __device__ __forceinline__ void pccl_symRun_ReduceScatter_LL(pcclSymkDevWorkArgs const* args) {
   ncclSymkArgsHandler handler(args);
   ncclLLA2ASession<ncclCoopCta> ll(ncclCoopCta(), handler.comm, ncclTeamLsa(handler.comm), handler.lsaLLA2A,
-                                 pcclSymkLLRow(blockIdx.x), ncclSymkMaxThreads*handler.comm.lsaSize);
+                                 blockIdx.x, ncclSymkMaxThreads*handler.comm.lsaSize);
   uint64_t redOpArg = handler.devWork[0].redOpArg;
   Red<typename ncclSymAccumType<Red, T>::Type> red(redOpArg);
   handler.singleWork<T>([&](size_t nSliceElts, size_t nAllElts,

@@ -198,8 +198,7 @@ ncclResult_t ncclSymkInitOnce(struct pcclComm* comm) {
   if (symk->initialized) return ncclSuccess;
   {
     struct ncclDevCommRequirements reqs = NCCL_DEV_COMM_REQUIREMENTS_INITIALIZER;
-    symk->hasLsaMultimem = false;
-    reqs.lsaMultimem = symk->hasLsaMultimem;
+    reqs.lsaMultimem = false;
     reqs.lsaBarrierCount = ncclSymkMaxBlocks;
 
     struct ncclDevResourceRequirements lla2aReq;
@@ -207,9 +206,6 @@ ncclResult_t ncclSymkInitOnce(struct pcclComm* comm) {
       ncclSymkMaxBlocks, ncclLLA2ACalcSlots(ncclTeamLsa(comm).nRanks*ncclSymkMaxThreads, ncclSymkLLMaxEltSize),
       &symk->kcomm.lsaLLA2A, &lla2aReq
     );
-    // Skip metadata rows to retain 128-byte PPU LL payload alignment.
-    lla2aReq.bufferSize *= pcclSymkLLRowStride;
-    lla2aReq.bufferAlign = 128;
     lla2aReq.next = reqs.resourceRequirementsList;
     reqs.resourceRequirementsList = &lla2aReq;
 

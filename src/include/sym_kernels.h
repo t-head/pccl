@@ -25,11 +25,7 @@ struct ncclDevrWindow;
 constexpr int ncclSymkMaxBlocks = 64;
 constexpr int ncclSymkMaxThreads = 512;
 constexpr int ncclSymkLLMaxEltSize = 8;
-constexpr int pcclSymkLLRowStride = 8;
-
-constexpr __host__ __device__ int pcclSymkLLRow(int block) {
-  return block*pcclSymkLLRowStride + pcclSymkLLRowStride - 1;
-}
+constexpr uint32_t pcclSymkWorkFlagIncPrecision = 1u;
 
 constexpr __host__ __device__ int ncclSymkLLMaxSlots(int eltSize = ncclSymkLLMaxEltSize) {
   return ncclSymkMaxThreads * ncclSymkLLMaxEltSize / eltSize;
@@ -61,7 +57,6 @@ struct ncclSymkDevComm {
 
 struct ncclSymkState {
   bool initialized;
-  bool hasLsaMultimem;
   int maxGinInboxBlocks;
   struct ncclSymkDevComm kcomm;
 };
@@ -77,13 +72,13 @@ struct alignas(16) pcclSymkDevWork {
   struct ncclWindow_vidmem* inputWin, *outputWin;
   size_t inputOff, outputOff;
   int rootRank;
-  uint64_t sChannelId:16, nChannels:16, padding:32;
+  uint64_t sChannelId:16, nChannels:16, flags:32;
 };
 
 struct alignas(16) pcclSymkDevWorkArgs {
   struct ncclSymkDevComm kcomm;
   int nMaxChannels;
-  int maxDynamicSmem;
+  int maxDynamicSmem; // ABI-reserved.
 
   __host__ static constexpr size_t calcArgsSize(int nChannels, int nWorks) {
     return alignUp(sizeof(struct pcclSymkDevWorkArgs), 16)

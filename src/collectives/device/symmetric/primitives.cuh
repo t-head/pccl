@@ -79,7 +79,6 @@ struct ncclSymkArgsHandler {
   struct pcclSymkChannelWorkRange* channelWorkRange;
   struct pcclSymkDevWork* devWork;
   struct pcclSymkDevWork const* currentWork;
-  uint32_t nRanks_rcp32;
 
   __device__ ncclSymkArgsHandler(pcclSymkDevWorkArgs const* args):
     comm(args->kcomm.devComm),
@@ -91,31 +90,10 @@ struct ncclSymkArgsHandler {
     channelWorkRange = args->getWorkRange();
     devWork = args->getWorks(args->nMaxChannels);
     currentWork = nullptr;
-    nRanks_rcp32 = comm.nRanks_rcp32;
   }
 
   __device__ uint64_t redOpArg() const { return currentWork->redOpArg; }
-  __device__ bool incPrecision() const { return (currentWork->padding & 1) != 0; }
-
-  template<typename T>
-  __device__ void getWorkRange(int block, uint16_t& workLo, size_t& indexLo, uint16_t& workHi, size_t& indexHi) {
-    constexpr int EltPerCell = NCCL_SYM_KERNEL_CELL_SIZE / sizeof(T);
-    uint32_t fracLo, fracHi;
-
-    workLo = (block==0) ? 0 : channelWorkRange[block-1].workHi;
-    fracLo = (block==0) ? 0 : channelWorkRange[block-1].fracHi + 1;
-    if (fracLo == 0x10000) {
-      workLo++;
-      fracLo = 0;
-    }
-    struct pcclSymkDevWork const& dwLo = devWork[workLo];
-    indexLo = ((fracLo * divUp(dwLo.nElts, EltPerCell)) >> 16) * EltPerCell;
-
-    workHi = channelWorkRange[block].workHi;
-    fracHi = channelWorkRange[block].fracHi + 1;
-    struct pcclSymkDevWork const& dwHi = devWork[workHi];
-    indexHi = min(((fracHi * divUp(dwHi.nElts, EltPerCell)) >> 16) * EltPerCell, dwHi.nElts);
-  }
+  __device__ bool incPrecision() const { return (currentWork->flags & pcclSymkWorkFlagIncPrecision) != 0; }
 
   template<typename T>
   __device__ void getWorkRangeFused(int blockIdx, int w, int& block, int& nBlocks, size_t& indexLo, size_t& indexHi) {
@@ -190,27 +168,6 @@ struct ncclSymkArgsHandler {
        ncclSymPtr<T>(dw.outputWin, dw.outputOff) + indexLo);
   }
 
-  template<typename T, typename Fn>
-  __device__ void forEachWorkNoFusion(Fn const& fn) {
-    uint16_t workLo, workHi;
-    size_t indexLo, indexHi;
-
-    getWorkRange<T>(blockIdx.x, workLo, indexLo, workHi, indexHi);
-
-    #pragma unroll 1
-    for (int w = workLo; w <= workHi; w++) {
-      struct pcclSymkDevWork const& dw = devWork[w];
-      size_t const& nAllElts = dw.nElts;
-      size_t currentIndexLo, currentIndexHi;
-      currentIndexLo = (w > workLo) ? 0 : indexLo;
-      currentIndexHi = (w < workHi) ? nAllElts : indexHi;
-
-      currentWork = &dw;
-      fn(currentIndexHi - currentIndexLo, nAllElts,
-         ncclSymPtr<T>(dw.inputWin, dw.inputOff) + currentIndexLo,
-         ncclSymPtr<T>(dw.outputWin, dw.outputOff) + currentIndexLo);
-    }
-  }
 };
 
 static constexpr int ncclSymPrims_UseBarrier = 1;
@@ -435,6 +392,7 @@ public:
     int r = cta.thread_rank();
     if (r != barSession->comm.lsaRank && r < barSession->comm.lsaSize) {
       uint32_t* inbox = barInbox(barSession->comm.lsaRank, r);
+      uint32_t steps = 0;
       while (true) {
         uint32_t got;
         if (acquire) {
@@ -443,6 +401,7 @@ public:
           asm volatile("ppu.ld.relaxed.sys.u32 %0,[%1];" : "=r"(got) : "l"(inbox));
         }
         if (got-(barSession->epoch+1) <= uint32_t(-1)>>1) break;
+        if (pccl::utility::testAbort(barSession->comm.abortFlag, steps)) break;
       }
     }
     barSession->epoch += 1;
@@ -468,6 +427,7 @@ public:
     if (r != barSession->comm.lsaRank && r >= groupBase && r < groupBase + groupSize &&
         r < barSession->comm.lsaSize) {
       uint32_t* inbox = barInbox(barSession->comm.lsaRank, r);
+      uint32_t steps = 0;
       while (true) {
         uint32_t got;
         if (acquire) {
@@ -476,6 +436,7 @@ public:
           asm volatile("ppu.ld.relaxed.sys.u32 %0,[%1];" : "=r"(got) : "l"(inbox));
         }
         if (got-(barSession->epoch+1) <= uint32_t(-1)>>1) break;
+        if (pccl::utility::testAbort(barSession->comm.abortFlag, steps)) break;
       }
     }
     barSession->epoch += 1;
