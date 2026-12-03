@@ -649,7 +649,16 @@ ncclResult_t ncclTopoGetAlgoTime(ncclComm_t comm, int coll, int algorithm, int p
   }
 
   int logSize = log2i(nBytes>>6);
-  if (algorithm == NCCL_ALGO_TREE && logSize < 23) bw *= treeCorrectionFactor[protocol][logSize];
+  if (algorithm == NCCL_ALGO_TREE && logSize < 23) {
+    float factor = treeCorrectionFactor[protocol][logSize];
+    // Bucket 17 covers [8, 16) MiB.
+    if (coll == ncclFuncAllReduce && protocol == NCCL_PROTO_LL128 && logSize == 17 &&
+        comm->ppuType == _ZW_M890P && comm->nNodes == 2 && comm->nRanks == 16 &&
+        comm->maxLocalRanks == 8 && !comm->MNNVL) {
+      factor = 0.92f;
+    }
+    bw *= factor;
+  }
   if (algorithm == NCCL_ALGO_FC && (comm->ppuType == _ZW_M890P || comm->ppuType == _ZW_M890L) && comm->nRanks == 4 && logSize < 28) {
     auto it = fcCorrectionFactor.find(packKey(coll, protocol));
     if (it != fcCorrectionFactor.end()) {
