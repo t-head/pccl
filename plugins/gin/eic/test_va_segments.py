@@ -513,12 +513,25 @@ with tempfile.TemporaryDirectory(prefix='eic-credit-doorbell-test-') as tmp:
 
 poll_prelude = r'''
 #include <cassert>
+#include <cstdarg>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
-#include <errno.h>
 #include "pccl_device/gin/eic/gin_eic_hw.h"
 #define PCCL_DEVICE_INLINE inline
+#define __device__
+#define __noinline__ __attribute__((noinline))
+struct FatalCqeTrap {};
+#define __trap() throw FatalCqeTrap{}
+char fatalDiagnostic[256];
+int captureDiagnostic(const char* format, ...) {
+  va_list args;
+  va_start(args, format);
+  int n = std::vsnprintf(fatalDiagnostic, sizeof(fatalDiagnostic), format, args);
+  va_end(args);
+  assert(n > 0 && size_t(n) < sizeof(fatalDiagnostic));
+  return n;
+}
 struct pcclxGinEicQp {
   int* pollLock;
   uint64_t* consIdx;
@@ -527,6 +540,8 @@ struct pcclxGinEicQp {
   uint32_t ncqes;
   int* postLock;
   uint64_t* prodIdx;
+  uint32_t qpn = 0x123;
+  uint32_t cqn = 0x456;
 };
 uint32_t __activemask() { return 1; }
 uint32_t __match_any_sync(uint32_t mask, unsigned long long) { return mask; }
@@ -536,7 +551,10 @@ uint32_t __ballot_sync(uint32_t, bool value) { return value ? 1u : 0u; }
 template <typename T> T __shfl_sync(uint32_t, T value, int) { return value; }
 namespace pccl { namespace utility {
 int lane() { return 0; }
-bool testAbort(uint32_t* abortFlag, uint32_t&) { return abortFlag && *abortFlag; }
+bool testAbort(uint32_t* abortFlag, uint32_t& steps) {
+  assert(++steps < 64);  // A missed trap must not leave the host test spinning.
+  return abortFlag && *abortFlag;
+}
 }}
 template <typename T> T atomicRead(T* ptr) { return *ptr; }
 int atomicCAS(int* ptr, int expected, int value) {
@@ -575,9 +593,11 @@ template <bool ctaShared> void eicTryRingPendingDb(pcclxGinEicQp* qp) {
 }
 int readyReads = 0;
 bool readyCqe = false;
+#define printf captureDiagnostic
 #define eicCqeReady decodeRingCqe
 ''' + cq_decoder + r'''
 #undef eicCqeReady
+#undef printf
 bool eicCqeReady(pcclxGinEicQp* qp, uint64_t index, fic2_soe_hw_cqe** out) {
   if (qp->cqCqe) return decodeRingCqe(qp, index, out);
   if (delayedCredit && *qp->prodIdx == 0) {
@@ -605,6 +625,8 @@ void testCreditBatch() {
   int pollLock = 0, postLock = 0;
   pcclxGinEicQp qp{&pollLock, &completed, &tail, cq, cqSlots, &postLock, &submitted};
   auto reset = [&]() {
+    pollLock = postLock = 0;
+    fatalDiagnostic[0] = '\0';
     memset(cq, 0xff, sizeof(cq));
     completed = first;
     tail = first * PCCLX_EIC_EP_NUM;
@@ -627,29 +649,47 @@ void testCreditBatch() {
     assert(completed == first + count && tail == completed * PCCLX_EIC_EP_NUM);
     assert(systemFences == before + 1);
     assert(eicPollCqAt<ctaShared>(&qp, completed - 1, nullptr) == 0 && systemFences == before + 2);
+    assert(fatalDiagnostic[0] == '\0');
+  };
+  auto expectFatal = [&](uint64_t target, uint64_t badTicket, uint8_t status, const char* reason,
+                         uint32_t* abortFlag, bool credit) {
+    const auto cqIndex = badTicket * PCCLX_EIC_EP_NUM;
+    auto& bad = cq[cqIndex % cqSlots];
+    bad.raw = status;
+    try {
+      (void)eicPollCqAt<ctaShared>(&qp, target, abortFlag, credit);
+      assert(false && "failed CQE returned");
+    } catch (const FatalCqeTrap&) {
+      char expected[sizeof(fatalDiagnostic)];
+      std::snprintf(expected, sizeof(expected),
+                    "GIN/EIC fatal CQE: qpn=0x123 cqn=0x456 cq_index=%llu req_id=%u opcode=0x%02x status=0x%02x reason=%s\n",
+                    static_cast<unsigned long long>(cqIndex), unsigned(uint16_t(badTicket)),
+                    unsigned(bad.opcode), unsigned(status), reason);
+      assert(std::strcmp(expected, fatalDiagnostic) == 0);
+      assert(completed == first && tail == first * PCCLX_EIC_EP_NUM);
+    }
   };
   reset();
   expect(batchLimit, true);
   reset();
-  auto& last = cq[((first + batchLimit - 1) * PCCLX_EIC_EP_NUM) % qp.ncqes];
-  last.raw = 0x40;
-  expect(batchLimit - 1, true);
-  assert(eicPollCqAt<ctaShared>(&qp, first + batchLimit - 1, nullptr, true) == -EIO);
-  assert(completed == first + batchLimit - 1 && tail == completed * PCCLX_EIC_EP_NUM);
+  expectFatal(first, first + batchLimit - 1, 0x40, "send MR local protection error", nullptr, true);
   reset();
   expect(1, false);
   reset();
   submitted = first + 3;
   expect(3, true);
   reset();
+  uint32_t noAbort = 0;
   auto& third = cq[((first + 2) * PCCLX_EIC_EP_NUM) % qp.ncqes];
-  third.raw = 0x40;
-  expect(2, true);
-  assert(eicPollCqAt<ctaShared>(&qp, first + 2, nullptr, true) == -EIO && completed == first + 2);
+  third.own = 0xff;
+  expectFatal(first + 2, first + 1, 0x02, "remote access error (NAK 0x62)", &noAbort, false);
+  reset();
+  expectFatal(first + 2, first + 2, 0xfe, "unknown EIC CQE status", &noAbort, false);
   reset();
   reinterpret_cast<uint8_t*>(&third)[4] ^= 1;
   expect(2, true);
   reset();
+  cq[((first + 1) * PCCLX_EIC_EP_NUM) % qp.ncqes].raw = 0x40;
   cq[((first + 1) * PCCLX_EIC_EP_NUM + 1) % qp.ncqes].own = 0xff;
   expect(1, true);
 }

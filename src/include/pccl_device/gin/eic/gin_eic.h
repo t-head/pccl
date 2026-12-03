@@ -8,7 +8,7 @@
 #ifndef _PCCLX_DEVICE_GIN_EIC_H_
 #define _PCCLX_DEVICE_GIN_EIC_H_
 
-#include <errno.h>
+#include <stdio.h>
 
 #include "../gin_device_common.h"
 #include "gin_eic_device_host_common.h"
@@ -331,6 +331,47 @@ PCCL_DEVICE_INLINE uint16_t eicCqeReqId(fic2_soe_hw_cqe* cqe) {
          ((uint16_t)atomicRead(raw + 5) << 8);
 }
 
+PCCL_DEVICE_INLINE const char* eicCqeErrorReason(uint8_t status) {
+  switch (status) {
+    case EIC_SOE_CQE_SQ_NAK_0x61: return "remote invalid request (NAK 0x61)";
+    case EIC_SOE_CQE_SQ_NAK_0x62: return "remote access error (NAK 0x62)";
+    case EIC_SOE_CQE_SQ_NAK_0x63: return "remote operation error (NAK 0x63)";
+    case EIC_SOE_CQE_SQ_NAK_0x64: return "retry exceeded (NAK 0x64)";
+    case EIC_SOE_CQE_SQ_NAK_0x65: return "retry exceeded (NAK 0x65)";
+    case EIC_SOE_CQE_EXTERN_READ_RESP_CTABLE_ERR: return "external read response connection table error";
+    case EIC_SOE_CQE_EXTERN_READ_RESP_MR_ERR: return "external read response MR access error";
+    case EIC_SOE_CQE_EXTERN_READ_RESP_RRETH_LEN_ERR: return "external read response RRETH length error";
+    case EIC_SOE_SCQE_RESPONSER_MR_ERR: return "send CQ responder MR access error";
+    case EIC_SOE_SCQE_READ_SEND_REQUESTER_MR_ERR: return "read/send requester MR access error";
+    case EIC_SOE_CQE_SEND_CID_HW_ERR: return "invalid send CID hardware entry";
+    case EIC_SOE_CQE_SEND_CID_STATE_ERR: return "invalid send CID state";
+    case EIC_SOE_CQE_SEND_CID_STATE_HW_ERR: return "invalid send CID state and hardware entry";
+    case EIC_SOE_CQE_SEND_MR_ERR: return "send MR local protection error";
+    case EIC_SOE_SCQE_WRITE_REQUESTER_MR_ERR: return "write requester MR access error";
+    case EIC_SOE_CQE_SEND_FAIL_ERR: return "send retries exhausted";
+    case EIC_SOE_CQE_SQE_FIELD_ERR: return "SQE field validation failed";
+    case EIC_SOE_CQE_OBM_ECC_ERR: return "send CQ OBM ECC error";
+    case EIC_SOE_CQE_RECV_LEN_ERR: return "invalid receive length";
+    case EIC_SOE_CQE_RECV_MR_ERR: return "receive MR access error";
+    case EIC_SOE_CQE_RECV_FRAG_ERR: return "receive fragment timeout";
+    case EIC_SOE_CQE_RECV_FRAG_FLUSH: return "receive fragments flushed after connection table exception";
+    case EIC_SOE_CQE_RECV_ADDRESS_ALIGN_ERR: return "receive address is not 4-byte aligned";
+    case EIC_SOE_CQE_RECV_ORDER_ID_ERR: return "invalid receive order ID";
+    case EIC_SOE_RCQE_RESPONSER_MR_ERR: return "receive CQ responder MR access error";
+    case EIC_SOE_RCQE_OBM_ECC_ERR: return "receive CQ OBM ECC error";
+    default: return "unknown EIC CQE status";
+  }
+}
+
+[[noreturn]] static __device__ __noinline__ void eicFatalCqe(
+    pcclxGinEicQp* qp, fic2_soe_hw_cqe* cqe, uint64_t cqIndex, uint8_t status) {
+  printf("GIN/EIC fatal CQE: qpn=0x%x cqn=0x%x cq_index=%llu req_id=%u opcode=0x%02x status=0x%02x reason=%s\n",
+         qp->qpn, qp->cqn, static_cast<unsigned long long>(cqIndex), unsigned(eicCqeReqId(cqe)),
+         unsigned(atomicRead(&cqe->opcode)), unsigned(status), eicCqeErrorReason(status));
+  __trap();
+  __builtin_unreachable();
+}
+
 PCCL_DEVICE_INLINE bool eicCqeReady(pcclxGinEicQp* qp,
                                     uint64_t cqeIndex,
                                     fic2_soe_hw_cqe** result) {
@@ -346,6 +387,9 @@ PCCL_DEVICE_INLINE bool eicCqeReady(pcclxGinEicQp* qp,
     uint8_t secondPhase = (uint8_t)(((cqeIndex + 1) / qp->ncqes) & 1);
     if (atomicRead(&second->own) != (uint8_t)!secondPhase) return false;
   }
+  // Both the target scan and credit lookahead must stop at the actual failed entry.
+  const uint8_t status = eicCqeStatus(cqe);
+  if (__builtin_expect(status != EIC_SOE_CQE_SUCCESS, false)) eicFatalCqe(qp, cqe, cqeIndex, status);
   *result = cqe;
   return true;
 }
@@ -409,7 +453,6 @@ PCCL_DEVICE_INLINE int eicPollCqAt(pcclxGinEicQp* qp, uint64_t index,
         scanBegin = (scanBegin + PCCLX_EIC_EP_NUM - 1) & ~(uint64_t)(PCCLX_EIC_EP_NUM - 1);
         bool sawReady = false;
         bool found = false;
-        bool failed = false;
         uint64_t newestTail = oldTail;
         uint64_t completedEnd = index + 1;
 
@@ -417,11 +460,6 @@ PCCL_DEVICE_INLINE int eicPollCqAt(pcclxGinEicQp* qp, uint64_t index,
           scan -= PCCLX_EIC_EP_NUM;
           fic2_soe_hw_cqe* cqe = nullptr;
           if (!eicCqeReady(qp, scan, &cqe)) continue;
-          uint8_t status = eicCqeStatus(cqe);
-          if (status != EIC_SOE_CQE_SUCCESS) {
-            failed = true;
-            break;
-          }
           if (!sawReady) {
             newestTail = scan + PCCLX_EIC_EP_NUM;
             sawReady = true;
@@ -430,7 +468,7 @@ PCCL_DEVICE_INLINE int eicPollCqAt(pcclxGinEicQp* qp, uint64_t index,
             found = true;
             // Under credit pressure adjacent submitted WQEs may already be
             // complete. Reclaim only a consecutive prefix at its expected CQ
-            // positions, stopping before any gap, unexpected ID, or error.
+            // positions, stopping before any gap or unexpected ID.
             if (refreshPending && scan + PCCLX_EIC_EP_NUM == targetEnd) {
               constexpr int maxCreditBatch = ctaShared ? 8 : 16;
               const uint64_t posted = atomicRead(qp->prodIdx);
@@ -438,7 +476,6 @@ PCCL_DEVICE_INLINE int eicPollCqAt(pcclxGinEicQp* qp, uint64_t index,
               for (int count = 1; count < maxCreditBatch && completedEnd < posted; ++count) {
                 fic2_soe_hw_cqe* next = nullptr;
                 if (!eicCqeReady(qp, newestTail, &next) ||
-                    eicCqeStatus(next) != EIC_SOE_CQE_SUCCESS ||
                     eicCqeReqId(next) != (uint16_t)completedEnd) break;
                 ++completedEnd;
                 newestTail += PCCLX_EIC_EP_NUM;
@@ -448,14 +485,7 @@ PCCL_DEVICE_INLINE int eicPollCqAt(pcclxGinEicQp* qp, uint64_t index,
           }
         }
 
-        if (failed) {
-          // Like master's abort-aware wait, a supplied abort flag owns the
-          // exit. No success frontier or CQ doorbell is advanced on error.
-          if (abortFlag == nullptr) {
-            result = -EIO;
-            pending = false;
-          }
-        } else if (found) {
+        if (found) {
           // A retry may observe additional completions. Acquire each extension
           // before exposing its CQ tail or software completion frontier.
           if (acquiredEnd < completedEnd) {
@@ -489,7 +519,7 @@ PCCL_DEVICE_INLINE int eicPollCqAt(pcclxGinEicQp* qp, uint64_t index,
       }
       lockRelease<ctaShared>(qp->pollLock);
     }
-    // Positive means pending, zero success, negative preserves the poll error.
+    // Positive means pending, zero success, negative means aborted.
     int state = __shfl_sync(group, pending ? 1 : result, leader);
     pending = state > 0;
     result = pending ? 0 : state;

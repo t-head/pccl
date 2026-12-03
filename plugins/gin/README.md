@@ -36,6 +36,13 @@ A positive `ginQueueDepth` overrides the environment. Zero selects
 default of 1024. Valid requested depths are 1 through 32768. The allocated
 send queue has at least 128 slots and rounds up to a power of two.
 
+## EIC completion errors
+
+When the GPU observes a complete EIC send CQE with an error status, it prints
+the hardware status and reason, QP and CQ numbers, CQ index, request ID and
+opcode, then traps the kernel. Unknown statuses retain their raw hexadecimal
+value. The host can observe the launch failure at GPU synchronization.
+
 ## EIC provider ABI
 
 The queue descriptors and five-argument CQ creation function in
