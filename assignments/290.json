@@ -1,0 +1,21 @@
+{
+  "classification": {
+    "base_ref": "main",
+    "head_sha": "0d99acb5c9fd273fd1774cbecfc119b59515900e",
+    "input_fingerprint": "f849ac683ec542d3a0e92b0260d27b05e60f4536a97b733a4eafe83596600452",
+    "omitted_patches": [],
+    "pr_number": 290,
+    "proposal": {
+      "additional_modules": [],
+      "modules": [
+        "enqueue"
+      ],
+      "reason": "src/enqueue.cc refactors scheduleCollTasksToPlan to consume ncclTaskColl fields directly (replacing temporary ncclInfo), including task channel assignment, FUNC_INDEX selection, work-batch enqueue, kernel selection, and collBytesTotal accounting; this is a substantive change to runtime collective planning/enqueue behavior owned by enqueue, while the alignment-helper signature tweak (ncclUserBuffAlignmentCheck) is local supporting refactor rather than an independent module contract change."
+    },
+    "run_number": 203
+  },
+  "pending_run_id": 47055252681,
+  "reviewers": {
+    "enqueue": 341349555
+  }
+}
