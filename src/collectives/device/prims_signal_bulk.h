@@ -43,7 +43,7 @@ class Primitives<T, FUNC, ProtoSignalBulk<UNROLL, SLICESPERCHUNK, SLICESTEPS, SE
                  ProtoSignalBulk<UNROLL, SLICESPERCHUNK, SLICESTEPS, SENDCONNTYPE, RECVCONNTYPE>,
                  Primitives<T, FUNC, ProtoSignalBulk<UNROLL, SLICESPERCHUNK, SLICESTEPS, SENDCONNTYPE, RECVCONNTYPE>, NRECV, NSEND, DIRECT, P2P>, P2P>;
   using Base::conn;
-  using Base::connOffsFifoPtr;
+  using Base::connFifo;
   using Base::connTailPtr;
   using Base::connTailCache; // Cache last seen value
 
@@ -83,7 +83,8 @@ class Primitives<T, FUNC, ProtoSignalBulk<UNROLL, SLICESPERCHUNK, SLICESTEPS, SE
       if (internalCheckAbort(spins, hangSpins)) break;
     } while (signalMarkerCache != minPathNum); // check if marker ready for all possible route paths
     signalMarkerPtr[step%NCCL_STEPS] = 0;
-    if (connOffsFifoPtr) srcs[SRC+index] = buff + loadInt(connOffsFifoPtr + (step%NCCL_STEPS))/sizeof(T);
+    if (connFifo && connFifo[step%NCCL_STEPS].mode == NCCL_MODE_OFFSET)
+      srcs[SRC+index] = buff + loadInt(&connFifo[step%NCCL_STEPS].offset)/sizeof(T);
     else srcs[SRC+index] = this->template directPtr<DIRECTRECV>(directOffset);
     step += SLICESTEPS;
   }

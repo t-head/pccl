@@ -10,6 +10,7 @@
 #define NCCL_COMM_H_
 
 #include "p2p_info.h"
+#include "collectives.h"
 #include "tuner.h"
 #include "ext_kernel_plugin.h"
 #include "proxy.h"
@@ -93,8 +94,7 @@ struct ncclRecvMem {
       char pad1[CACHE_LINE_SIZE-sizeof(uint64_t)];
       uint32_t signalMarker[NCCL_STEPS];
       char pad2[CACHE_LINE_SIZE-sizeof(uint32_t)*NCCL_STEPS];
-      int sizesFifo[NCCL_STEPS];
-      int offsFifo[NCCL_STEPS];
+      struct ncclConnFifo connFifo[NCCL_STEPS];
       int flush; // For GDRCopy-based flush
     };
     char pad4[MEM_ALIGN];

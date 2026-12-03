@@ -11,6 +11,16 @@
 
 #include "devcomm.h"
 
+#define NCCL_MODE_NORMAL 0
+#define NCCL_MODE_OFFSET 1
+#define NCCL_MODE_PTR    2
+struct ncclConnFifo {
+  int mode;
+  int offset;
+  ssize_t size;
+  void* ptr;
+};
+
 #define NUM_P2P_FUNC 5
 #define FUNC_INDEX_P2P_SIMPLE 0
 #define FUNC_INDEX_P2P_SIMPLE_BULK 1
@@ -109,7 +119,7 @@ struct ncclPatPeer {
   uint64_t step;
   struct ncclConnInfo* conn;
   void* buff;
-  int* sizesFifo;      // GPU -> proxy size notification for NET send (PCCL uses sizesFifo)
+  struct ncclConnFifo* connFifo;
   uint64_t* headPtr;
   uint64_t* tailPtr;
   uint64_t stepCache;
