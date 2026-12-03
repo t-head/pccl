@@ -236,7 +236,9 @@ struct EicContext {
   void* sinkBuffer = nullptr;
   struct ibv_mr* sinkMr = nullptr;
   ncclNetDeviceHandle_t* deviceHandle = nullptr;
-  uint64_t lastErrorQueryTime = 0;
+  std::mutex qpScanMutex;
+  uint64_t lastQpScanTime = 0;
+  bool lastQpScanHadError = false;
 };
 
 struct EicMrHandle {
@@ -727,19 +729,7 @@ ncclResult_t ncclGinEicCloseColl(void* coll) {
 
 ncclResult_t ncclGinEicProgress(void*) { return ncclSuccess; }
 
-ncclResult_t ncclGinEicQueryLastError(void* ginCtx, bool* hasError) {
-  auto* ctx = static_cast<EicContext*>(ginCtx);
-  *hasError = false;
-  if (ctx == nullptr || ctx->mainQps == nullptr) return ncclSuccess;
-  // The polling interval applies to verbs queries. A delivered fatal event stays visible.
-  if (__atomic_load_n(&ctx->asyncStats.fatalErrorCount, __ATOMIC_RELAXED)) {
-    *hasError = true;
-    return ncclSuccess;
-  }
-  uint64_t now = clockNano();
-  if ((now - ctx->lastErrorQueryTime) / 1000000000ULL < uint64_t(ncclParamGinErrorQuerySec()))
-    return ncclSuccess;
-  ctx->lastErrorQueryTime = now;
+static bool eicScanQpsForError(const EicContext* ctx) {
   const int count = ctx->nContexts * (ctx->comm->net->nranks + 1);
   for (int i = 0; i < count; i++) {
     auto* qp = ctx->mainQps[i].qp;
@@ -748,10 +738,29 @@ ncclResult_t ncclGinEicQueryLastError(void* ginCtx, bool* hasError) {
     struct { struct ibv_qp_attr attr; uint32_t rateLimit; } state{};
     struct ibv_qp_init_attr init{};
     if (wrap_ibv_query_qp(qp, &state.attr, IBV_QP_STATE, &init) != ncclSuccess ||
-        state.attr.qp_state == IBV_QPS_ERR) {
-      *hasError = true;
-      break;
-    }
+        state.attr.qp_state == IBV_QPS_ERR) return true;
   }
+  return false;
+}
+
+ncclResult_t ncclGinEicQueryLastError(void* ginCtx, bool* hasError) {
+  auto* ctx = static_cast<EicContext*>(ginCtx);
+  *hasError = false;
+  if (ctx == nullptr || ctx->mainQps == nullptr) return ncclSuccess;
+  if (__atomic_load_n(&ctx->asyncStats.fatalErrorCount, __ATOMIC_RELAXED)) {
+    *hasError = true;
+    return ncclSuccess;
+  }
+
+  // Throttle the verbs scan and share its last completed result with all callers.
+  std::lock_guard<std::mutex> lock(ctx->qpScanMutex);
+  const int64_t interval = ncclParamGinErrorQuerySec();
+  const uint64_t elapsedSeconds = (clockNano() - ctx->lastQpScanTime) / 1000000000ULL;
+  if (interval >= 0 && (ctx->lastQpScanTime == 0 || elapsedSeconds >= static_cast<uint64_t>(interval))) {
+    ctx->lastQpScanHadError = eicScanQpsForError(ctx);
+    ctx->lastQpScanTime = clockNano();
+  }
+  // An async event may have arrived while this caller was waiting or scanning.
+  *hasError = ctx->lastQpScanHadError || __atomic_load_n(&ctx->asyncStats.fatalErrorCount, __ATOMIC_RELAXED);
   return ncclSuccess;
 }

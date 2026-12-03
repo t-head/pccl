@@ -1,9 +1,11 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 T-Head (Shanghai) Semiconductor Co., Ltd.
 // SPDX-License-Identifier: Apache-2.0
 
+#include <atomic>
 #include <cassert>
 #include <cstdlib>
 #include <cstring>
+#include <thread>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -15,7 +17,11 @@
 static bool validDevice = true;
 static bool peerMemory;
 static bool dmaBufEnabled, gpuDmaBuf;
-static unsigned connectCalls, dmaQueries, hardwareQueries, acknowledgements, registered;
+static unsigned connectCalls, dmaQueries, acknowledgements, registered;
+static std::atomic<unsigned> hardwareQueries{0};
+static ibv_qp* failedQueryQp;
+static constexpr uint64_t queryIntervalNs = 10ULL * 1000000000;
+static uint64_t queryTimeNs = 2 * queryIntervalNs;
 static int physicalFlags;
 static uint32_t expectedSlots;
 static int doorbell;
@@ -61,7 +67,9 @@ static hggcError_t mockDevicePointer(void** gpu, void* host, unsigned) {
 #define hggcHostRegister(...) hggcSuccess
 #define hggcHostUnregister(...) hggcSuccess
 #define hggcHostGetDevicePointer mockDevicePointer
+#define clockNano() queryTimeNs
 #include "../gin_host_eic.cc"
+#undef clockNano
 #include "../gin_eic.cc"
 
 ncclResult_t ncclIbPeerMemSupport() { return peerMemory ? ncclSuccess : ncclSystemError; }
@@ -165,6 +173,7 @@ ncclResult_t wrap_ibv_modify_qp(ibv_qp* qp, ibv_qp_attr* attr, int mask) {
 ncclResult_t wrap_ibv_query_qp(ibv_qp* qp, ibv_qp_attr* attr, int mask, ibv_qp_init_attr*) {
   assert(mask == IBV_QP_STATE);
   ++hardwareQueries;
+  if (qp == failedQueryQp) return ncclSystemError;
   attr->qp_state = qp->state;
   return ncclSuccess;
 }
@@ -276,13 +285,59 @@ static void testEvent(ibv_event_type type, Target target, int index, bool fatal)
   assert(q.qpContext.alloc_type == 4 && q.sendCqContext.alloc_type == 4 && q.recvCqContext.alloc_type == 4);
   auto expected = fatal ? ncclRemoteError : ncclSuccess;
   assert(test.query() == expected && hardwareQueries == scans);
-  test.backend.lastErrorQueryTime = 0;  // The hardware scan is due again.
+  queryTimeNs += queryIntervalNs;
   assert(test.query() == expected && test.query() == expected);
   assert(hardwareQueries == scans + (fatal ? 0 : 2));
   assert(other.query() == ncclSuccess);
 }
 
+static void testHardwareScanCache() {
+  expectedSlots = 128;
+  for (bool failVerbsQuery : {false, true}) {
+    Fixture test(128), other(128);
+    auto* qp = test.qps[0].qp;
+    if (failVerbsQuery) failedQueryQp = qp;
+    else qp->state = IBV_QPS_ERR;
+
+    unsigned scans = hardwareQueries.load();
+    assert(test.query() == ncclRemoteError);
+    assert(test.query() == ncclRemoteError && hardwareQueries == scans + 1);
+    queryTimeNs += queryIntervalNs;
+    assert(test.query() == ncclRemoteError && hardwareQueries == scans + 2);
+    assert(test.backend.asyncStats.fatalErrorCount == 0 && other.query() == ncclSuccess);
+
+    failedQueryQp = nullptr;
+    qp->state = IBV_QPS_RTS;
+    scans = hardwareQueries.load();
+    queryTimeNs += queryIntervalNs - 1;
+    assert(test.query() == ncclRemoteError && hardwareQueries == scans);
+    ++queryTimeNs;
+    assert(test.query() == ncclSuccess && test.query() == ncclSuccess);
+    assert(hardwareQueries == scans + 2);  // Both QPs were checked in the healthy scan.
+  }
+}
+
+static void testConcurrentHardwareScan() {
+  expectedSlots = 128;
+  Fixture test(128);
+  test.qps[0].qp->state = IBV_QPS_ERR;
+  const unsigned scans = hardwareQueries.load();
+  constexpr unsigned callerCount = 8;
+  std::atomic<unsigned> ready{0};
+  std::thread callers[callerCount];
+  for (auto& caller : callers) {
+    caller = std::thread([&] {
+      ++ready;
+      while (ready.load() != callerCount) std::this_thread::yield();
+      for (int i = 0; i < 100; ++i) assert(test.query() == ncclRemoteError);
+    });
+  }
+  for (auto& caller : callers) caller.join();
+  assert(hardwareQueries == scans + 1);
+}
+
 int main() {
+  assert(setenv("PCCL_GIN_ERROR_QUERY_SEC", "10", 1) == 0);
   testDepth(0, nullptr, nullptr, 1024, 1024);
   testDepth(0, "129", "512", 129, 256);
   testDepth(0, nullptr, "513", 513, 1024);
@@ -296,6 +351,8 @@ int main() {
   testDepth(0, "-1", nullptr, 0, 0);
   testDepth(0, "32769", nullptr, 0, 0);
   testCapabilities();
+  testHardwareScanCache();
+  testConcurrentHardwareScan();
   testEvent(IBV_EVENT_QP_FATAL, Target::Qp, 0, true);
   testEvent(IBV_EVENT_QP_REQ_ERR, Target::Qp, 1, true);
   testEvent(IBV_EVENT_QP_ACCESS_ERR, Target::Qp, 0, true);
@@ -303,5 +360,5 @@ int main() {
   testEvent(IBV_EVENT_CQ_ERR, Target::RecvCq, 0, true);
   testEvent(IBV_EVENT_COMM_EST, Target::Qp, 1, false);
   testEvent(IBV_EVENT_QP_FATAL, Target::OtherQp, 0, false);
-  puts("EIC host regression passed: QP depth, registration, preflight, event propagation and isolation");
+  puts("EIC host regression passed: QP depth, registration, preflight, scan caching, event propagation and isolation");
 }
