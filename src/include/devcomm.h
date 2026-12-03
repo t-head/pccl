@@ -219,6 +219,7 @@ struct alignas(16) ncclDevWorkColl {
   uint32_t nWarps:8;
   uint32_t redOpArgIsPtr:1, sendRegUsed:1, recvRegUsed:1;
   uint32_t profilerEnabled:1;
+  uint32_t alignRingLl128Tail:1;
   uint32_t root;
   void* recvbuff;
   const void* sendbuff;

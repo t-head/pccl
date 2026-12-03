@@ -337,6 +337,10 @@ ncclResult_t ncclTasksRegAndEnqueue(ncclComm_t comm) {
       devWork.profilerEnabled = ncclProfilerPluginLoaded() && (task->eActivationMask & ncclProfileKernelCh);
       if (task->nThreads % WARP_SIZE != 0 || task->nThreads / WARP_SIZE >= 256) return ncclInternalError;
       devWork.nWarps = task->nThreads / WARP_SIZE;
+      devWork.alignRingLl128Tail = task->algorithm == NCCL_ALGO_RING && task->protocol == NCCL_PROTO_LL128 &&
+          task->func == ncclFuncAllReduce && task->datatype == ncclFloat32 && task->opDev.op == ncclDevSum &&
+          planner->nTasksColl == 1 && comm->m890pRoce && comm->nNodes == 2 && comm->maxLocalRanks == 8 &&
+          comm->nChannels == 16 && task->nBytes >= (6u << 20) && task->nBytes <= (25u << 20);
       devWork.redOpArgIsPtr = task->opDev.scalarArgIsPtr;
       devWork.redOpArg = task->opDev.scalarArg;
 #ifdef NO_TSM

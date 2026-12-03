@@ -44,7 +44,14 @@ namespace {
       ssize_t chunkCount = chunkSize;
       if (remaining < loopSize) {
         chunkCount = DIVUP(remaining, nranks);
-        ALIGN_SIZE(chunkCount, 16 / sizeof(T));
+        if (Proto::Id == NCCL_PROTO_LL128 && work->alignRingLl128Tail) {
+          // Keep each channel's contiguous range, but round its rank chunks
+          // to the half-CTA LL128 payload grain used by the original Ring.
+          const ssize_t grain = nthreads * ncclProtoGrainSize(NCCL_PROTO_LL128) / (2 * WARP_SIZE * sizeof(T));
+          chunkCount = min(chunkSize, ROUNDUP(chunkCount, grain));
+        } else {
+          ALIGN_SIZE(chunkCount, 16 / sizeof(T));
+        }
       }
 
       ssize_t offset;
