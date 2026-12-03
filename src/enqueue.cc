@@ -2603,6 +2603,56 @@ fail:
   goto exit;
 }
 
+static size_t ncclTaskCollTrafficBytes(const ncclTaskColl* task) {
+  // nBytes already includes the rank multiplier for AllGather/ReduceScatter.
+  return task->func == ncclFuncAllReduce ?
+      task->nBytes + std::min(task->nBytes, SIZE_MAX-task->nBytes) : task->nBytes;
+}
+
+static int ncclTaskCollFnOpTy(const ncclTaskColl* task) {
+  return (task->func*ncclNumDevRedOps + task->opDev.op)*ncclNumTypes + task->datatype;
+}
+
+// Scan traffic buckets from largest to smallest, keeping (function, op, datatype) groups in first-seen order.
+// Within each group, schedule tasks from smaller traffic buckets first.
+// Rebuild the execution queue BEFORE registration creates its matching work
+// and cleanup queues. Only rank-invariant collective metadata is a sort key;
+// roots and reduction scalars remain attached to the original task.
+static void sortCollTasksByTrafficAndType(ncclIntruQueue<ncclTaskColl, &ncclTaskColl::next>* queue) {
+  constexpr int unitLog2 = 10, maxLog2 = 30, bitsPerPow2 = 2;
+  constexpr int sizeBinCount = 1 + (maxLog2-unitLog2)*(1<<bitsPerPow2);
+  ncclTaskColl* sizeBins[sizeBinCount] = {};
+  while (!ncclIntruQueueEmpty(queue)) {
+    ncclTaskColl* task = ncclIntruQueueDequeue(queue);
+    int bin = u32fpEncode(std::min(size_t(1)<<maxLog2, ncclTaskCollTrafficBytes(task))>>unitLog2,
+        bitsPerPow2);
+    task->next = sizeBins[bin];
+    sizeBins[bin] = task;
+  }
+
+  constexpr int fnOpTyBinCount = NCCL_NUM_FUNCTIONS*ncclNumDevRedOps*ncclNumTypes;
+  ncclTaskColl* tasksByFnOpTy[fnOpTyBinCount] = {};
+  int fnOpTyIndices[fnOpTyBinCount];
+  int fnOpTyCount = 0;
+  for (int bin = sizeBinCount-1; bin >= 0; --bin) {
+    for (ncclTaskColl* task = sizeBins[bin]; task != nullptr;) {
+      ncclTaskColl* next = task->next;
+      int index = ncclTaskCollFnOpTy(task);
+      if (tasksByFnOpTy[index] == nullptr) fnOpTyIndices[fnOpTyCount++] = index;
+      task->next = tasksByFnOpTy[index];
+      tasksByFnOpTy[index] = task;
+      task = next;
+    }
+  }
+  for (int cursor = 0; cursor < fnOpTyCount; ++cursor) {
+    for (ncclTaskColl* task = tasksByFnOpTy[fnOpTyIndices[cursor]]; task != nullptr;) {
+      ncclTaskColl* next = task->next;
+      ncclIntruQueueEnqueue(queue, task);
+      task = next;
+    }
+  }
+}
+
 // Called once per ncclGroup to organize the user submitted tasks in
 // comm->planner so that they can be peeled off into plans.
 ncclResult_t ncclPrepareTasks(ncclComm_t comm, bool* algoNeedConnect, bool* needConnect, ncclSimInfo_t* simInfo) {
@@ -2651,10 +2701,12 @@ ncclResult_t ncclPrepareTasks(ncclComm_t comm, bool* algoNeedConnect, bool* need
     return ncclSuccess;
   }
 
+  // Tune the ordinary queue before sorting so plugins and simulation observe the same order.
   while(task) {
     NCCLCHECK(getAlgoInfo(comm, task, simInfo));
     task = task->next;
   }
+  if (planner->nTasksColl > 1) sortCollTasksByTrafficAndType(&planner->collTaskQueue);
 
   task = ncclIntruQueueHead(&planner->collTaskQueue);
   while(task) {
