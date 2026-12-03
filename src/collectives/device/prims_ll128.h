@@ -28,7 +28,7 @@ class Primitives<T, FUNC, ProtoLL128, NRECV, NSEND, DIRECT, P2P>:
   uint64_t recvConnHead = 0;
 
   struct ncclConnInfo* sendConn = NULL;
-  volatile int* sendConnFifoPtr = NULL;
+  volatile struct ncclConnFifo* sendConnFifo = NULL;
   volatile uint64_t* sendConnTailPtr = NULL;
   uint64_t sendConnTail;
   volatile uint64_t* sendConnHeadPtr = NULL;
@@ -72,8 +72,8 @@ class Primitives<T, FUNC, ProtoLL128, NRECV, NSEND, DIRECT, P2P>:
         sendConnHeadCache = volatileLoadU64(sendConnHeadPtr);
         if (checkAbort(comm, spins, abort, hangSpins)) break;
       }
-      if (sendConnFifoPtr) {
-        sendConnFifoPtr[sendStep[wid]%NCCL_STEPS] = nbytes;
+      if (sendConnFifo) {
+        sendConnFifo[sendStep[wid]%NCCL_STEPS].size = nbytes;
       }
       sendConnHead += 1;
     }
@@ -450,10 +450,10 @@ class Primitives<T, FUNC, ProtoLL128, NRECV, NSEND, DIRECT, P2P>:
       sendConnHeadPtr = sendConn->head;
       sendConnHeadCache = volatileLoadU64(sendConnHeadPtr);
       sendConnHead = sendConn->step;
-      sendConnFifoPtr = sendConn->sizesFifo;
+      sendConnFifo = sendConn->connFifo;
     }
     if (tid >= nthreads-WARP_SIZE && wid<nsend) {
-      if (sendConn->sizesFifo) {
+      if (sendConn->connFifo) {
         sendConnTailPtr = sendConn->tail;
         sendConnTail = sendConn->step;
       }

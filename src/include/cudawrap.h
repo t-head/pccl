@@ -58,6 +58,7 @@ extern int ncclLegacyCudaRegister();
 
 ncclResult_t ncclHggcLibraryInit(void);
 bool ncclHggcDmaBufSupported(int device);
+// data must be host-page aligned; size is rounded up to whole host pages for export.
 ncclResult_t ncclHggcGetDmaBufFd(int* fd, void* data, size_t size, unsigned long long flags = 0);
 
 extern uint ncclSystemDriverVersionCache;

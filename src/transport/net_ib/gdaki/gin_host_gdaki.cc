@@ -91,7 +91,6 @@ static ncclResult_t gdakiGetDmaBufFd(void *addr, size_t length, int *fd,
   if (ncclParamDmaBufEnable() == 0) return ncclInvalidUsage;
 
   // With offset=0 and iova=0, the DMA-BUF export must start at addr.
-  // Reject addresses that the shared helper would round down to an earlier page.
   long hostPageSize = sysconf(_SC_PAGESIZE);
   if (hostPageSize <= 0 || (uintptr_t)addr % (size_t)hostPageSize != 0) return ncclInvalidUsage;
 

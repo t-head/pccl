@@ -163,11 +163,12 @@ ncclResult_t ncclHggcGetDmaBufFd(int* fd, void* data, size_t size, unsigned long
   if (hostPageSize <= 0 || size == 0) return ncclInvalidArgument;
   size_t pageSize = (size_t)hostPageSize;
   uintptr_t addr = (uintptr_t)data;
+  // Keep the export base equal to the registration address so offset=0 stays valid.
+  if (addr % pageSize != 0) return ncclInvalidArgument;
   if (size > UINTPTR_MAX - addr) return ncclInvalidArgument;
-  uintptr_t alignedAddr = addr - addr % pageSize;
-  if (size > SIZE_MAX - (addr - alignedAddr) - (pageSize - 1)) return ncclInvalidArgument;
-  size_t alignedSize = (size + addr - alignedAddr + pageSize - 1) / pageSize * pageSize;
-  HGCHECK(pfn_hgMemGetHandleForAddressRange(fd, (HGdeviceptr)alignedAddr, alignedSize,
+  if (size > SIZE_MAX - (pageSize - 1)) return ncclInvalidArgument;
+  size_t alignedSize = (size + pageSize - 1) / pageSize * pageSize;
+  HGCHECK(pfn_hgMemGetHandleForAddressRange(fd, (HGdeviceptr)addr, alignedSize,
                                          HG_MEM_RANGE_HANDLE_TYPE_DMA_BUF_FD, flags));
   return ncclSuccess;
 }
