@@ -1,20 +1,22 @@
 {
   "classification": {
-    "base_sha": "9f9dd37eba158ed1b5c1b30ee5133b0a53749c25",
-    "head_sha": "c934b0a275c326f5a87525e1d4c3acc854af42cc",
-    "input_fingerprint": "f4fd9dd22931334e83816ea1ad1d5be5a52898aca8f71d15ee35be19d0ac628e",
+    "base_ref": "main",
+    "head_sha": "a174595ffb5e87c09b85b9822458253fc5470d76",
+    "input_fingerprint": "b0dae06428dc512d8c86f680a07ae13da81d620bc3957cd842748fad85502959",
+    "omitted_patches": [],
     "pr_number": 259,
     "proposal": {
       "additional_modules": [],
       "modules": [
-        "network",
-        "profiler"
+        "network"
       ],
-      "reason": "Primary is **network**: `src/transport/net_socket.cc` changes Socket transfer behavior (inline header+payload path, `PCCL_SOCKET_INLINE`/`PCCL_SOCKET_MIN_TASKSIZE`, request/task progress and completion semantics, size validation) and `src/transport/net_ib/p2p.cc`/`src/transport/net.cc` wire Proxy-step handles through IB/Socket send/recv paths, which is the main functional transport change. Secondary is **profiler**: `src/plugin/profiler.cc` changes net-event callback lifecycle/guards (start/stop/update null-handle behavior), and `ext-profiler/example/plugin.cc` + `print_event.cc` add bounded net-event reservation/printing, requiring profiler-plugin event-contract review."
+      "reason": "src/transport/net_socket.cc changes Socket backend wire/progress behavior by inlining small payloads into the control message, validating/latched PCCL_SOCKET_INLINE and PCCL_SOCKET_MIN_TASKSIZE per connection, preserving partial control-message offsets across polls, and recalculating subtask partitioning after inline bytes; this is a substantive network-transport protocol/resource change owned by network rather than generic transport selection."
     },
-    "run_number": 127
+    "run_number": 223
   },
+  "pending_run_id": 47084670257,
   "reviewers": {
+    "network": 341355176,
     "profiler": 340521072
   }
 }
