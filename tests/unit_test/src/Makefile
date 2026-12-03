@@ -57,7 +57,7 @@ define build_func_rdc
   fi
 endef
 
-BIN_FILES_LIST := collPcclUnit sendRecvPcclUnit hggcGraphUnit pcclCommAbort pcclGroupSimulateEnd pcclCommMemManager
+BIN_FILES_LIST := collPcclUnit sendRecvPcclUnit hggcGraphUnit mixedGroup pcclCommAbort pcclGroupSimulateEnd pcclCommMemManager
 ifeq ($(MPI), 1)
 BIN_FILES_LIST += pcclCommShrink pcclCommGrow pcclCommRevoke
 endif
@@ -100,6 +100,9 @@ ${BUILDDIR}/pcclCommGrowTest: pcclCommGrowTest.cu
 ${BUILDDIR}/pcclCommRevokeTest: pcclCommRevokeTest.cu
 	$(call build_func, $@, pcclCommRevokeTest)
 endif
+
+${BUILDDIR}/mixedGroupTest: mixedGroupTest.cu
+	$(call build_func, $@, mixedGroupTest)
 
 ${BUILDDIR}/pcclCommAbortTest: pcclCommAbortTest.cu
 	$(call build_func, $@, pcclCommAbortTest)

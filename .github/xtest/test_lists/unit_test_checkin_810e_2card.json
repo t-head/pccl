@@ -37,6 +37,12 @@
     },
     {
       "check": "exit_code",
+      "cmd": "HGGC_VISIBLE_DEVICES=0,1 build/mixedGroupTest",
+      "name": "checkin_mixedGroupTest_2_ranks",
+      "nodes": 1
+    },
+    {
+      "check": "exit_code",
       "cmd": "HGGC_VISIBLE_DEVICES=0,1 build/hggcGraphUnitTest --num_threads=2 --test_config_file {test_root}/pccl/tests/unit_test/feature_test_configs/group_aggregation_test.json",
       "name": "checkin_hggcGraphUnitTest_num_threads_2_group_aggregation_test",
       "nodes": 1

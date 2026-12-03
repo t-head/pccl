@@ -214,7 +214,12 @@ pcclResult_t  pcclCommUserRank(const pcclComm_t comm, int* rank);
 pcclResult_t  pcclGetVersion(int *version);
 pcclResult_t  pcclGetUniqueId(pcclUniqueId* uniqueId);
 
-// group operation
+// For each communicator, all participating ranks must issue matching collectives
+// in the same order and group the same subsequences together. With nested
+// groups, only the outermost pcclGroupEnd defines a boundary.
+// Collectives in a group may be reordered or run concurrently. If one needs
+// another's output, submit them in separate groups on the same stream or
+// establish an explicit stream dependency between the groups.
 pcclResult_t  pcclGroupStart();
 pcclResult_t  pcclGroupEnd();
 
