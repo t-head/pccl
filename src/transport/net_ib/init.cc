@@ -445,6 +445,10 @@ exit:
   return res;
 }
 
+bool ncclIbDevIsRoce(int dev) {
+  return dev >= 0 && dev < ncclNIbDevs && ncclIbDevs[dev].link == IBV_LINK_LAYER_ETHERNET;
+}
+
 ncclResult_t ncclIbDevices(int* ndev) {
   *ndev = ncclNIbDevs;
   return ncclSuccess;

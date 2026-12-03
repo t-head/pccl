@@ -649,16 +649,24 @@ ncclResult_t ncclTopoGetAlgoTime(ncclComm_t comm, int coll, int algorithm, int p
   }
 
   int logSize = log2i(nBytes>>6);
-  if (algorithm == NCCL_ALGO_TREE && logSize < 23) bw *= treeCorrectionFactor[protocol][logSize];
+  if (algorithm == NCCL_ALGO_TREE && logSize < 23) {
+    // Single-task CBD uses all 16 channels here. The generic medium-size
+    // penalty underestimates Tree LL128 bandwidth on the measured RoCE shape.
+    const bool fullBandwidth = comm->m890pRoce && comm->nNodes == 2 && comm->maxLocalRanks == 8 &&
+        comm->nChannels == 16 && comm->planner.nTasksColl == 1 &&
+        coll == ncclFuncAllReduce && protocol == NCCL_PROTO_LL128 &&
+        nBytes >= (8u << 20) && nBytes <= (16u << 20);
+    if (!fullBandwidth) bw *= treeCorrectionFactor[protocol][logSize];
+  }
   if (algorithm == NCCL_ALGO_FC && (comm->ppuType == _ZW_M890P || comm->ppuType == _ZW_M890L) && comm->nRanks == 4 && logSize < 28) {
     auto it = fcCorrectionFactor.find(packKey(coll, protocol));
     if (it != fcCorrectionFactor.end()) {
       bw *= it->second[logSize];
     }
   }
-  if (nChannels != 0) {
-    int nChannels = (algorithm == NCCL_ALGO_FC) ? comm->fcnChannels : comm->nChannels;
-    bw = bw / nChannels * nChannels;
+  if (nChannels > 0) {
+    const int available = algorithm == NCCL_ALGO_FC ? comm->fcnChannels : comm->nChannels;
+    if (available > nChannels) bw *= float(nChannels) / available;
   }
   if (algorithm == NCCL_ALGO_RING && (protocol == NCCL_PROTO_SIMPLE || protocol == NCCL_PROTO_SIGNAL
         || protocol == NCCL_PROTO_SIMPLE_BULK || protocol == NCCL_PROTO_SIGNAL_BULK

@@ -454,6 +454,7 @@ struct pcclComm {
   // All-rank agreement on SM89+, ICNS presence and no explicit algorithm/kernel selection.
   bool ceAutoAllGatherEligible;
   PPU_TYPE ppuType; // PPU model type
+  bool m890pRoce; // All ranks use M890P and built-in RoCE on the Ring and Tree graphs.
   pcclICNRemoteDeviceType_t icnRmtType; // ICN remote device type
   int64_t busId;   // my PCI bus ID in int format
   cpu_set_t cpuAffinity; // CPU affinity of the GPU
