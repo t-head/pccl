@@ -228,11 +228,11 @@ Result verification inspects all platform groups before filtering each workbook;
 cross-platform duplicate or misplaced Case evidence remains `UNVERIFIED`.
 
 `generate_pr_cases.py` writes the reviewed 810E PR input under
-`minimal-csv-oam810e-eic`: 68 standard Cases (66 single-node and two two-node)
+`minimal-csv-oam810e-eic`: 69 standard Cases (67 single-node and two two-node)
 and nine notsm Cases. Single-node coverage includes five two-rank op_perf
 collectives, the complete nine-Case sanity_register family in both standard
 and notsm, and two native unit smoke Cases. The checkin-list adaptation is split
-by the cards each command needs: the two `--num_gpus=2` collective Cases and
+by the cards each command needs: the two `--num_gpus=2` collective Cases, the two-rank mixed-group regression, and
 three `hggcGraphUnitTest` configs at `--num_threads=2` (with
 `HGGC_VISIBLE_DEVICES=0,1`) keep the two-card
 `postsil_unit_test_810e_single_node_suite`, while the 35 `--num_gpus=4`

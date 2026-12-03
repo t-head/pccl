@@ -88,7 +88,7 @@ class PlatformCasesTests(unittest.TestCase):
 
     def test_pr_bundle_has_standard_notsm_and_two_node_coverage(self):
         bundle = generate_pr_cases.build_pr_bundle(SHA, SHA)
-        self.assertEqual(len(bundle["standard"]), 68)
+        self.assertEqual(len(bundle["standard"]), 69)
         self.assertEqual(len(bundle["notsm"]), 9)
         self.assertFalse(any("GIN_TYPE=" in row["cmd"]
                              for row in bundle["standard"] + bundle["notsm"]))
@@ -129,15 +129,15 @@ class PlatformCasesTests(unittest.TestCase):
         self.assertEqual({row["name"] for row in standard_register},
                          {row["name"] for row in bundle["notsm"]})
         native = [row for row in bundle["standard"]
-                  if "collPcclUnitTest" in row["cmd"] or "hggcGraphUnitTest" in row["cmd"]]
-        self.assertEqual(len(native), 46)
+                  if any(binary in row["cmd"] for binary in ("collPcclUnitTest", "hggcGraphUnitTest", "mixedGroupTest"))]
+        self.assertEqual(len(native), 47)
         self.assertTrue(all("unit_test.py" not in row["cmd"] for row in native))
         two_card_suite = ("pccl_810e_postsil_unit_test_single_node1_plan",
                           "postsil_unit_test_810e_single_node_suite")
         four_card_suite = ("pccl_810e_postsil_unit_test_4card_single_node1_plan",
                            "postsil_unit_test_810e_4card_single_node_suite")
         self.assertEqual(Counter((row["plan"], row["suite"]) for row in native),
-                         Counter({two_card_suite: 7, four_card_suite: 39}))
+                         Counter({two_card_suite: 8, four_card_suite: 39}))
         checkin_coll = [row for row in native if "checkin_collPcclUnitTest" in row["name"]]
         self.assertEqual(len(checkin_coll), 37)
         self.assertEqual(sum("--num_gpus=2" in row["cmd"] for row in checkin_coll), 2)
