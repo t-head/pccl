@@ -59,7 +59,7 @@ endef
 
 BIN_FILES_LIST := collPcclUnit sendRecvPcclUnit hggcGraphUnit pcclCommAbort pcclGroupSimulateEnd pcclCommMemManager
 ifeq ($(MPI), 1)
-BIN_FILES_LIST += pcclCommShrink
+BIN_FILES_LIST += pcclCommShrink pcclCommGrow pcclCommRevoke
 endif
 BIN_FILES := $(BIN_FILES_LIST:%=${BUILDDIR}/%Test)
 # bench_oki uses one SIMT warp per QP, independently of USE_SIMT for other tests.
@@ -93,6 +93,12 @@ ${BUILDDIR}/hggcGraphUnitTest: hggcGraphUnitTest.cu
 ifeq ($(MPI), 1)
 ${BUILDDIR}/pcclCommShrinkTest: pcclCommShrinkTest.cu
 	$(call build_func, $@, pcclCommShrinkTest)
+
+${BUILDDIR}/pcclCommGrowTest: pcclCommGrowTest.cu
+	$(call build_func, $@, pcclCommGrowTest)
+
+${BUILDDIR}/pcclCommRevokeTest: pcclCommRevokeTest.cu
+	$(call build_func, $@, pcclCommRevokeTest)
 endif
 
 ${BUILDDIR}/pcclCommAbortTest: pcclCommAbortTest.cu
@@ -117,3 +123,15 @@ ${BUILDDIR}/bench_oki:
 	@echo "bench_oki requires an ltOki-enabled SDK (USE_OKI=1)." >&2
 	@false
 endif
+
+.PHONY: ce_oki_mixed
+ce_oki_mixed: ${BUILDDIR}/ce_oki_mixed_test
+
+${BUILDDIR}/ce_oki_mixed_test: ce_oki_mixed_test.cc Makefile makefiles/common.mk $(PCCL_HOME)/lib/libpccl.so
+	@printf "Compiling  %-35s > %s\n" $< $@
+	mkdir -p ${BUILDDIR}
+	$(HGCC) $(HGFLAGS) -DPCCL_OS_LINUX \
+	  -DPCCL_HGGC_VERSION=$(HGGC_VERSION_CODE) -DSWITCH_TO_HGGCRT -I../../../src \
+	  -I../../../src/include -I../../../src/include/drv_eit -I../../../src/include/plugin \
+	  -O2 $< -L$(PCCL_HOME)/lib $(filter-out -lmpi,$(HGLDFLAGS)) \
+	  -ldl -lrt -lpthread -Xlinker --export-dynamic -o $@

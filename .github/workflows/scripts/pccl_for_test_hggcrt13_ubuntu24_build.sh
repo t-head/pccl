@@ -13,8 +13,8 @@ set -e
 # Keep the body in sync with pccl_hggcrt13_tar_build.sh by hand; the two are meant to start out
 # identical and diverge only on purpose. This script diverges by building with --enable_tests and
 # shipping the complete pccl/tests subtree: the test pipeline runs graphSearchTest from
-# tests/graph_search_test/build/ and reads the topology XMLs next to it. A second, test-free build
-# pass adds the pcclras/pcclparam binaries that the test target omits.
+# tests/graph_search_test/build/ and reads the topology XMLs next to it. The test-free build
+# pass adds pcclras/pcclparam; the separate MPI unit-test build feeds the daily full test.
 #
 # Validate required environment variables.
 if [ -z "${source_home}" ]; then
@@ -214,12 +214,8 @@ REPO
     rm -rf /var/cache/yum /var/cache/dnf
 }
 
-# pccl's makefiles always pass -std=c++14 (makefiles/common.mk), but a CentOS 7 based image ships
-# gcc 4.8.5, which predates that switch, so the host compile died with
-#   g++: error: unrecognized command line option '-std=c++14'
-# and every object file after the first one failed the same way. Nothing in the el7 repositories
-# carries a newer g++, but SCL's devtoolset does, so install one and put it on PATH. Images whose
-# compiler already understands the flag return early.
+# HGGCRT 13 builds require C++17. Use SCL's devtoolset on CentOS 7 images
+# whose system compiler predates that standard.
 # scl-utils in the CentOS 7 vault pulls policycoreutils-python, whose libsemanage-python asks for
 # the strictly equal libsemanage-2.5-14.el7 while alios7 installs libsemanage-2.5-14.1.aliOS7, so
 # the transaction stays unsatisfiable whatever multilib escape is used:
@@ -260,7 +256,7 @@ install_toolset_from_rpms() {
 }
 
 # alios7 is the only image whose SCL transaction can never be satisfied (see the libsemanage note
-# in ensure_cxx14_compiler), so the caller sends it straight to the RPM path. Read the identity from
+# in ensure_cxx17_compiler), so the caller sends it straight to the RPM path. Read the identity from
 # os-release rather than the matrix label so a renamed table row still behaves correctly.
 is_alios7() {
     local id version
@@ -280,17 +276,17 @@ is_alios7() {
     return 1
 }
 
-ensure_cxx14_compiler() {
-    local probe=/tmp/cxx14-probe
+ensure_cxx17_compiler() {
+    local probe=/tmp/cxx17-probe
     local toolset
     printf 'int main() { return 0; }\n' > "${probe}.cc"
-    if g++ -std=c++14 -o "${probe}" "${probe}.cc" >/dev/null 2>&1; then
+    if g++ -std=c++17 -o "${probe}" "${probe}.cc" >/dev/null 2>&1; then
         rm -f "${probe}" "${probe}.cc"
-        echo "compiler $(g++ -dumpversion 2>/dev/null) already accepts -std=c++14"
+        echo "compiler $(g++ -dumpversion 2>/dev/null) already accepts -std=c++17"
         return 0
     fi
     rm -f "${probe}" "${probe}.cc"
-    echo "compiler $(g++ -dumpversion 2>/dev/null) rejects -std=c++14; looking for a newer one"
+    echo "compiler $(g++ -dumpversion 2>/dev/null) rejects -std=c++17; looking for a newer one"
     # devtoolset-9 ships binutils 2.32, whose assembler rejects the DWARF-5 directives a newer
     # compiler emits (as: Error: unknown .loc sub-directive `view' / unknown pseudo-op: `.lvu26'),
     # while devtoolset-10 and -11 bring binutils 2.35/2.36.1 and their assembler understands them.
@@ -336,7 +332,7 @@ REPO
             source "/opt/rh/${toolset}/enable"
             hash -r
             printf 'int main() { return 0; }\n' > "${probe}.cc"
-            if g++ -std=c++14 -o "${probe}" "${probe}.cc" >/dev/null 2>&1; then
+            if g++ -std=c++17 -o "${probe}" "${probe}.cc" >/dev/null 2>&1; then
                 rm -f "${probe}" "${probe}.cc"
                 echo "using ${toolset}: $(g++ --version | head -n 1)"
                 echo "assembler $(command -v as): $(as --version 2>/dev/null | head -n 1)"
@@ -345,7 +341,7 @@ REPO
             rm -f "${probe}" "${probe}.cc"
         fi
     done
-    echo "::error::no compiler on this image accepts -std=c++14; the build cannot start"
+    echo "::error::no compiler on this image accepts -std=c++17; the build cannot start"
     return 1
 }
 
@@ -364,7 +360,7 @@ ensure_modern_libstdcxx() {
     local sdk_probe="${source_home}/PPU_SDK/bin/hgcc"
     local newest
     [ -f "${system_lib}" ] || return 0
-    # ensure_cxx14_compiler may already have put a newer libstdc++ on the loader path (devtoolset
+    # ensure_cxx17_compiler may already have put a newer libstdc++ on the loader path (devtoolset
     # ships one under /opt/rh), so only download one when the SDK tools still cannot start.
     if [ -x "${sdk_probe}" ] && "${sdk_probe}" --version >/dev/null 2>&1; then
         echo "${sdk_probe} starts with the current loader path; no extra libstdc++ needed"
@@ -474,13 +470,10 @@ prepare_symmetric_sources() {
 dump_pccl_link_diagnostics() {
     local archive
     local hgcc_bin="${source_home}/PPU_SDK/bin/hgcc"
-    local parsed
     echo "::error::the pccl build failed; collecting link diagnostics"
     if [ -x "${hgcc_bin}" ]; then
         echo "hgcc --version:"
         "${hgcc_bin}" --version 2>&1 | head -n 3 || true
-        parsed=$("${hgcc_bin}" --version 2>/dev/null | grep version | sed 's/.*version //' | sed 's/\,.*//')
-        echo "version parsed by makefiles/common.mk: '${parsed}'"
     else
         echo "${hgcc_bin} is missing"
     fi
@@ -648,8 +641,8 @@ install_build_dependencies
 
 ensure_which
 
-echo "######################### $(date +%Y%m%d%H%M%S) Ensure a -std=c++14 aware compiler ##########################"
-ensure_cxx14_compiler || exit 1
+echo "######################### $(date +%Y%m%d%H%M%S) Ensure a -std=c++17 aware compiler ##########################"
+ensure_cxx17_compiler || exit 1
 
 echo "######################### $(date +%Y%m%d%H%M%S) Source PPU_SDK ##########################"
 # The plain OS images carry no PPU SDK, so the .run package (~1.2 GB) has to be downloaded and
@@ -724,7 +717,8 @@ prepare_symmetric_sources
 #   libhg_wrapper.so: undefined reference to `std::__cxx11::basic_stringstream<...>@GLIBCXX_3.4.21'
 # A host that runs these libraries needs a libstdc++ new enough for the SDK anyway, so let the link
 # step trust the shared libraries instead of failing on them; the objects compiled here keep their
-# full symbol checking.
+# full symbol checking. The unit-test link has to stay out of it, which is why the test pass below
+# runs with `env -u LDFLAGS`.
 export LDFLAGS="${LDFLAGS:+${LDFLAGS} }-Wl,--allow-shlib-undefined"
 # build.sh only bounds make when --cpu_num is positive; with 0 it falls through to a bare
 # `make -j`, which is unbounded and OOMs the link step on a small build machine. Resolve the
@@ -737,14 +731,21 @@ esac
 if [ "${cpu_num}" -le 0 ]; then
     cpu_num=$(nproc 2>/dev/null || echo 2)
 fi
-# build.sh defaults --hggcrt_version to 12 and forwards it to make, which stamps the
-# hggcrt_version field of the packaged release.yaml, so this HGGCRT 13 script has to name its
-# runtime explicitly or the bundle advertises v2.
 build_log=/tmp/pccl-build.log
+# Two passes, test-free first. A test build replaces `binary` with `tests` in src/Makefile, so
+# pcclras/pcclparam only exist in a test-free pass and the pccl_build/bin/pcclras copy below needs
+# them; building the library first also lets the test pass reuse it incrementally.
+# The test pass then runs with `env -u LDFLAGS`: tests/unit_test/src/makefiles/common.mk forwards
+# every word of the host LDFLAGS through hgcc's -Xcompiler, which takes a comma-separated list, so
+# the -Wl,--allow-shlib-undefined exported above would arrive as "-Wl" plus
+# "--allow-shlib-undefined" and the link would fail with
+#   g++: error: unrecognized command-line option '-Wl'
+# Dropping it for that one pass leaves the exemption on the library and utility links, which is
+# where the prebuilt SDK libraries are actually referenced.
 set +e
 if [ -n "${package_version}" ]; then
     echo "Building with package version: ${package_version}"
-    bash build.sh --use_sdk --hggcrt_version 13 --package_version ${package_version} --cpu_num ${cpu_num} --enable_tests 2>&1 | tee "${build_log}"
+    bash build.sh --use_sdk --package_version ${package_version} --cpu_num ${cpu_num} 2>&1 | tee "${build_log}"
 else
     echo "Building without package version (default)"
     VERSION_FILE="${source_home}/pccl/makefiles/version.mk"
@@ -753,19 +754,16 @@ else
     PCCL_PATCH=$(grep "^PCCL_PATCH" ${VERSION_FILE} | sed 's/.*:=\s*//')
     TIMESTAMP=$(date +%Y%m%d%H%M%S)
     GENERATED_VERSION="${PCCL_MAJOR}.${PCCL_MINOR}.${PCCL_PATCH}-${TIMESTAMP}"
-    bash build.sh --use_sdk --hggcrt_version 13 --package_version ${GENERATED_VERSION} --cpu_num ${cpu_num} --enable_tests 2>&1 | tee "${build_log}"
+    bash build.sh --use_sdk --package_version ${GENERATED_VERSION} --cpu_num ${cpu_num} 2>&1 | tee "${build_log}"
 fi
 build_rc=${PIPESTATUS[0]}
-# A test build replaces `binary` with `tests` in src/Makefile, so pcclras/pcclparam only exist in a
-# test-free pass; without them the pccl_build/bin/pcclras copy below fails. The second run is
-# incremental: the library and the test artifacts above are already up to date.
 if [ "${build_rc}" -eq 0 ]; then
-    echo "Building the utility binaries the test build omits"
-    build_log=/tmp/pccl-build-utils.log
+    echo "Building the unit tests without the shared-library link exemption"
+    build_log=/tmp/pccl-build-tests.log
     if [ -n "${package_version}" ]; then
-        bash build.sh --use_sdk --hggcrt_version 13 --package_version ${package_version} --cpu_num ${cpu_num} 2>&1 | tee "${build_log}"
+        env -u LDFLAGS bash build.sh --use_sdk --package_version ${package_version} --cpu_num ${cpu_num} --enable_tests 2>&1 | tee "${build_log}"
     else
-        bash build.sh --use_sdk --hggcrt_version 13 --package_version ${GENERATED_VERSION} --cpu_num ${cpu_num} 2>&1 | tee "${build_log}"
+        env -u LDFLAGS bash build.sh --use_sdk --package_version ${GENERATED_VERSION} --cpu_num ${cpu_num} --enable_tests 2>&1 | tee "${build_log}"
     fi
     build_rc=${PIPESTATUS[0]}
 fi
@@ -800,6 +798,18 @@ assert_symmetric_tables() {
 }
 assert_symmetric_tables
 
+# Leave the existing test-box paths alone. The daily runner uses the MPI variants even for
+# one-node groups; communicator Shrink/Grow/Revoke are MPI-only targets.
+native_mpi_dir="${build_output}/pccl_build/multi_process"
+native_mpi_targets=()
+for binary in collPcclUnitTest hggcGraphUnitTest pcclCommAbortTest \
+              pcclCommShrinkTest pcclCommGrowTest pcclCommRevokeTest; do
+    native_mpi_targets+=("${native_mpi_dir}/${binary}")
+done
+env -u LDFLAGS make -j"${cpu_num}" -C "${source_home}/pccl/tests/unit_test/src" \
+    PCCL_HOME="${source_home}/pccl/build" PPU_ARCHS=ppu_10,ppu_15 MPI=1 \
+    BUILDDIR="${native_mpi_dir}" "${native_mpi_targets[@]}"
+
 mkdir -p ${build_output}/pccl_build
 mkdir -p ${build_output}/pccl_build/lib
 
@@ -818,26 +828,22 @@ cp ${source_home}/pccl/LICENSE.txt ${build_output}/pccl_build/LICENSE.txt
 
 cp ${source_home}/pccl/build/release.yaml ${build_output}/pccl_build/release.yaml
 
-# Fail the row early when --enable_tests silently skipped the test targets. The graph-search
-# binary and every topology/reference XML it reads live under tests/, which the test pipeline
-# addresses as {test_root}/pccl/tests/..., so ship that complete subtree under pccl/.
-for binary in build/collPcclUnitTest build/hggcGraphUnitTest build/pcclCommAbortTest \
-              tests/graph_search_test/build/graphSearchTest; do
-    if [ ! -x "${source_home}/pccl/${binary}" ]; then
-        echo "::error::--enable_tests did not produce ${binary}"
-        exit 1
-    fi
-done
+# The graph-search binary and its topology/reference XMLs live under tests/, which the test
+# pipeline addresses as {test_root}/pccl/tests/..., so ship that complete subtree under pccl/.
+if [ ! -x "${source_home}/pccl/tests/graph_search_test/build/graphSearchTest" ]; then
+    echo '::error::--enable_tests did not produce graphSearchTest'
+    exit 1
+fi
 mkdir -p ${build_output}/pccl
 cp -a ${source_home}/pccl/tests ${build_output}/pccl/
+cp -a "${source_home}/pccl/tests/graph_search_test/build/graphSearchTest" "${native_mpi_dir}/"
 
 echo "BUILD PCCL FINISHED"
 
 # pccl-tests ships from this same run: the perf binaries are linked against the libpccl.so built a
 # few lines above, so packaging both here guarantees they belong to the same commit, SDK and
 # toolchain instead of two workflows that can drift apart. The stage reuses ${source_home}/pccl/build
-# rather than rebuilding pccl, and it is skipped (with a warning) when the job did not check
-# pccl-tests out, which keeps this script usable on its own.
+# rather than rebuilding pccl. A paired pccl-tests checkout is required for a usable bundle.
 build_pccl_tests_variant() {
     local log="/tmp/$1.log"
     local rc
@@ -855,11 +861,11 @@ build_pccl_tests_variant() {
 package_pccl_tests() {
     local repo="${source_home}/pccl-tests"
     local bins="all_gather_perf all_reduce_perf broadcast_perf reduce_scatter_perf reduce_perf"
-    local component bin
+    local bin
     bins="${bins} alltoall_perf alltoallv_perf gather_perf scatter_perf sendrecv_perf hypercube_perf"
     if [ ! -f "${repo}/build.sh" ]; then
-        echo "::warning::${repo} is not checked out, skipping the pccl-tests tarball"
-        return 0
+        echo "::error::${repo} must be checked out before building the for-test bundle"
+        exit 1
     fi
     if [ ! -f "${source_home}/pccl/build/lib/libpccl.so" ]; then
         echo "::error::${source_home}/pccl/build/lib/libpccl.so is missing, pccl-tests cannot link against this build"
@@ -894,6 +900,19 @@ package_pccl_tests() {
 package_pccl_tests
 mkdir -p ${build_output}/comm-internal-testbox/tests/pccl-tests
 cp -r ${source_home}/pccl-tests/* ${build_output}/comm-internal-testbox/tests/pccl-tests
+
+# Include the small runtime helpers at their worker-visible paths and record the commits actually
+# checked out for compilation, which may differ from the commits that triggered a pinned build.
+xtest="${source_home}/pccl/.github/xtest"
+xtest_output="${build_output}/pccl/.github/xtest"
+mkdir -p "${xtest_output}"
+cp -a "${xtest}"/{artifact_cache.py,run_cases.py,requirements.txt,device_map_exec.sh,remote_recovery.py,cluster-bin} \
+    "${xtest_output}/"
+python3 -S -B "${xtest}/for_test_bundle.py" manifest \
+    --output "${build_output}/for-test-build.json" \
+    --pccl-revision "$(git -c safe.directory="${source_home}/pccl" -C "${source_home}/pccl" rev-parse HEAD)" \
+    --pccl-tests-revision "$(git -c safe.directory="${source_home}/pccl-tests" -C "${source_home}/pccl-tests" rev-parse HEAD)" \
+    --pccl-tests-branch "${pccl_tests_branch:-unknown}"
 
 # This row exists to hand a ready-to-run test box to the test pipeline, so the whole ${build_output}
 # tree travels as one archive: pccl_build/ and comm-internal-testbox/ (pccl-tests sources).

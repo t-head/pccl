@@ -330,6 +330,39 @@ struct ncclSymPrims {
   }
 };
 
+template<int Unroll>
+struct pcclSymkRecvReduce {
+  template<typename Elt, typename Session, typename EltToAcc, typename Reduce>
+  static __device__ __forceinline__ auto run(
+      Session& session, int slot, int count, int stride, EltToAcc eltToAcc, Reduce reduce
+    ) -> decltype(eltToAcc(pccl::utility::declval<Elt>())) {
+    if (count <= Unroll/2) {
+      return pcclSymkRecvReduce<Unroll/2>::template run<Elt>(session, slot, count, stride, eltToAcc, reduce);
+    }
+    return session.template recvReduce<Unroll, Elt>(slot, count, stride, eltToAcc, reduce);
+  }
+};
+
+template<>
+struct pcclSymkRecvReduce<1> {
+  template<typename Elt, typename Session, typename EltToAcc, typename Reduce>
+  static __device__ __forceinline__ auto run(
+      Session& session, int slot, int count, int stride, EltToAcc eltToAcc, Reduce reduce
+    ) -> decltype(eltToAcc(pccl::utility::declval<Elt>())) {
+    return session.template recvReduce<1, Elt>(slot, count, stride, eltToAcc, reduce);
+  }
+};
+
+template<>
+struct pcclSymkRecvReduce<4> {
+  template<typename Elt, typename Session, typename EltToAcc, typename Reduce>
+  static __device__ __forceinline__ auto run(
+      Session& session, int slot, int count, int stride, EltToAcc eltToAcc, Reduce reduce
+    ) -> decltype(eltToAcc(pccl::utility::declval<Elt>())) {
+    return session.template recvReduce<4, Elt>(slot, count, stride, eltToAcc, reduce);
+  }
+};
+
 struct ncclSymkPrims {
   int const &rank;
   int const &nRanks;
@@ -508,29 +541,10 @@ public:
   __device__ Pack recvReduceLL(int slot, int stride, Red red) {
     using Acc = typename Red::EltType;
     using AccPack = BytePack<sizeof(Pack)*sizeof(Acc)/sizeof(T)>;
-    AccPack acc;
-    bool first = true;
-    int r = 0;
-    #pragma unroll 1
-    for (; r+Unroll <= nRanks; r += Unroll) {
-      Pack got[Unroll];
-      this->template recvLL</*Min=*/Unroll>(slot + r*stride, Unroll, stride, got);
-      AccPack acc0 = applyCast<T, Acc>(got[0]);
-      acc = first ? acc0 : applyReduce(red, acc, acc0);
-      first = false;
-      #pragma unroll
-      for (int i=1; i < Unroll; i++) acc = applyReduce(red, acc, applyCast<T, Acc>(got[i]));
-    }
-    if (r < nRanks) {
-      Pack got[Unroll];
-      this->template recvLL</*Min=*/1>(slot + r*stride, nRanks-r, stride, got);
-      AccPack acc0 = applyCast<T, Acc>(got[0]);
-      acc = first ? acc0 : applyReduce(red, acc, acc0);
-      #pragma unroll
-      for (int i=1; i < Unroll-1; i++) {
-        if (r+i < nRanks) acc = applyReduce(red, acc, applyCast<T, Acc>(got[i]));
-      }
-    }
+    auto eltToAcc = [](Pack got) -> AccPack { return applyCast<T, Acc>(got); };
+    auto reduce = [red](AccPack a, AccPack b) -> AccPack { return applyReduce(red, a, b); };
+    AccPack acc = pcclSymkRecvReduce<Unroll>::template run<Pack>(
+      *llSession, slot, nRanks, stride, eltToAcc, reduce);
     return applyCast<Acc, T>(acc);
   }
 

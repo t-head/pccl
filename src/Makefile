@@ -18,7 +18,6 @@ LIBSRCFILES := $(filter-out ce_coll_oki.cc,$(wildcard *.cc)) \
                $(wildcard register/*.cc) \
                $(wildcard misc/*.cc) \
                $(filter-out param/pcclparam.cc,$(wildcard param/*.cc)) \
-               $(wildcard collectives/*.cc) \
                $(wildcard rma/*.cc) \
                $(wildcard transport/*.cc) \
                $(wildcard transport/net_ib/*.cc) \
@@ -59,7 +58,7 @@ BINDIR := $(BUILDDIR)/bin
 INCTARGETS := $(INCEXPORTS:%=$(INCDIR)/%)
 
 # DOCA-GPUNetIO headers ship inside src/transport/net_ib/gdaki/doca-gpunetio/
-# but are exposed to downstream consumers (ext-kernel, ext-tuner) under
+# but are exposed to downstream consumers (plugins/kernel, plugins/tuner/example) under
 # build/include/pccl_device/gin/gdaki/doca_gpunetio/. Append the install
 # targets and define the install rules BEFORE any rule that takes
 # $(INCTARGETS) as prerequisites — Make expands the prereq list at the time
@@ -128,14 +127,6 @@ endif
 
 RELEASE_YAML_NAME := pccl
 
-ifeq ($(HGGCRT_VERSION),12)
-RELEASE_YAML_HGGCRT_VERSION := v2
-else ifeq ($(HGGCRT_VERSION),13)
-RELEASE_YAML_HGGCRT_VERSION := v3
-else
-RELEASE_YAML_HGGCRT_VERSION := unknown
-endif
-
 ##### rules
 ifeq ($(DISABLE_TESTS), 1)
 build : lib staticlib binary release_yaml
@@ -165,7 +156,7 @@ release_yaml :
 	@echo "Generating $(BUILDDIR)/release.yaml"
 	@echo "version: $(RELEASE_YAML_VERSION)" > $(BUILDDIR)/release.yaml
 	@echo "name: $(RELEASE_YAML_NAME)" >> $(BUILDDIR)/release.yaml
-	@echo "hggcrt_version: $(RELEASE_YAML_HGGCRT_VERSION)" >> $(BUILDDIR)/release.yaml
+	@echo "hggcrt_version: $(if $(HGGCRT_MAJOR),v$(HGGCRT_MAJOR),unknown)" >> $(BUILDDIR)/release.yaml
 
 # Empty target to force rebuild
 ALWAYS_REBUILD:

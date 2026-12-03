@@ -190,7 +190,7 @@ struct alignas(16) pcclCeOkiReduceArgs {
 
 // Reduce blocks precede one cmd block; cooperative residency is required.
 template<typename T, int NRANKS, bool AVG>
-__global__ void pcclCeOkiReduceFused(struct pcclCeOkiReduceArgs args);
+__global__ void pcclCeOkiReduceFused(struct pcclCeOkiReduceArgs args, unsigned launchGridX);
 #endif
 
 #define PCCL_OKI_MAX_LOCAL_RANKS 64

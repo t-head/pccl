@@ -29,7 +29,8 @@ jobs:
     if: >-
       github.repository == 't-head/pccl' &&
       !github.event.pull_request.draft &&
-      (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main')
+      (github.event.action == 'opened' || github.event.action == 'ready_for_review' ||
+       (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'))
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -44,24 +45,41 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - name: Install Copilot CLI
-        run: bash .github/scripts/install_copilot.sh
       - name: Classify modules using the review Skill
         id: classify
         env:
           GITHUB_TOKEN: ${{ github.token }}
           COPILOT_CLI: ${{ runner.temp }}/copilot/bin/copilot
+          PR_ACTION: ${{ github.event.action }}
         run: python3 .github/scripts/review_automation.py classify
 
   invite:
     name: Request reviewers
     needs: classify
-    if: needs.classify.outputs.recommendation != ''
+    if: >-
+      needs.classify.outputs.recommendation != '' ||
+      github.event.action == 'opened' || github.event.action == 'ready_for_review'
     permissions:
       contents: write
       pull-requests: write
       statuses: write
     uses: ./.github/workflows/review-module.yml
     with:
-      pr_number: ${{ github.event.pull_request.number || inputs.pr_number }}
+      pr_number: ${{ github.event.pull_request.number || fromJSON(needs.classify.outputs.recommendation).pr_number }}
       recommendation: ${{ needs.classify.outputs.recommendation }}
+
+  sync:
+    name: Refresh saved review invitations
+    if: >-
+      github.repository == 't-head/pccl' &&
+      !github.event.pull_request.draft &&
+      github.event_name == 'pull_request_target' &&
+      github.event.action != 'opened' && github.event.action != 'ready_for_review' &&
+      (github.event.action != 'edited' || github.event.changes.base != null)
+    permissions:
+      contents: write
+      pull-requests: write
+      statuses: write
+    uses: ./.github/workflows/review-module.yml
+    with:
+      pr_number: ${{ github.event.pull_request.number }}

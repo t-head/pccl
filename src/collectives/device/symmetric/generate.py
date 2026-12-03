@@ -123,7 +123,7 @@ def instantiate(k):
   arch_cond = kernel_conds(k)
   template = (
       "__global__ void __launch_bounds__(ncclSymkMaxThreads, ncclSymMinBlocksPerCU)\n"
-      "{cname}(pcclSymkDevWorkArgs4K const args4K) {{\n"
+      "{cname}(pcclSymkDevWorkArgs4K __grid_constant__ const args4K) {{\n"
       "{call}\n"
       "}}"
   )

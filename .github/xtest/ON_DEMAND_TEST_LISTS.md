@@ -84,22 +84,27 @@ The workflow supports two `workflow_dispatch` choices:
 
 - `smoke`: four Cases in one execution group, including one collective and one
   graph native unit Case.
-- `full`: all 10,193 daily Cases in 35 Suites. The current
-  1/2/4/8-node resource policy selects 10,184 Cases in 28 groups and records
-  only the 9 sixteen-node Cases as excluded. Two-rack Suites are isolated from
+- `full`: all 10,203 M890P daily Cases in 35 Suites before filtering. The
+  scheduled 1/2/4-node policy selects 9,484 Cases in 25 M890P groups and records
+  719 eight- or sixteen-node Cases as excluded. Two-rack Suites are isolated from
   ordinary same-resource Suites and use `rack_policy: spread` with
   `rack_count: 2`. Ordinary M890P multi-node groups use `rack_policy: same`
   for automatic same-rack placement. OAM-810E has no rack constraint.
 
-These counts describe the preserved M890P baseline. Daily preparation also
+The M890P full selection adds ten communicator Cases to the preserved source
+baseline. Daily preparation also
 applies `platforms/oam810e_eic.json` to the supported shared families and adds
-7,666 full-selection Cases after excluding all 36 FP8 Cases and 24 GIN Cases
+7,676 full-selection Cases after excluding all 36 FP8 Cases and 24 GIN Cases
 inherited from the shared device_api family. The dedicated 18-Case 810E GIN3
 selection is deferred until GIN communicator support is validated on the target
 environment; M890P GIN coverage is unchanged. Combined dual-platform generation
-produces 17,859 Cases, selects 17,850 in 53 groups, and retains each group's
+produces 17,879 Cases, selects 17,870 in 53 groups, and retains each group's
 platform and `node_selector`. Dual-platform smoke has nine Cases in five groups,
 including one 810E collective and one graph native unit Case.
+
+Both platforms include two Shrink, three Grow and five Revoke native unit
+Cases in `full`. The standard build compiles and stages all three binaries;
+the smoke and PR execution lists exclude these Cases.
 
 The 810E allocation is derived from actual ranks per node rather than always
 requesting 16 cards. MPI rank counts are divided by the number of nodes;
@@ -129,16 +134,17 @@ For daily debug runs, `groups.json` retains the command-derived
 the result artifact retains it in `groups.json` and `daily-summary.json`.
 This is the requested allocation, not a claim that pending Pods received devices.
 
-The 22:00 Asia/Shanghai schedule selects `full`, which uses the same JSON
-generation path as manual dispatch. Monday-Thursday allows 1/2/4/8 nodes and
-selects 10,184 Cases in 28 groups with 9 exclusions. Friday allows 1/2/4/8/16
-nodes and selects all 10,193 Cases in 29 groups. Manual dispatch keeps the
-weekday default unless `allowed_nodes` is explicitly overridden. No legacy
-daily CSV dataset remains.
+After the for-test artifact is uploaded, `build_artifactory` dispatches `full`
+with that exact GitHub Actions artifact ID and allows only 1/2/4 nodes. There
+is no separate 22:00 Asia/Shanghai test schedule. The dual-platform selection
+has 17,160 Cases in 50 groups with 719 exclusions. Manual dispatch uses the same
+JSON generation path, requires `build_artifact_id` from a compatible build on
+the same ref, defaults to 1/2/4/8 nodes, and can opt in to 16 nodes with
+`allowed_nodes`. No legacy daily CSV dataset remains.
 
 The per-group `cluster-run` queue-and-execution timeout is 1,440 minutes
-(24 hours) for the Monday-Thursday schedule and 2,880 minutes (48 hours) for the
-Friday schedule. Manual dispatch uses `execution_timeout_minutes`, which defaults
+(24 hours) for automatic runs and 2,880 minutes (48 hours) for Friday's nightly
+build. Manual dispatch uses `execution_timeout_minutes`, which defaults
 to 1,440 and can be set explicitly. The execute Job allows 30 additional minutes
 for setup and cleanup. Suite and Case timeouts are unchanged.
 
@@ -146,13 +152,14 @@ Both dispatch choices install HPN SDK 2.1.3 by default. Manual runs can use
 `hpn_sdk_url` to select another trusted HTTPS package; dispatch inputs are not
 secrets. Credentials, query parameters and fragments are rejected on the hosted
 prepare runner before exporting the selected public URL to worker jobs. The
-trusted URL is downloaded and installed once per worker
-before building or testing, including scheduled runs. Installation failure is
-fatal and never falls back to the image package. One run uses one URL.
+trusted URL is downloaded and installed once per worker before testing.
+Installation failure is fatal and never falls back to the image package.
+One run uses one URL.
 Signed URLs are not supported by this public dispatch interface. Installer
 validation also rejects query parameters and fragments without logging them.
 The image and HPN selection are common to M890P and 810E; they are not platform
-profile fields. The standard build artifact is shared by both platforms.
+profile fields. Both platforms test the same for-test bundle, without rebuilding
+the library or binaries. The report records the source revisions and bundle digest.
 
 Every executed Case inherits `NCCL_IB_ADAPTIVE_ROUTING=1` and
 `NCCL_IB_OOO_RQ=1`, including Cases with `NCCL_IB_DISABLE=1`. The executor

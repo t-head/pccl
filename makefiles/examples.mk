@@ -33,7 +33,7 @@ HGCUFLAGS = -x hg \
             -Xcompiler -fPIC \
             -Xhggcfe -Wno-c++17-extensions \
             -Xhggcfe -Wno-ignored-attributes \
-            -std=c++14 \
+            $(CXXSTD) \
             $(PPU_INC:%=-I%)
 
 HGCUFLAGS += $(shell echo "$(PPU_OPTION)" | sed "s/;/ /g")

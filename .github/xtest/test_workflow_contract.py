@@ -253,12 +253,15 @@ class WorkflowContractTests(unittest.TestCase):
             self.assertIn('path: build-download', section)
             self.assertIn('--build-record "$CACHE_DIR/output_', section)
             self.assertIn("--pccl-revision '${{ github.sha }}'", section)
+            self.assertIn("--pccl-tests-revision '${{ needs.prepare.outputs.pccl_tests_revision }}'",
+                          section)
             self.assertIn("--expected-sha256 '${{ env.EXPECTED_SHA }}'", section)
 
     def test_final_reconciliation_uses_exact_case_and_build_identity_checks(self):
         results = self.job('results')
         for expected in ('.github/xtest/reconcile_results.py',
                          '--pccl-revision',
+                         '--pccl-tests-revision',
                          '--standard-sha256',
                          '--notsm-sha256'):
             self.assertIn(expected, results)
@@ -282,15 +285,15 @@ class WorkflowContractTests(unittest.TestCase):
         daily = (ROOT / '.github/workflows/pccl-daily-full.yml').read_text(encoding='utf-8')
         url = ('https://zone-ci.oss-cn-hangzhou.aliyuncs.com/hpn-sdk/2.1.3/'
                'hpnsdk2.1.3-ubuntu2404-202611121836-x86_64.bin')
-        for workflow in (self.text, daily):
+        for workflow, installs in ((self.text, 4), (daily, 3)):
             self.assertIn('hpn_sdk_url:', workflow)
             self.assertIn(f'default: {url}', workflow)
             self.assertIn('  HPN_SDK_URL: ' + url, workflow)
             self.assertNotIn('inputs.hpn_sdk_url', workflow)
             self.assertIn('context.payload.inputs?.hpn_sdk_url || process.env.HPN_SDK_URL', workflow)
             self.assertIn('hpn_sdk_url: ${{ steps.sdk-selection.outputs.hpn_sdk_url }}', workflow)
-            self.assertEqual(workflow.count('scripts/install_hpn_sdk.sh'), 4)
-            self.assertEqual(workflow.count('HPN_SDK_URL:?Selected HPN SDK URL'), 4)
+            self.assertEqual(workflow.count('scripts/install_hpn_sdk.sh'), installs)
+            self.assertEqual(workflow.count('HPN_SDK_URL:?Selected HPN SDK URL'), installs)
         self.assertIn('--image "$VALIDATION_IMAGE"', daily)
         self.assertIn('--hpn-sdk-url "$HPN_SDK_URL"', daily)
 
@@ -298,7 +301,7 @@ class WorkflowContractTests(unittest.TestCase):
         workflows = ((self.text, ('build-standard', 'build-notsm', 'stage-cache',
                                  'single-node', 'two-node', 'results')),
                      ((ROOT / '.github/workflows/pccl-daily-full.yml').read_text(encoding='utf-8'),
-                      ('build-standard', 'stage-cache', 'execute', 'summary')))
+                      ('execute', 'summary')))
         scripts = []
         for text, jobs in workflows:
             script = text.split('        name: Select the public HPN SDK URL\n', 1)[1]
@@ -365,7 +368,7 @@ class WorkflowContractTests(unittest.TestCase):
         metadata = json.loads((directory / 'export.json').read_text())
         self.assertEqual(metadata['format_version'], 1)
         self.assertEqual(metadata['xtest_version'], '0.12.0')
-        self.assertEqual(metadata['runner_revision'], artifact_cache.PCCL_TESTS_REVISION)
+        self.assertEqual(metadata['runner_revision'], artifact_cache.FIXTURE_RUNNER_REVISION)
         self.assertTrue(re.fullmatch(r'[0-9a-f]{40}', metadata['source_revision']))
         expected = {('standard', 1): 116, ('standard', 2): 1, ('notsm', 1): 37}
         for (profile, nodes), count in expected.items():

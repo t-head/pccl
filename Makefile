@@ -9,18 +9,18 @@
 .PHONY : all clean
 
 ifeq ($(NO_EXT_KERNEL), 1)
-default : src.build gin-plugin.build
+default : src.build plugins.gin.build
 else
-default : src.build gin-plugin.build ext-kernel.build tuner-plugin.build ext-profiler.build
+default : src.build plugins.gin.build plugins.kernel.build plugins.tuner.build plugins.profiler.build
 endif
 install : src.install
-src.install : gin-plugin.build
+src.install : plugins.gin.build
 ROORDIR ?= $(abspath .)
 BUILDDIR ?= $(abspath ./build)
 ABSROOTDIR := $(abspath $(ROORDIR))
 ABSBUILDDIR := $(abspath $(BUILDDIR))
 TARGETS := src pkg
-clean: ${TARGETS:%=%.clean} gin-plugin.clean
+clean: ${TARGETS:%=%.clean} plugins.gin.clean plugins.kernel.clean plugins.tuner.clean plugins.profiler.clean
 test.build: src.build
 LICENSE_FILES := LICENSE.txt
 LICENSE_TARGETS := $(LICENSE_FILES:%=$(BUILDDIR)/%)
@@ -41,31 +41,31 @@ ${BUILDDIR}/%.txt: %.txt
 src.%:
 	${MAKE} -C src $* BUILDDIR=${ABSBUILDDIR}
 
-ext-kernel.build: | src.build
-	${MAKE}	-C ext-kernel build BUILDDIR=${ABSBUILDDIR}/lib/
+plugins.kernel.build: | src.build
+	${MAKE} -C plugins/kernel build BUILDDIR=${ABSBUILDDIR}/lib/
 
-ext-kernel.clean:
-	${MAKE}	-C ext-kernel clean BUILDDIR=${ABSBUILDDIR}/lib/
+plugins.kernel.clean:
+	${MAKE} -C plugins/kernel clean BUILDDIR=${ABSBUILDDIR}/lib/
 
-tuner-plugin.build: | src.build
-	${MAKE}	-C ext-tuner build BUILDDIR=${ABSBUILDDIR}/lib/
+plugins.tuner.build: | src.build
+	${MAKE} -C plugins/tuner/example build BUILDDIR=${ABSBUILDDIR}/lib/
 
-tuner-plugin.clean:
-	${MAKE}	-C ext-tuner clean BUILDDIR=${ABSBUILDDIR}/lib/
+plugins.tuner.clean:
+	${MAKE} -C plugins/tuner/example clean BUILDDIR=${ABSBUILDDIR}/lib/
 
-ext-profiler.build: | src.build
-	${MAKE}	-C ext-profiler/example build BUILDDIR=${ABSBUILDDIR}/lib/
-	${MAKE}	-C ext-profiler/inspector build BUILDDIR=${ABSBUILDDIR}/lib/
+plugins.profiler.build: | src.build
+	${MAKE} -C plugins/profiler/example build BUILDDIR=${ABSBUILDDIR}/lib/
+	${MAKE} -C plugins/profiler/inspector build BUILDDIR=${ABSBUILDDIR}/lib/
 
-ext-profiler.clean:
-	${MAKE}	-C ext-profiler/example clean BUILDDIR=${ABSBUILDDIR}/lib/
-	${MAKE}	-C ext-profiler/inspector clean BUILDDIR=${ABSBUILDDIR}/lib/
+plugins.profiler.clean:
+	${MAKE} -C plugins/profiler/example clean BUILDDIR=${ABSBUILDDIR}/lib/
+	${MAKE} -C plugins/profiler/inspector clean BUILDDIR=${ABSBUILDDIR}/lib/
 
-gin-plugin.build: | src.build
-	${MAKE} -C ext-gin build BUILDDIR=${ABSBUILDDIR}
+plugins.gin.build: | src.build
+	${MAKE} -C plugins/gin build BUILDDIR=${ABSBUILDDIR}
 
-gin-plugin.clean:
-	${MAKE} -C ext-gin clean BUILDDIR=${ABSBUILDDIR}
+plugins.gin.clean:
+	${MAKE} -C plugins/gin clean BUILDDIR=${ABSBUILDDIR}
 
 pkg.%:
 	${MAKE} -C pkg $* BUILDDIR=${ABSBUILDDIR}
