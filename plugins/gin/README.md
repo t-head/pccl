@@ -1,20 +1,58 @@
 # Bundled GIN plugins
 
 GIN host plugins are built with PCCL and placed in `build/lib/`.
-`troce/` exports `pcclGinPlugin_v13` from `libpccl-gin-troce.so`.
+`troce/` and `eic/` export `pcclGinPlugin_v13` from
+`libpccl-gin-troce.so` and `libpccl-gin-eic.so`, respectively.
 
 These plugins reuse PCCL internal IB helpers and must be built and shipped with
 that PCCL version. They do not provide an independent cross-version ABI for
 those internal dependencies. Shared IB device state remains owned by `libpccl`.
 Device implementations remain in the installed PCCL device headers.
 
-The EIC plugin uses the stock SOE driver's VA registrations through libfic2.
-It registers large GPU windows as several MRs and splits transfers at the
-source and destination registration boundaries. Set PCCL_GIN_PLUGIN=eic and
-select EIC HCAs with PCCL_IB_HCA to exercise the direct path.
-
 The default search order is `libpccl-gin.so`, `libpccl-gin-troce.so`,
 `libpccl-gin-eic.so`, GIN support from the NET plugin, then internal IB. An explicit `PCCL_GIN_PLUGIN`
 list replaces the default library candidates; the existing NET discovery
 remains active. `PCCL_GIN_PLUGIN=troce` selects the TROCE library explicitly.
 The library must be on the dynamic loader search path, as with other plugins.
+
+## EIC GPU windows
+
+Select the backend with `PCCL_GIN_PLUGIN=eic` and EIC HCAs with `PCCL_IB_HCA`.
+The plugin requires the GPU peer-memory module (`alixpu_peermem`) and uses
+virtual-address registration through libfic2. A single GPU allocation can
+have a contiguous virtual address range backed by discontiguous physical
+pages. On the stock EIC SOE path, one MR can map up to 16,384 such 4 KiB
+pages (64 MiB for a page-aligned range). The plugin registers successive
+slices of up to 64 MiB minus 4 KiB so even an unaligned slice fits in one
+MR. A transfer crossing a source or destination MR boundary uses separate
+WQEs with the corresponding local and remote keys.
+
+Each rank's public GIN window must fit within one underlying GPU allocation.
+If any rank spans several allocations, registration returns
+`ncclInvalidArgument` on all ranks. EIC does not advertise DMA-BUF registration.
+
+A positive `ginQueueDepth` overrides the environment. Zero selects
+`PCCL_GIN_EIC_QP_DEPTH`, then `NCCL_GIN_EIC_QP_DEPTH` if unset, then the
+default of 1024. Valid requested depths are 1 through 32768. The allocated
+send queue has at least 128 slots and rounds up to a power of two.
+
+## EIC provider ABI
+
+The queue descriptors and five-argument CQ creation function in
+`eic/fic2_abi.h` mirror `providers/fic2/fic2dv.h`. The device SQE/CQE layouts
+follow `providers/fic2/fic2_hw.h`. The reference is ali-rdma-core v1.3.9 at
+`a5957b7d050ea6c9a79897a11210a0db0c7e7272`. The deployed combination
+checked was SOE 1.3.9 with `libfic2.so.1.0.61.0` from
+`ibverbs-providers 2601mlnx61.27-1.hpn`. The plugin resolves the provider
+function at runtime. Building PCCL does not require those private headers.
+
+To compare a provider checkout with the bundled declarations, run the
+following from the PCCL root with `FIC2_SRC` set to the checkout's
+`providers/fic2` directory and the verbs development headers installed.
+The test checks object size and alignment, field types and offsets, the CQ
+function signature, and individual SQE/CQE bits.
+
+```sh
+c++ -std=c++17 -Wall -Wextra -Werror -I"$FIC2_SRC" -Isrc/include \
+  plugins/gin/eic/tests/fic2_abi.cc -o /tmp/pccl-fic2-abi && /tmp/pccl-fic2-abi
+```

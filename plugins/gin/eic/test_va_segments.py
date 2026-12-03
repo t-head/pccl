@@ -21,10 +21,12 @@ release_lock = source[scoped_function('PCCL_DEVICE_INLINE void lockRelease'):
 routing = source[source.index('struct Segment {'):source.index('PCCL_DEVICE_INLINE pcclxGinEicGPUContext* getContext')]
 transfer = source[scoped_function('PCCL_DEVICE_INLINE uint64_t postTransfer'):
                   source.index('PCCL_DEVICE_INLINE uint64_t postTransfer(pcclGinCtx')]
-put_value_start = source.index('struct pcclGinApi_PutValue<')
-put_value_start = source.index('      checkRange(static_cast<pcclxGinEicMemHandle*>(dstWin)', put_value_start)
-put_value_end = source.index('\n    }\n    coop.sync();', put_value_start)
-put_value = source[put_value_start:put_value_end]
+context_access = source[source.index('PCCL_DEVICE_INLINE pcclxGinEicGPUContext* getContext'):
+                        scoped_function('PCCL_DEVICE_INLINE uint64_t postTransfer')]
+put_value = source[scoped_function('PCCL_DEVICE_INLINE void postPutValue'):
+                   source.index('\n}\n', source.index('PCCL_DEVICE_INLINE void postPutValue')) + 3]
+trait_start = source.rindex('template <>', 0, source.index('struct pcclGinApi_PutValue<'))
+put_value_trait = source[trait_start:source.index('\n};', trait_start) + 3]
 sq_doorbell = source[source.index('PCCL_DEVICE_INLINE uint64_t eicReadSqFrontier'):
                      source.index('PCCL_DEVICE_INLINE void eicRingCqDbSerialized')]
 try_pending_doorbell = source[scoped_function('PCCL_DEVICE_INLINE void eicTryRingPendingDb'):
@@ -37,9 +39,12 @@ assert 'eicPollCqAt(qp, ticket, ctx.abortFlag) == 0' in source
 prelude = r'''
 #include <cassert>
 #include <cstdlib>
+#include <cstring>
 #include <vector>
 #include <cstdio>
 #include "pccl_device/gin/eic/gin_eic_device_host_common.h"
+
+#include "pccl_device/gin/eic/gin_eic_hw.h"
 
 #define PCCL_DEVICE_INLINE inline
 #define __trap() throw 1
@@ -52,11 +57,13 @@ struct Wqe {
   uint64_t local, remote;
   uint32_t lkey, rkey, bytes;
   bool write, signal;
+  uint64_t value;
 };
 static std::vector<Wqe> entries;
 static std::vector<uint64_t> submitted;
 static std::vector<uint64_t> published;
 static uint64_t capacity;
+static bool lastSubmitCtaShared;
 
 uint64_t eicReserveWqeSlots(pcclxGinEicQp* qp, uint32_t count) {
   auto base = *qp->resvHead;
@@ -68,37 +75,70 @@ bool eicEnsureSlots(pcclxGinEicQp*, uint64_t end) { return end <= capacity; }
 void eicWriteRdmaWqe(pcclxGinEicQp*, uint64_t local, uint32_t lkey,
                     uint64_t remote, uint32_t rkey, uint32_t size, uint64_t index, bool write) {
   assert(index == entries.size());
-  entries.push_back({local, remote, lkey, rkey, size, write, false});
+  entries.push_back({local, remote, lkey, rkey, size, write, false, 0});
 }
-void eicWriteInlineWqe(pcclxGinEicQp*, const void*, uint32_t size,
+void eicWriteInlineWqe(pcclxGinEicQp*, const void* data, uint32_t size,
                        uint64_t remote, uint32_t rkey, uint64_t index) {
   assert(index == entries.size());
-  entries.push_back({0, remote, 0, rkey, size, true, false});
+  uint64_t payload = 0;
+  assert(size <= sizeof(payload));
+  std::memcpy(&payload, data, size);
+  entries.push_back({0, remote, 0, rkey, size, true, false, payload});
 }
 void eicWriteAtomicAddWqe(pcclxGinEicQp*, uint64_t value, uint64_t remote, uint32_t rkey, uint64_t index) {
-  assert(index == entries.size() && value == 5);
-  entries.push_back({0, remote, 0, rkey, 8, false, true});
+  assert(index == entries.size());
+  entries.push_back({0, remote, 0, rkey, 8, false, true, value});
 }
 template <bool ctaShared>
 void eicSubmit(pcclxGinEicQp*, uint64_t base, uint64_t last, bool ring) {
   assert(base <= last && last + 1 == entries.size());
+  lastSubmitCtaShared = ctaShared;
   published.push_back(last);
   if (ring) submitted.push_back(last);
 }
 '''
-put_value_prefix = r'''
-template <typename T>
-void runPutValue(pcclxGinEicQp* qp, pcclxGinEicMemHandle* dstWin,
-                 size_t dstOff, int peer, T data, bool hasSignal) {
-  Segment remoteSignal{};
-  enum pcclGinSignalOp_t { pcclGinSignalInc };
-  auto op = pcclGinSignalInc;
-  uint64_t value = 0;
-  constexpr bool ctaShared = true;
-  constexpr uint32_t pcclGinOptFlagsAggregateRequests = 2;
-  uint32_t flags = 0;
+put_value_types = r'''
+struct pcclGinCtx { void* handle; int contextId; int resourceSharingMode; };
+using pcclGinWindow_t = void*;
+struct pcclGinSignalDescriptor {
+  int type;
+  struct { int signalId; } indexedSignal;
+  struct { void* signalWindow; size_t signalOffset; } vaSignal;
+};
+enum pcclGinSignalOp_t { pcclGinSignalInc, pcclGinSignalAdd, pcclxGinSignalSet };
+enum { PCCL_GIN_SIGNAL_TYPE_NONE, PCCL_GIN_SIGNAL_TYPE_INDEXED, PCCL_GIN_SIGNAL_TYPE_VA };
+enum { PCCL_GIN_RESOURCE_SHARING_GPU, PCCL_GIN_RESOURCE_SHARING_CTA };
+enum { PCCLX_NET_DEVICE_GIN_EIC, pcclGinOptFlagsAggregateRequests = 2 };
+struct pcclGinDescriptorSmem {};
+namespace hggc { enum thread_scope { thread_scope_system, thread_scope_device }; }
+void __threadfence_system() {}
+template <int> struct pcclGinApi_PutValue;
+struct Coop {
+  int rank;
+  int* syncs;
+  int thread_rank() const { return rank; }
+  void sync() const { ++*syncs; }
+};
 '''
-put_value_suffix = r'''
+put_value_caller = r'''
+using namespace pcclx::gin::eic;
+
+template <typename T>
+void runPutValue(pcclxGinEicQp* qp, pcclxGinEicMemHandle* window, size_t offset, int peer, T data,
+                 bool signal, bool cta = true, uint32_t flags = 0, pcclGinSignalOp_t op = pcclGinSignalAdd,
+                 int rank = 0) {
+  pcclxGinEicQp qps[] = {*qp, *qp};
+  const pcclxGinEicMrAddress signals[] = {{22222, 30, 0}, {12345, 44, 0}};
+  pcclxGinEicGPUContext ctx{};
+  ctx.mainQps = qps;
+  ctx.remoteSignals = signals;
+  pcclGinSignalDescriptor desc{};
+  desc.type = signal ? PCCL_GIN_SIGNAL_TYPE_INDEXED : PCCL_GIN_SIGNAL_TYPE_NONE;
+  int syncs = 0;
+  pcclGinCtx callCtx{&ctx, 0, cta ? PCCL_GIN_RESOURCE_SHARING_CTA : PCCL_GIN_RESOURCE_SHARING_GPU};
+  pcclGinApi_PutValue<PCCLX_NET_DEVICE_GIN_EIC>::call(callCtx, Coop{rank, &syncs}, peer, window, offset,
+      data, desc, op, 5, false, nullptr, hggc::thread_scope_device, hggc::thread_scope_device, flags);
+  assert(syncs == 2);
 }
 '''
 tests = r'''
@@ -124,7 +164,7 @@ int main() {
   assert(entries[0].local == 1000 + span - 8 && entries[0].remote == 7000 + span - 4);
   assert(entries[1].bytes == 4 && entries[1].lkey == 11 && entries[1].rkey == 32 && entries[1].remote == 8000);
   assert(entries[2].bytes == 8 && entries[2].lkey == 12 && entries[2].rkey == 32 && entries[2].local == 2000);
-  assert(entries[3].signal && entries[3].remote == 12345 && entries[3].rkey == 44);
+  assert(entries[3].signal && entries[3].value == 5 && entries[3].remote == 12345 && entries[3].rkey == 44);
 
   reservation = 0;
   entries.clear();
@@ -212,13 +252,44 @@ int main() {
   assert(published == std::vector<uint64_t>{0});
   assert(submitted == std::vector<uint64_t>{0});
 
+  const uint64_t sample = 0x1122334455667788ULL;
+  uint32_t halves[2];
+  std::memcpy(halves, &sample, sizeof(sample));
+  for (bool cta : {false, true}) {
+    for (bool aggregate : {false, true}) {
+      for (auto op : {pcclGinSignalInc, pcclGinSignalAdd}) {
+        reset();
+        runPutValue(&qp, &handle, span - 4, 1, sample, true, cta,
+                    aggregate ? pcclGinOptFlagsAggregateRequests : 0, op);
+        assert(reservation == 3 && entries.size() == 3 && lastSubmitCtaShared == cta);
+        assert(entries[0].bytes == 4 && entries[0].value == halves[0]);
+        assert(entries[0].rkey == 31 && entries[0].remote == 7000 + span - 4);
+        assert(entries[1].bytes == 4 && entries[1].value == halves[1]);
+        assert(entries[1].rkey == 32 && entries[1].remote == 8000);
+        assert(entries[2].signal && entries[2].rkey == 44 && entries[2].remote == 12345);
+        assert(entries[2].value == (op == pcclGinSignalInc ? 1u : 5u));
+        assert((published == std::vector<uint64_t>{0, 2}));
+        assert(submitted == (aggregate ? std::vector<uint64_t>{} : std::vector<uint64_t>{2}));
+      }
+    }
+    reset();
+    capacity = 1;
+    runPutValue(&qp, &handle, span - 4, 1, sample, true, cta);
+    assert(entries.size() == 1 && !entries[0].signal && submitted.empty());
+    assert(published == std::vector<uint64_t>{0});
+    reset();
+    runPutValue(&qp, &handle, span - 4, 1, sample, true, cta, 0, pcclGinSignalAdd, 1);
+    assertNoPublication();
+  }
+
   puts("EIC_VA_SEGMENTS_PASS asymmetric_boundaries local_and_peer_keys get_max_transfer tail signal_once credits range_preflight exact_window_end put_value");
 }
 '''
 with tempfile.TemporaryDirectory(prefix='eic-va-test-') as tmp:
     path = pathlib.Path(tmp) / 'test.cc'
-    path.write_text(prelude + routing + transfer + put_value_prefix + put_value +
-                    put_value_suffix + tests)
+    path.write_text(prelude + put_value_types + 'namespace pcclx { namespace gin { namespace eic {\n'
+                    + routing + context_access + transfer + put_value + '\n}}}\n'
+                    + put_value_trait + put_value_caller + tests)
     binary = path.with_suffix('')
     subprocess.run(['c++', '-std=c++14', '-Wall', '-Wextra', '-Werror', '-I', str(root / 'src/include'),
                     str(path), '-o', str(binary)], check=True)
@@ -229,8 +300,6 @@ register_local = host_source[host_source.index('static ncclResult_t eicRegisterL
                              host_source.index('ncclResult_t ncclGinEicRegMrSym')]
 deregister = host_source[host_source.index('ncclResult_t ncclGinEicDeregMrSym(void*,'):
                          host_source.index('ncclResult_t ncclGinEicCloseColl')]
-attach_stats = host_source[host_source.index('static void eicAttachAsyncStats'):
-                           host_source.index('struct EicContext {')]
 host_prelude = r'''
 #include <cassert>
 #include <climits>
@@ -313,52 +382,6 @@ with tempfile.TemporaryDirectory(prefix='eic-va-reg-test-') as tmp:
     binary = path.with_suffix('')
     subprocess.run(['c++', '-std=c++14', '-Wall', '-Wextra', '-Werror', '-I', str(root / 'src/include'),
                     str(path), '-o', str(binary)], check=True)
-    subprocess.run([str(binary)], check=True)
-
-async_prelude = r'''
-#include <cassert>
-#include <cstdio>
-struct ncclIbStats { int fatalErrorCount; };
-struct ibv_qp { void* qp_context; };
-struct ibv_cq { void* cq_context; };
-struct pcclEicQpContext { int alloc_type; };
-struct pcclEicCqContext { int alloc_type; };
-struct EicQp {
-  ibv_qp* qp;
-  ibv_cq* sendCq;
-  ibv_cq* recvCq;
-  pcclEicQpContext qpContext{};
-  pcclEicCqContext sendCqContext{};
-  pcclEicCqContext recvCqContext{};
-  ncclIbStats qpStats{};
-  ncclIbStats sendCqStats{};
-  ncclIbStats recvCqStats{};
-};
-'''
-async_tests = r'''
-int main() {
-  ibv_qp qp{};
-  ibv_cq sendCq{}, recvCq{};
-  EicQp out{&qp, &sendCq, &recvCq};
-  out.qpContext.alloc_type = out.sendCqContext.alloc_type = out.recvCqContext.alloc_type = 4;
-  eicAttachAsyncStats(out);
-  assert(qp.qp_context == &out.qpStats);
-  assert(sendCq.cq_context == &out.sendCqStats && recvCq.cq_context == &out.recvCqStats);
-  __atomic_fetch_add(&static_cast<ncclIbStats*>(qp.qp_context)->fatalErrorCount, 1, __ATOMIC_RELAXED);
-  __atomic_fetch_add(&static_cast<ncclIbStats*>(sendCq.cq_context)->fatalErrorCount, 1, __ATOMIC_RELAXED);
-  __atomic_fetch_add(&static_cast<ncclIbStats*>(recvCq.cq_context)->fatalErrorCount, 1, __ATOMIC_RELAXED);
-  assert(out.qpStats.fatalErrorCount == 1 && out.sendCqStats.fatalErrorCount == 1);
-  assert(out.recvCqStats.fatalErrorCount == 1);
-  assert(out.qpContext.alloc_type == 4 && out.sendCqContext.alloc_type == 4);
-  assert(out.recvCqContext.alloc_type == 4);
-  puts("EIC_ASYNC_CONTEXT_PASS stats_without_provider_context_corruption");
-}
-'''
-with tempfile.TemporaryDirectory(prefix='eic-async-context-test-') as tmp:
-    path = pathlib.Path(tmp) / 'test.cc'
-    path.write_text(async_prelude + attach_stats + async_tests)
-    binary = path.with_suffix('')
-    subprocess.run(['c++', '-std=c++14', '-Wall', '-Wextra', '-Werror', str(path), '-o', str(binary)], check=True)
     subprocess.run([str(binary)], check=True)
 
 doorbell_prelude = r'''

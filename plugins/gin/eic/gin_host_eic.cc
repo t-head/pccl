@@ -16,12 +16,13 @@
 #include <new>
 
 #include "alloc.h"
+#include "fic2_abi.h"
 #include "gin_host_eic.h"
 #include "param.h"
 #include "pccl_device/gin/eic/gin_eic_device_host_common.h"
 #include "transport/net_ib/connect.h"
 
-NCCL_PARAM(GinEicQpDepth, "GIN_EIC_QP_DEPTH", 1024);
+PCCL_PARAM(GinEicQpDepth, "GIN_EIC_QP_DEPTH", 1024);
 extern int64_t ncclParamIbPkey();
 extern int64_t ncclParamIbSl();
 extern int64_t ncclParamIbTc();
@@ -30,43 +31,9 @@ extern int64_t ncclParamGinErrorQuerySec();
 static constexpr size_t EIC_PAGE_SIZE = 4096;
 static constexpr size_t EIC_GPU_QUEUE_ALIGN = 1u << 16;
 
-// Keep libfic2 optional.  PCCL's ibvwrap.h owns the verbs declarations, so we
-// reproduce only the small private GPU-queue ABI resolved through dlsym.
 #define PCCL_EIC_SEND_WQE_BB 128
 #define PCCL_EIC_CQE_SIZE 64
 #define PCCL_EIC_CQE_EP_FACTOR 2
-
-enum pcclEicQueueAllocType {
-  PCCL_EIC_ALLOC_DRIVER = 0,
-  PCCL_EIC_ALLOC_GPU = 4,
-};
-
-struct pcclEicQpContext {
-  int alloc_type;
-  void* sq_addr;
-  size_t sq_len;
-  void* rq_addr;
-  size_t rq_len;
-  void* sq_tail_reg;
-  void* rq_tail_reg;
-};
-
-struct pcclEicCqContext {
-  int alloc_type;
-  void* addr;
-  size_t len;
-  void* cq_tail_reg;
-  int cq_id;
-};
-
-static_assert(sizeof(pcclEicQpContext) == 56, "libfic2 QP context ABI");
-static_assert(sizeof(pcclEicCqContext) == 40, "libfic2 CQ context ABI");
-
-struct pcclEicFunctionTable {
-  struct ibv_cq* (*createCq)(struct ibv_context*, int,
-                             struct pcclEicCqContext*,
-                             struct ibv_comp_channel*, int);
-};
 
 template <typename T>
 class EicHostGpuMem {
@@ -230,9 +197,6 @@ struct EicQp {
   struct pcclEicQpContext qpContext = {};
   struct pcclEicCqContext sendCqContext = {};
   struct pcclEicCqContext recvCqContext = {};
-  ncclIbStats qpStats = {};
-  ncclIbStats sendCqStats = {};
-  ncclIbStats recvCqStats = {};
   void* sqBase = nullptr;
   void* rqBase = nullptr;
   void* sendCqBase = nullptr;
@@ -248,13 +212,8 @@ struct EicQp {
   size_t cqLength = 0;
 };
 
-static void eicAttachAsyncStats(EicQp& out) {
-  out.qp->qp_context = &out.qpStats;
-  out.sendCq->cq_context = &out.sendCqStats;
-  out.recvCq->cq_context = &out.recvCqStats;
-}
-
 struct EicContext {
+  ncclIbStats asyncStats{};
   EicCollComm* comm = nullptr;
   const pcclEicFunctionTable* functions = &eicFunctions;
   uint8_t port = 1;
@@ -295,6 +254,11 @@ static uint32_t roundUpPowerOfTwo(uint32_t value) {
   return result;
 }
 
+static uint32_t eicQueueDepth(int requested) {
+  const int64_t depth = requested == 0 ? pcclParamGinEicQpDepth() : requested;
+  return depth > 0 && depth <= 32768 ? static_cast<uint32_t>(depth) : 0;
+}
+
 static ncclResult_t eicCreateQp(EicContext* context, EicQp* out) {
   uint32_t numWqebb = roundUpPowerOfTwo(
     // A warp of independent thread issuers can reserve two WQEs per lane
@@ -318,7 +282,7 @@ static ncclResult_t eicCreateQp(EicContext* context, EicQp* out) {
   out->sendCq = context->functions->createCq(
     context->comm->net->ib.context, numCqe, &out->sendCqContext, nullptr, 0);
   if (out->sendCq == nullptr) return ncclSystemError;
-  out->sendCq->cq_context = &out->sendCqStats;
+  out->sendCq->cq_context = &context->asyncStats;
 
   out->recvCqContext.alloc_type = PCCL_EIC_ALLOC_GPU;
   out->recvCqContext.addr = out->recvCqBuffer;
@@ -326,7 +290,7 @@ static ncclResult_t eicCreateQp(EicContext* context, EicQp* out) {
   out->recvCq = context->functions->createCq(
     context->comm->net->ib.context, numCqe, &out->recvCqContext, nullptr, 0);
   if (out->recvCq == nullptr) return ncclSystemError;
-  out->recvCq->cq_context = &out->recvCqStats;
+  out->recvCq->cq_context = &context->asyncStats;
 
   struct ibv_qp_init_attr init = {};
   init.send_cq = out->sendCq;
@@ -343,7 +307,7 @@ static ncclResult_t eicCreateQp(EicContext* context, EicQp* out) {
   out->qpContext.rq_len = out->rqLength;
   init.qp_context = &out->qpContext;
   NCCLCHECK(wrap_ibv_create_qp(&out->qp, context->comm->net->ib.pd, &init));
-  eicAttachAsyncStats(*out);
+  out->qp->qp_context = &context->asyncStats;
 
   NCCLCHECK(directMapMmio(out->qpContext.sq_tail_reg, &out->sqDoorbellGpu));
   NCCLCHECK(directMapMmio(out->sendCqContext.cq_tail_reg, &out->cqDoorbellGpu));
@@ -560,11 +524,11 @@ ncclResult_t ncclGinEicCreateContext(void* coll, ncclGinConfig_t* config,
   *device = nullptr;
   auto* comm = static_cast<EicCollComm*>(coll);
   auto* net = comm->net;
-  const int64_t depth = config->queueDepth > 0 ? config->queueDepth : ncclParamGinEicQpDepth();
+  const uint32_t depth = eicQueueDepth(config->queueDepth);
   const bool valid = config->nContexts > 0 && config->nSignals >= 0 && config->nCounters >= 0 &&
                      net->nranks > 0 && net->nranks < INT_MAX &&
                      config->nContexts <= INT_MAX / (net->nranks + 1) &&
-                     config->queueDepth >= 0 && depth > 0 && depth <= 32768;
+                     depth != 0;
   const uint64_t counts = (uint64_t(uint32_t(config->nContexts)) << 32) | uint32_t(config->nSignals);
   NCCLCHECK(agree(comm, valid ? ncclSuccess : ncclInvalidArgument, counts));
   ncclResult_t status = ncclSuccess;
@@ -767,21 +731,19 @@ ncclResult_t ncclGinEicQueryLastError(void* ginCtx, bool* hasError) {
   auto* ctx = static_cast<EicContext*>(ginCtx);
   *hasError = false;
   if (ctx == nullptr || ctx->mainQps == nullptr) return ncclSuccess;
+  // The polling interval applies to verbs queries. A delivered fatal event stays visible.
+  if (__atomic_load_n(&ctx->asyncStats.fatalErrorCount, __ATOMIC_RELAXED)) {
+    *hasError = true;
+    return ncclSuccess;
+  }
   uint64_t now = clockNano();
   if ((now - ctx->lastErrorQueryTime) / 1000000000ULL < uint64_t(ncclParamGinErrorQuerySec()))
     return ncclSuccess;
   ctx->lastErrorQueryTime = now;
   const int count = ctx->nContexts * (ctx->comm->net->nranks + 1);
   for (int i = 0; i < count; i++) {
-    auto& mainQp = ctx->mainQps[i];
-    auto* qp = mainQp.qp;
+    auto* qp = ctx->mainQps[i].qp;
     if (qp == nullptr) continue;
-    if (__atomic_load_n(&mainQp.qpStats.fatalErrorCount, __ATOMIC_RELAXED) ||
-        __atomic_load_n(&mainQp.sendCqStats.fatalErrorCount, __ATOMIC_RELAXED) ||
-        __atomic_load_n(&mainQp.recvCqStats.fatalErrorCount, __ATOMIC_RELAXED)) {
-      *hasError = true;
-      break;
-    }
     // Modern verbs may fill the public rate_limit tail even for a state query.
     struct { struct ibv_qp_attr attr; uint32_t rateLimit; } state{};
     struct ibv_qp_init_attr init{};

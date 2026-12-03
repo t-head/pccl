@@ -1,8 +1,12 @@
 /*************************************************************************
- * SPDX-FileCopyrightText: Copyright (c) 2026 T-Head (Shanghai) Semiconductor Co., Ltd. All rights reserved.
- * SPDX-License-Identifier: Apache-2.0
+ * SPDX-FileCopyrightText: Copyright 2019-2020 Alibaba Group Holding Limited and/or its affiliates.
+ * SPDX-FileCopyrightText: Modifications Copyright (c) 2026 T-Head (Shanghai) Semiconductor Co., Ltd. All rights reserved.
+ * SPDX-License-Identifier: BSD-2-Clause AND Apache-2.0
  *
- * See LICENSE.txt for more license information
+ * Hardware layouts follow ali-rdma-core v1.3.9, providers/fic2/fic2_hw.h,
+ * commit a5957b7d050ea6c9a79897a11210a0db0c7e7272 (GPL-2.0 OR BSD-2-Clause).
+ * The CQE raw-word view also appears in SailSHMEM eic_dev.h at 9637d726.
+ * See LICENSE.txt for the BSD terms used here and the PCCL additions.
  *************************************************************************/
 
 #ifndef _PCCLX_DEVICE_GIN_EIC_HW_H_

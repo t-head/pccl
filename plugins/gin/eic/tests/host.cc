@@ -1,0 +1,307 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 T-Head (Shanghai) Semiconductor Co., Ltd.
+// SPDX-License-Identifier: Apache-2.0
+
+#include <cassert>
+#include <cstdlib>
+#include <cstring>
+#include <sys/wait.h>
+#include <unistd.h>
+
+#include "alloc.h"
+#include "comm.h"
+#include "gin/gin_host.h"
+#include "transport/net_ib/connect.h"
+
+static bool validDevice = true;
+static bool peerMemory;
+static bool dmaBufEnabled, gpuDmaBuf;
+static unsigned connectCalls, dmaQueries, hardwareQueries, acknowledgements, registered;
+static int physicalFlags;
+static uint32_t expectedSlots;
+static int doorbell;
+static ibv_async_event pendingEvent{};
+static bool eventReady;
+
+extern "C" hggcError_t hggcGetDevice(int* id) {
+  *id = 0;
+  return validDevice ? hggcSuccess : hggcErrorInvalidDevice;
+}
+extern "C" HGresult hgDeviceGetAttribute(int* value, HGdevice_attribute attr, HGdevice device) {
+  assert(device == 0 && attr == HG_DEVICE_ATTRIBUTE_DMA_BUF_SUPPORTED);
+  ++dmaQueries;
+  *value = gpuDmaBuf;
+  return HGGC_SUCCESS;
+}
+int64_t ncclParamDmaBufEnable() { return dmaBufEnabled; }
+static hggcError_t mockMalloc(void** p, size_t bytes) {
+  *p = malloc(bytes);
+  assert(*p);
+  return hggcSuccess;
+}
+static hggcError_t mockMemset(void* p, int value, size_t bytes) {
+  memset(p, value, bytes);
+  return hggcSuccess;
+}
+static hggcError_t mockFree(void* p) {
+  free(p);
+  return hggcSuccess;
+}
+static hggcError_t mockDevicePointer(void** gpu, void* host, unsigned) {
+  *gpu = host;
+  return hggcSuccess;
+}
+
+// Compile the plugin entries with host-backed ring memory. libpccl supplies the
+// actual event dispatcher, window policy, parameter loader and public query.
+#undef hgPointerSetAttribute
+#define hgPointerSetAttribute(value, attr, ptr) ((void)(value), HGGC_SUCCESS)
+#define hggcMalloc mockMalloc
+#define hggcMemset mockMemset
+#define hggcFree mockFree
+#define hggcHostRegister(...) hggcSuccess
+#define hggcHostUnregister(...) hggcSuccess
+#define hggcHostGetDevicePointer mockDevicePointer
+#include "../gin_host_eic.cc"
+#include "../gin_eic.cc"
+
+ncclResult_t ncclIbPeerMemSupport() { return peerMemory ? ncclSuccess : ncclSystemError; }
+
+ncclResult_t ncclGinIbConnect(void*, void**, int, int, void*, void**) {
+  ++connectCalls;
+  return ncclSystemError;  // Stop after confirming entry into the shared IB handshake.
+}
+
+ncclResult_t ncclIbGetPhysProperties(int, ncclNetProperties_t* props) {
+  props->ptrSupport = physicalFlags;
+  return ncclSuccess;
+}
+
+static ncclResult_t registerWindow(void*, void* data, size_t, int, uint64_t, void** host, void** gpu) {
+  ++registered;
+  *host = *gpu = data;
+  return ncclSuccess;
+}
+
+static void testCapabilities() {
+  ncclSharedResources shared{};
+  pcclComm comm{};
+  comm.sharedRes = &shared;
+  auto api = pcclGinPlugin_v13;
+  assert(api.regMrSymDmaBuf == nullptr);
+  api.regMrSym = registerWindow;
+  shared.ginState.ncclGin = &api;
+  shared.ginState.ginCommCount = 1;
+  eicDeviceCount = 1;
+  eicDevices[0] = 0;
+  for (int flags : {NCCL_PTR_HOST, NCCL_PTR_HOST | NCCL_PTR_HGGC, NCCL_PTR_HOST | NCCL_PTR_HGGC | NCCL_PTR_DMABUF}) {
+    physicalFlags = flags;
+    auto& props = shared.ginState.ginProps[0];
+    assert(api.getProperties(0, &props) == ncclSuccess);
+    assert(props.ptrSupport == (flags & ~NCCL_PTR_DMABUF));
+    for (bool multiple : {false, true}) {
+      void* host[NCCL_GIN_MAX_CONNECTIONS]{};
+      ncclGinWindow_t gpu[NCCL_GIN_MAX_CONNECTIONS]{};
+      registered = 0;
+      auto status = ncclGinRegister(&comm, &doorbell, sizeof(doorbell), host, gpu, 0, multiple, NCCL_PTR_HGGC);
+      assert(status == (multiple ? ncclInvalidArgument : ncclSuccess));
+      assert(registered == unsigned(!multiple));
+    }
+  }
+  for (bool enabled : {false, true}) {
+    dmaBufEnabled = enabled;
+    for (bool pm : {false, true}) {
+      peerMemory = pm;
+      for (bool supported : {false, true}) {
+        gpuDmaBuf = supported;
+        // Exercise the real shared preflight as the positive control for the
+        // DMA-BUF-only case. EIC must still require peer memory in that case.
+        assert(ncclGinIbGdrGpuSupport(pm) == (pm || (enabled && supported) ? ncclSuccess : ncclInvalidUsage));
+        dmaQueries = 0;
+        connectCalls = 0;
+        void* out = &doorbell;
+        auto rc = eicConnect(nullptr, nullptr, 2, 0, nullptr, &out);
+        assert(rc == (pm ? ncclSystemError : ncclInvalidUsage));
+        assert(out == nullptr && connectCalls == unsigned(pm) && dmaQueries == 0);
+      }
+    }
+  }
+  validDevice = false;
+  void* out = &doorbell;
+  connectCalls = 0;
+  assert(eicConnect(nullptr, nullptr, 2, 0, nullptr, &out) == ncclUnhandledHggcError);
+  assert(out == nullptr && connectCalls == 0);
+  validDevice = true;
+}
+
+static ibv_cq* createCq(ibv_context* verbs, int slots, pcclEicCqContext* desc, ibv_comp_channel*, int) {
+  assert(uint32_t(slots) == expectedSlots && desc->alloc_type == PCCL_EIC_ALLOC_GPU);
+  assert(desc->addr && desc->len == size_t(slots) * 2 * 64);
+  desc->cq_tail_reg = &doorbell;
+  auto* cq = new ibv_cq{};
+  cq->context = verbs;
+  cq->cq_context = desc;
+  return cq;
+}
+
+ncclResult_t wrap_ibv_create_qp(ibv_qp** out, ibv_pd* pd, ibv_qp_init_attr* init) {
+  auto* desc = static_cast<pcclEicQpContext*>(init->qp_context);
+  assert(desc->alloc_type == PCCL_EIC_ALLOC_GPU && init->cap.max_send_wr == expectedSlots);
+  assert(desc->sq_addr && desc->sq_len == size_t(expectedSlots) * 128);
+  assert(desc->rq_addr && init->qp_type == IBV_QPT_RC);
+  desc->sq_tail_reg = desc->rq_tail_reg = &doorbell;
+  auto* qp = new ibv_qp{};
+  qp->pd = pd;
+  qp->qp_context = desc;
+  qp->send_cq = init->send_cq;
+  qp->recv_cq = init->recv_cq;
+  *out = qp;
+  return ncclSuccess;
+}
+ncclResult_t wrap_ibv_modify_qp(ibv_qp* qp, ibv_qp_attr* attr, int mask) {
+  assert((mask & IBV_QP_STATE) && attr->qp_state == IBV_QPS_INIT);
+  qp->state = attr->qp_state;
+  return ncclSuccess;
+}
+ncclResult_t wrap_ibv_query_qp(ibv_qp* qp, ibv_qp_attr* attr, int mask, ibv_qp_init_attr*) {
+  assert(mask == IBV_QP_STATE);
+  ++hardwareQueries;
+  attr->qp_state = qp->state;
+  return ncclSuccess;
+}
+ncclResult_t wrap_ibv_destroy_qp(ibv_qp* qp) { delete qp; return ncclSuccess; }
+ncclResult_t wrap_ibv_destroy_cq(ibv_cq* cq) { delete cq; return ncclSuccess; }
+ncclResult_t wrap_ibv_get_async_event(ibv_context*, ibv_async_event* out) {
+  if (!eventReady) return ncclSystemError;
+  *out = pendingEvent;
+  eventReady = false;
+  return ncclSuccess;
+}
+ncclResult_t wrap_ibv_event_type_str(char** text, ibv_event_type) {
+  static char name[] = "injected";
+  *text = name;
+  return ncclSuccess;
+}
+ncclResult_t wrap_ibv_ack_async_event(ibv_async_event* event) {
+  assert(event->event_type == pendingEvent.event_type);
+  ++acknowledgements;
+  return ncclSuccess;
+}
+
+struct Fixture {
+  pcclEicFunctionTable provider{createCq};
+  ncclGinIbCollComm net{};
+  EicCollComm coll{};
+  EicQp qps[2]{};
+  EicContext backend{};
+  pcclGinStateDevComm device{};
+  ncclSharedResources shared{};
+  pcclComm comm{};
+
+  explicit Fixture(uint32_t depth) {
+    net.nranks = 1;
+    coll.net = &net;
+    backend.comm = &coll;
+    backend.functions = &provider;
+    backend.nContexts = 1;
+    backend.mainQps = qps;
+    backend.queueDepth = depth;
+    for (auto& q : qps) {
+      assert(eicCreateQp(&backend, &q) == ncclSuccess);
+      assert(q.qp->qp_context == &backend.asyncStats);
+      assert(q.sendCq->cq_context == &backend.asyncStats && q.recvCq->cq_context == &backend.asyncStats);
+      q.qp->state = IBV_QPS_RTS;
+    }
+    device.ginCtx[0] = &backend;
+    shared.ginState.connected = true;
+    shared.ginState.ginCommCount = 1;
+    shared.ginState.ncclGin = &pcclGinPlugin_v13;
+    shared.ginState.devComms = &device;
+    comm.sharedRes = &shared;
+  }
+  ~Fixture() {
+    for (auto& q : qps) assert(eicDestroyQp(&q) == ncclSuccess);
+  }
+  ncclResult_t query() {
+    ncclResult_t status = ncclInternalError;
+    assert(pcclCommGetAsyncError(&comm, &status) == ncclSuccess);
+    return status;
+  }
+};
+
+static void testDepth(int requested, const char* pccl, const char* nccl, uint32_t effective, uint32_t slots) {
+  // Each process gets the same initially empty production parameter cache.
+  pid_t child = fork();
+  assert(child >= 0);
+  if (child == 0) {
+    unsetenv("PCCL_GIN_EIC_QP_DEPTH");
+    unsetenv("NCCL_GIN_EIC_QP_DEPTH");
+    if (pccl) setenv("PCCL_GIN_EIC_QP_DEPTH", pccl, 1);
+    if (nccl) setenv("NCCL_GIN_EIC_QP_DEPTH", nccl, 1);
+    uint32_t depth = eicQueueDepth(requested);
+    assert(depth == effective);
+    if (depth) {
+      expectedSlots = slots;
+      Fixture test(depth);
+    }
+    _exit(0);
+  }
+  int status;
+  assert(waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == 0);
+}
+
+enum class Target { Qp, SendCq, RecvCq, OtherQp };
+
+static void testEvent(ibv_event_type type, Target target, int index, bool fatal) {
+  expectedSlots = 128;
+  Fixture test(128), other(128);
+  assert(test.query() == ncclSuccess && other.query() == ncclSuccess);
+  const unsigned scans = hardwareQueries, acks = acknowledgements;
+  auto& q = test.qps[index];
+  ibv_qp ordinary{};
+  ncclIbStats ordinaryStats{};
+  ordinary.qp_context = &ordinaryStats;
+  pendingEvent.event_type = type;
+  switch (target) {
+    case Target::Qp: pendingEvent.element.qp = q.qp; break;
+    case Target::SendCq: pendingEvent.element.cq = q.sendCq; break;
+    case Target::RecvCq: pendingEvent.element.cq = q.recvCq; break;
+    case Target::OtherQp: pendingEvent.element.qp = &ordinary; break;
+  }
+  eventReady = true;
+  ncclIbDev dev{};
+  ncclIbAsyncThreadMain(&dev);
+  assert(!eventReady && acknowledgements == acks + 1);
+  assert(ordinaryStats.fatalErrorCount == int(target == Target::OtherQp));
+  assert(test.backend.asyncStats.fatalErrorCount == int(fatal));
+  assert(q.qpContext.alloc_type == 4 && q.sendCqContext.alloc_type == 4 && q.recvCqContext.alloc_type == 4);
+  auto expected = fatal ? ncclRemoteError : ncclSuccess;
+  assert(test.query() == expected && hardwareQueries == scans);
+  test.backend.lastErrorQueryTime = 0;  // The hardware scan is due again.
+  assert(test.query() == expected && test.query() == expected);
+  assert(hardwareQueries == scans + (fatal ? 0 : 2));
+  assert(other.query() == ncclSuccess);
+}
+
+int main() {
+  testDepth(0, nullptr, nullptr, 1024, 1024);
+  testDepth(0, "129", "512", 129, 256);
+  testDepth(0, nullptr, "513", 513, 1024);
+  testDepth(257, "129", "512", 257, 512);
+  testDepth(1, nullptr, nullptr, 1, 128);
+  testDepth(128, nullptr, nullptr, 128, 128);
+  testDepth(32768, nullptr, nullptr, 32768, 32768);
+  testDepth(32769, nullptr, nullptr, 0, 0);
+  testDepth(-1, "128", nullptr, 0, 0);
+  testDepth(0, "0", nullptr, 0, 0);
+  testDepth(0, "-1", nullptr, 0, 0);
+  testDepth(0, "32769", nullptr, 0, 0);
+  testCapabilities();
+  testEvent(IBV_EVENT_QP_FATAL, Target::Qp, 0, true);
+  testEvent(IBV_EVENT_QP_REQ_ERR, Target::Qp, 1, true);
+  testEvent(IBV_EVENT_QP_ACCESS_ERR, Target::Qp, 0, true);
+  testEvent(IBV_EVENT_CQ_ERR, Target::SendCq, 1, true);
+  testEvent(IBV_EVENT_CQ_ERR, Target::RecvCq, 0, true);
+  testEvent(IBV_EVENT_COMM_EST, Target::Qp, 1, false);
+  testEvent(IBV_EVENT_QP_FATAL, Target::OtherQp, 0, false);
+  puts("EIC host regression passed: QP depth, registration, preflight, event propagation and isolation");
+}

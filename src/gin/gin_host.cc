@@ -395,7 +395,8 @@ ncclResult_t ncclGinRegister(struct pcclComm* comm, void* address, size_t size,
   if (multiSegment) {
     for (int n = 0; n < ginState->ginCommCount; n++) {
       if (!(ginState->ginProps[n].ptrSupport & NCCL_PTR_DMABUF)) {
-        WARN("Window registration of addresses that span multiple physical segments requires DMABUF support with GIN.");
+        WARN("GIN %s requires each rank's window to lie within one allocation when DMA-BUF registration is unavailable.",
+             ginState->ncclGin->name);
         return ncclInvalidArgument;
       }
     }

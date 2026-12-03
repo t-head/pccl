@@ -275,7 +275,9 @@ class WorkflowContractTests(unittest.TestCase):
 
     def test_prepare_runs_eic_cpu_regression(self):
         prepare = self.text[self.text.index('  prepare:'):self.text.index('  ai-code-review:')]
-        self.assertIn('python3 -S -B ext-gin/eic/test_va_segments.py', prepare)
+        self.assertIn('python3 -S -B plugins/gin/eic/test_va_segments.py', prepare)
+        sdk_build = (ROOT / '.github/workflows/scripts/pccl_build.sh').read_text()
+        self.assertIn('make -C plugins/gin/eic check-headers check-host', sdk_build)
 
     def test_prepare_runs_every_xtest_regression_module(self):
         prepare = self.text[self.text.index('  prepare:'):self.text.index('  ai-code-review:')]

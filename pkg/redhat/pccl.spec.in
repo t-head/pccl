@@ -4,7 +4,7 @@ Release:        ${pkg:Revision}+hggc${hggc:Major}.${hggc:Minor}
 Summary:        PPU Collective Communication Library (PCCL) Runtime
 
 Group:          Development/Libraries
-License:        BSD-3-Clause AND Apache-2.0
+License:        BSD-3-Clause AND Apache-2.0 AND BSD-2-Clause
 URL:            https://developer.t-head.cn/docs_center/doc_detail/index.html?projectId=35
 Source0:        pccl_${pccl:Major}.${pccl:Minor}.${pccl:Patch}${pccl:Suffix}-${pkg:Revision}+hggc${hggc:Major}.${hggc:Minor}_${pkg:Arch}.txz
 Prereq:         /sbin/ldconfig

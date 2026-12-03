@@ -10,10 +10,11 @@
 
 #include <errno.h>
 
+#include "../gin_device_common.h"
 #include "gin_eic_device_host_common.h"
 #include "gin_eic_hw.h"
 
-namespace pccl {
+namespace pcclx {
 namespace gin {
 namespace eic {
 
@@ -644,9 +645,46 @@ PCCL_DEVICE_INLINE uint64_t flushAsync(pcclxGinEicQp* qp) {
   return ready == 0 ? UINT64_MAX : ready - 1;
 }
 
+template <bool ctaShared, typename Coop, typename T>
+PCCL_DEVICE_INLINE void postPutValue(pcclGinCtx ctx, Coop coop, int peer,
+    pcclGinWindow_t dstWin, size_t dstOff, T data, pcclGinSignalDescriptor signal,
+    pcclGinSignalOp_t op, uint64_t value, hggc::thread_scope required, hggc::thread_scope given,
+    uint32_t flags) {
+  using pccl::utility::loadConst;
+  static_assert(sizeof(T) <= PCCLX_EIC_MAX_INLINE_DATA, "EIC inline data size");
+  coop.sync();
+  if (coop.thread_rank() == 0) {
+    const bool hasSignal = signal.type != PCCL_GIN_SIGNAL_TYPE_NONE;
+    if (hasSignal && op == pcclxGinSignalSet) __trap();
+    auto* context = getContext(ctx);
+    auto* qp = loadConst(&context->mainQps) + peer;
+    const auto remoteSignal = getSignal(context, peer, signal);
+    releaseFence(required, given);
+    checkRange(static_cast<pcclxGinEicMemHandle*>(dstWin), dstOff, sizeof(T));
+    size_t sent = 0;
+    while (sent < sizeof(T)) {
+      const auto segment = resolveSegment(static_cast<pcclxGinEicMemHandle*>(dstWin), dstOff + sent, peer);
+      const size_t remaining = sizeof(T) - sent;
+      const size_t chunk = remaining < segment.remaining ? remaining : segment.remaining;
+      const bool last = remaining == chunk;
+      const uint32_t count = last && hasSignal ? 2 : 1;
+      const uint64_t base = eicReserveWqeSlots(qp, count);
+      if (!eicEnsureSlots<ctaShared>(qp, base + count)) break;
+      eicWriteInlineWqe(qp, reinterpret_cast<const char*>(&data) + sent,
+                        static_cast<uint32_t>(chunk), segment.address, segment.key, base);
+      if (count == 2)
+        eicWriteAtomicAddWqe(qp, op == pcclGinSignalInc ? 1 : value,
+                            remoteSignal.address, remoteSignal.key, base + 1);
+      eicSubmit<ctaShared>(qp, base, base + count - 1, last && !(flags & pcclGinOptFlagsAggregateRequests));
+      sent += chunk;
+    }
+  }
+  coop.sync();
+}
+
 } // namespace eic
 } // namespace gin
-} // namespace pccl
+} // namespace pcclx
 
 template <>
 struct pcclGinApi_Put<PCCLX_NET_DEVICE_GIN_EIC> {
@@ -656,7 +694,7 @@ struct pcclGinApi_Put<PCCLX_NET_DEVICE_GIN_EIC> {
       pcclGinSignalDescriptor signal, pcclGinSignalOp_t op, uint64_t value,
       bool hasCounter, pcclGinCounter_t counter, bool, pcclGinDescriptorSmem*,
       hggc::thread_scope required, hggc::thread_scope given, uint32_t flags) {
-    using namespace pccl::gin::eic;
+    using namespace pcclx::gin::eic;
     using pccl::utility::loadConst;
     coop.sync();
     if (coop.thread_rank() == 0) {
@@ -692,7 +730,7 @@ struct pcclGinApi_Get<PCCLX_NET_DEVICE_GIN_EIC> {
   PCCL_DEVICE_INLINE static void call(pcclGinCtx ctx, Coop coop, int peer,
       pcclGinWindow_t remoteWin, size_t remoteOff, pcclGinWindow_t localWin, size_t localOff,
       size_t bytes, bool, pcclGinDescriptorSmem*, uint32_t flags) {
-    using namespace pccl::gin::eic;
+    using namespace pcclx::gin::eic;
     using pccl::utility::loadConst;
     coop.sync();
     if (coop.thread_rank() == 0) {
@@ -716,47 +754,9 @@ struct pcclGinApi_PutValue<PCCLX_NET_DEVICE_GIN_EIC> {
       pcclGinSignalOp_t op, uint64_t value, bool, pcclGinDescriptorSmem*,
       hggc::thread_scope required, hggc::thread_scope given, uint32_t flags) {
     if (ctx.resourceSharingMode == PCCL_GIN_RESOURCE_SHARING_CTA)
-      callMode<true>(ctx, coop, peer, dstWin, dstOff, data, signal, op, value, required, given, flags);
+      pcclx::gin::eic::postPutValue<true>(ctx, coop, peer, dstWin, dstOff, data, signal, op, value, required, given, flags);
     else
-      callMode<false>(ctx, coop, peer, dstWin, dstOff, data, signal, op, value, required, given, flags);
-  }
-
-  template <bool ctaShared, typename Coop, typename T>
-  PCCL_DEVICE_INLINE static void callMode(pcclGinCtx ctx, Coop coop, int peer,
-      pcclGinWindow_t dstWin, size_t dstOff, T data, pcclGinSignalDescriptor signal,
-      pcclGinSignalOp_t op, uint64_t value, hggc::thread_scope required, hggc::thread_scope given,
-      uint32_t flags) {
-    using namespace pccl::gin::eic;
-    using pccl::utility::loadConst;
-    static_assert(sizeof(T) <= PCCLX_EIC_MAX_INLINE_DATA, "EIC inline data size");
-    coop.sync();
-    if (coop.thread_rank() == 0) {
-      const bool hasSignal = signal.type != PCCL_GIN_SIGNAL_TYPE_NONE;
-      if (hasSignal && op == pcclxGinSignalSet) __trap();
-      auto* context = getContext(ctx);
-      auto* qp = loadConst(&context->mainQps) + peer;
-      const auto remoteSignal = getSignal(context, peer, signal);
-      releaseFence(required, given);
-      checkRange(static_cast<pcclxGinEicMemHandle*>(dstWin), dstOff, sizeof(T));
-      size_t sent = 0;
-      while (sent < sizeof(T)) {
-        const auto segment = resolveSegment(static_cast<pcclxGinEicMemHandle*>(dstWin), dstOff + sent, peer);
-        const size_t remaining = sizeof(T) - sent;
-        const size_t chunk = remaining < segment.remaining ? remaining : segment.remaining;
-        const bool last = remaining == chunk;
-        const uint32_t count = last && hasSignal ? 2 : 1;
-        const uint64_t base = eicReserveWqeSlots(qp, count);
-        if (!eicEnsureSlots<ctaShared>(qp, base + count)) break;
-        eicWriteInlineWqe(qp, reinterpret_cast<const char*>(&data) + sent,
-                          static_cast<uint32_t>(chunk), segment.address, segment.key, base);
-        if (count == 2)
-          eicWriteAtomicAddWqe(qp, op == pcclGinSignalInc ? 1 : value,
-                              remoteSignal.address, remoteSignal.key, base + 1);
-        eicSubmit<ctaShared>(qp, base, base + count - 1, last && !(flags & pcclGinOptFlagsAggregateRequests));
-        sent += chunk;
-      }
-    }
-    coop.sync();
+      pcclx::gin::eic::postPutValue<false>(ctx, coop, peer, dstWin, dstOff, data, signal, op, value, required, given, flags);
   }
 };
 
@@ -764,7 +764,7 @@ template <>
 struct pcclGinApi_Flush<PCCLX_NET_DEVICE_GIN_EIC> {
   template <typename Coop>
   PCCL_DEVICE_INLINE static void call(pcclGinCtx ctx, Coop coop, hggc::memory_order, uint32_t* abortFlag) {
-    using namespace pccl::gin::eic;
+    using namespace pcclx::gin::eic;
     auto* qps = pccl::utility::loadConst(&getContext(ctx)->mainQps);
     for (int peer = coop.thread_rank(); peer < ctx.nRanks; peer += coop.size())
       eicQuiet(qps + peer, abortFlag);
@@ -775,7 +775,7 @@ struct pcclGinApi_Flush<PCCLX_NET_DEVICE_GIN_EIC> {
 template <>
 struct pcclGinApi_FlushAsync<PCCLX_NET_DEVICE_GIN_EIC> {
   PCCL_DEVICE_INLINE static void call(pcclGinCtx ctx, uint32_t peer, pcclGinRequest_t* request, uint32_t) {
-    using namespace pccl::gin::eic;
+    using namespace pcclx::gin::eic;
     auto* qp = pccl::utility::loadConst(&getContext(ctx)->mainQps) + peer;
     *reinterpret_cast<Request*>(request) = {flushAsync(qp), static_cast<int>(peer)};
   }
@@ -785,7 +785,7 @@ template <>
 struct pcclGinApi_Wait<PCCLX_NET_DEVICE_GIN_EIC> {
   PCCL_DEVICE_INLINE static void call(pcclGinCtx ctx, pcclGinRequest_t& request, bool,
                                      pcclGinDescriptorSmem*, hggc::memory_order, uint32_t* abortFlag) {
-    using namespace pccl::gin::eic;
+    using namespace pcclx::gin::eic;
     const auto& req = reinterpret_cast<const Request&>(request);
     if (req.ticket != UINT64_MAX) {
       auto* qp = pccl::utility::loadConst(&getContext(ctx)->mainQps) + req.peer;
@@ -797,7 +797,7 @@ struct pcclGinApi_Wait<PCCLX_NET_DEVICE_GIN_EIC> {
 template <>
 struct pcclGinApi_GetSignalPtr<PCCLX_NET_DEVICE_GIN_EIC> {
   PCCL_DEVICE_INLINE static uint64_t* call(pcclGinCtx ctx, pcclGinSignal_t signal) {
-    return pccl::utility::loadConst(&pccl::gin::eic::getContext(ctx)->signals) + signal;
+    return pccl::utility::loadConst(&pcclx::gin::eic::getContext(ctx)->signals) + signal;
   }
 };
 
@@ -807,7 +807,7 @@ struct pcclGinApi_ResetSignal<PCCLX_NET_DEVICE_GIN_EIC> {
     if (signal.type == PCCL_GIN_SIGNAL_TYPE_INDEXED) {
       *pcclGinApi_GetSignalPtr<PCCLX_NET_DEVICE_GIN_EIC>::call(ctx, signal.indexedSignal.signalId) = 0;
     } else if (signal.type == PCCL_GIN_SIGNAL_TYPE_VA) {
-      auto segment = pccl::gin::eic::resolveSegment(
+      auto segment = pcclx::gin::eic::resolveSegment(
         static_cast<pcclxGinEicMemHandle*>(signal.vaSignal.signalWindow), signal.vaSignal.signalOffset, -1);
       if (segment.remaining < sizeof(uint64_t) || segment.address % alignof(uint64_t) != 0) __trap();
       *reinterpret_cast<uint64_t*>(segment.address) = 0;
@@ -818,7 +818,7 @@ struct pcclGinApi_ResetSignal<PCCLX_NET_DEVICE_GIN_EIC> {
 template <>
 struct pcclGinApi_GetCounterPtr<PCCLX_NET_DEVICE_GIN_EIC> {
   PCCL_DEVICE_INLINE static uint64_t* call(pcclGinCtx ctx, pcclGinCounter_t counter) {
-    return pccl::utility::loadConst(&pccl::gin::eic::getContext(ctx)->counters) + counter;
+    return pccl::utility::loadConst(&pcclx::gin::eic::getContext(ctx)->counters) + counter;
   }
 };
 

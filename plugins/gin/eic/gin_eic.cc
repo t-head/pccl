@@ -97,7 +97,12 @@ static ncclResult_t eicConnect(void* ctx, void** handles, int ranks, int rank,
                               void* listener, void** output) {
   *output = nullptr;
   if (ranks <= 0) return ncclInvalidArgument;
-  NCCLCHECK(ncclGinIbGdrGpuSupport(ncclIbPeerMemSupport() == ncclSuccess));
+  int gpu;
+  HGGCCHECK(hggcGetDevice(&gpu));
+  if (ncclIbPeerMemSupport() != ncclSuccess) {
+    WARN("GIN/EIC: GPU %d requires alixpu_peermem for VA registration", gpu);
+    return ncclInvalidUsage;
+  }
 
   void* connected = nullptr;
   NCCLCHECK(ncclGinIbConnect(ctx, handles, ranks, rank, listener, &connected));
