@@ -686,7 +686,7 @@ static bool algoSupportsRedOp(ncclTaskColl* info, int algorithm) {
   return true;
 }
 
-static ncclResult_t defaultGetAlgoInfo(ncclComm_t comm, ncclTaskColl* info) {
+static ncclResult_t defaultGetAlgoInfo(ncclComm_t comm, ncclTaskColl* info, int modelChannels) {
   float minTime = 3600000000.0; // Hopefully no operation will take an hour to complete.
   // Find algorithm / protocol.
   info->algorithm = NCCL_ALGO_UNDEF;
@@ -697,7 +697,7 @@ static ncclResult_t defaultGetAlgoInfo(ncclComm_t comm, ncclTaskColl* info) {
     if (!algoSupportsRedOp(info, a)) continue;
     for (int p=0; p<NCCL_NUM_PROTOCOLS; p++) {
       float time;
-      NCCLCHECK(ncclTopoGetAlgoTime(comm, info->func, a, p, info->nBytes, info->nMaxChannels, &time));
+      NCCLCHECK(ncclTopoGetAlgoTime(comm, info->func, a, p, info->nBytes, modelChannels, &time));
       if (time >= 0 && time < minTime) {
         info->algorithm = a;
         info->protocol = p;
@@ -750,7 +750,7 @@ static ncclResult_t defaultGetAlgoInfo(ncclComm_t comm, ncclTaskColl* info) {
 // Call the plugin first. Let it set algo+proto, and/or nChannels.
 // Then, defaultGetAlgoInfo will set algo/proto if not set, then nChannels and nThreads based on algo/proto.
 // Finally, nChannels will be overridden by the plugin setting.
-static ncclResult_t getAlgoInfo(ncclComm_t comm, ncclTaskColl* info, ncclSimInfo_t* simInfo = NULL) {
+static ncclResult_t getAlgoInfo(ncclComm_t comm, ncclTaskColl* info, ncclSimInfo_t* simInfo, int modelChannels = 0) {
   if (comm->nRanks == 1) {
     // Single-rank: no inter-rank communication is performed, so the estimated
     // time is 0. Keep this aligned with NCCL upstream, where the single-rank
@@ -785,7 +785,7 @@ static ncclResult_t getAlgoInfo(ncclComm_t comm, ncclTaskColl* info, ncclSimInfo
   }
   // if plugin do not provide valid config, use default;
   if (nChannels <= 0) {
-    NCCLCHECK(defaultGetAlgoInfo(comm, info));
+    NCCLCHECK(defaultGetAlgoInfo(comm, info, modelChannels));
   } else {
     info->nMaxChannels = nChannels;
   }
@@ -801,7 +801,7 @@ static ncclResult_t getAlgoInfo(ncclComm_t comm, ncclTaskColl* info, ncclSimInfo
     // self-consistent with how algo/proto were selected.
     float time = -1.f;
     if (ncclTopoGetAlgoTime(comm, info->func, info->algorithm, info->protocol,
-                            info->nBytes, info->nMaxChannels, &time) == ncclSuccess
+                            info->nBytes, modelChannels, &time) == ncclSuccess
         && time >= 0.f) {
       simInfo->estimatedTime = time;
     } else {
@@ -2799,6 +2799,22 @@ static void sortCollTasksByTrafficAndType(ncclIntruQueue<ncclTaskColl, &ncclTask
   }
 }
 
+// Equal-size AllReduces share the CBD plan's channel budget. A task may touch
+// partial channels at either end. Round its average share up for the cost model.
+static int groupedModelChannels(ncclComm_t comm, ncclTaskColl* first) {
+  const int tasks = comm->planner.nTasksColl;
+  if (comm->ppuType != _ZW_M890P || comm->nNodes != 1 || comm->nRanks != 8 ||
+      !comm->globalIcnP2pSupport || comm->nChannels != 16 || comm->tuner != nullptr ||
+      tasks < 2 || tasks > 8 || first->func != ncclFuncAllReduce ||
+      first->datatype != ncclFloat32 || first->opDev.op != ncclDevSum ||
+      first->nBytes < (1u << 20) || first->nBytes > (1152u << 10)) return 0;
+  for (auto t = first->next; t != nullptr; t = t->next) {
+    if (t->func != first->func || t->datatype != first->datatype ||
+        t->opDev.op != first->opDev.op || t->nBytes != first->nBytes) return 0;
+  }
+  return DIVUP(comm->nChannels, tasks);
+}
+
 // Called once per ncclGroup to organize the user submitted tasks in
 // comm->planner so that they can be peeled off into plans.
 ncclResult_t ncclPrepareTasks(ncclComm_t comm, bool* algoNeedConnect, bool* needConnect, ncclSimInfo_t* simInfo) {
@@ -2848,8 +2864,9 @@ ncclResult_t ncclPrepareTasks(ncclComm_t comm, bool* algoNeedConnect, bool* need
   }
 
   // Tune the ordinary queue before sorting so plugins and simulation observe the same order.
+  const int modelChannels = groupedModelChannels(comm, task);
   while(task) {
-    NCCLCHECK(getAlgoInfo(comm, task, simInfo));
+    NCCLCHECK(getAlgoInfo(comm, task, simInfo, modelChannels));
     task = task->next;
   }
   if (planner->nTasksColl > 1) sortCollTasksByTrafficAndType(&planner->collTaskQueue);

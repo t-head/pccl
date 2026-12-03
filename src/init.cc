@@ -1230,6 +1230,14 @@ static ncclResult_t ncclP2pSchedule(ncclComm_t comm) {
   return ncclSuccess;
 }
 
+static bool graphUsesRoce(ncclComm_t comm, const ncclTopoGraph* graph) {
+  for (int i = 0; i < 2 * graph->nChannels; ++i) {
+    int dev;
+    if (ncclTopoIdToNetDev(comm->topo, graph->inter[i], &dev) != ncclSuccess || !ncclIbDevIsRoce(dev)) return false;
+  }
+  return graph->nChannels > 0;
+}
+
 static ncclResult_t initTransportsRank(ncclComm_t comm, ncclComm_t parent, uint64_t timers[TIMERS_INIT_COUNT]) {
   ncclResult_t res = ncclSuccess;
   int rank = comm->rank;
@@ -1247,7 +1255,7 @@ static ncclResult_t initTransportsRank(ncclComm_t comm, ncclComm_t parent, uint6
 
   struct allGatherInfo {
     int64_t netId;
-    int hggcCompCap;
+    int m890pRoce;
     int nChannels;
     int nGraphChannels;
     int p2pnChannelsPerPeer;
@@ -1483,6 +1491,9 @@ static ncclResult_t initTransportsRank(ncclComm_t comm, ncclComm_t parent, uint6
 
   allGather3Data[rank].nChannels = comm->nChannels;
   allGather3Data[rank].nGraphChannels = comm->nGraphChannels;
+  allGather3Data[rank].m890pRoce =
+      nranks == 16 && nNodes > 1 && comm->ppuType == _ZW_M890P && !comm->MNNVL &&
+      comm->ncclNet == &ncclNetIb && graphUsesRoce(comm, treeGraph) && graphUsesRoce(comm, ringGraph);
   allGather3Data[rank].ceAutoAllGatherEligible =
       minCompCap >= 89 && algoStr == nullptr &&
       pcclGetEnvWithDualPrefix("PCCL_SYM_KERNEL") == nullptr && pcclParamSymKernelId() < 0 &&
@@ -1492,7 +1503,9 @@ static ncclResult_t initTransportsRank(ncclComm_t comm, ncclComm_t parent, uint6
 
   // All ranks must agree before any collective can switch between CE and kernels.
   comm->ceAutoAllGatherEligible = true;
+  comm->m890pRoce = true;
   for (int r = 0; r < nranks; r++) {
+    comm->m890pRoce &= allGather3Data[r].m890pRoce != 0;
     comm->ceAutoAllGatherEligible &= allGather3Data[r].ceAutoAllGatherEligible != 0;
   }
 

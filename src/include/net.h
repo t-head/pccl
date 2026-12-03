@@ -24,6 +24,7 @@ ncclResult_t ncclNetInit(ncclComm_t comm);
 ncclResult_t ncclNetFinalize(ncclComm_t comm);
 int ncclNetVersion(ncclComm_t comm);
 bool ncclEicNet(ncclNet_t* net);
+bool ncclIbDevIsRoce(int dev);
 
 // Test whether the current GPU support GPU Direct RDMA.
 ncclResult_t ncclGpuGdrSupport(int* gdrSupport);
