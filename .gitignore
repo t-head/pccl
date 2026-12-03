@@ -16,6 +16,8 @@ src/collectives/device/*.bc
 src/collectives/device/devlink*
 src/collectives/device/a.out*
 cmake*
+!cmake/
+!cmake/PCCLConfig.cmake.in
 tags
 *.log
 *.hgfb

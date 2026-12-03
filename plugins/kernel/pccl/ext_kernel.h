@@ -18,6 +18,7 @@
 #include <stdbool.h>
 #include <sys/types.h>
 #include <stddef.h>
+#include <hggc_runtime.h>
 #include <hggc.h>
 
 #ifdef __cplusplus

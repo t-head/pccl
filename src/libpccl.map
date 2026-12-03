@@ -1,0 +1,12 @@
+/* Symbol visibility control for libpccl.so
+ * Only export pccl* and ppccl* symbols
+ */
+
+{
+    global:
+        pccl*;
+        ppccl*;
+
+    local:
+        *;
+};
