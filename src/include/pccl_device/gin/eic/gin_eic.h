@@ -105,6 +105,7 @@ PCCL_DEVICE_INLINE void eicFillCommon(pcclxGinEicQp* qp,
   sqe->req_id = (__be16)index;
   sqe->debug_order_id = (__be16)index;
   sqe->local_cid = qp->qpn + PCCLX_EIC_CID_OFFSET;
+  sqe->dscp_sel = qp->dscpSelect;
   sqe->remote_vir_addr = remoteAddr;
   sqe->remote_mr_key = remoteKey;
   // SE enables the normal EIC send processing/completion path. CE remains

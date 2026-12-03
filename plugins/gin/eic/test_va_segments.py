@@ -730,6 +730,50 @@ with tempfile.TemporaryDirectory(prefix='eic-poll-abort-test-') as tmp:
                     str(path), '-o', str(binary)], check=True)
     subprocess.run([str(binary)], check=True)
 
+wqe_address = source[source.index('PCCL_DEVICE_INLINE void* eicGetWqePtr'):
+                     source.index('PCCL_DEVICE_INLINE void eicStoreSqe')]
+wqe_builders = source[source.index('PCCL_DEVICE_INLINE void eicFillCommon'):
+                      source.index('PCCL_DEVICE_INLINE void eicRingDb')]
+dscp_test = r'''
+#include <cassert>
+#include <cstdio>
+#include <cstring>
+#include "pccl_device/gin/eic/gin_eic_device_host_common.h"
+#include "pccl_device/gin/eic/gin_eic_hw.h"
+#define PCCL_DEVICE_INLINE inline
+void eicStoreSqe(void* dst, const fic2_soe_hw_sqe* sqe) { std::memcpy(dst, sqe, sizeof(*sqe)); }
+''' + wqe_address + wqe_builders + r'''
+int main() {
+  alignas(64) fic2_soe_hw_sqe rings[2][4];
+  static_assert(sizeof(rings[0][0]) == FIC2_SEND_WQE_BB, "SQE stride");
+  std::memset(rings, 0xff, sizeof(rings));
+  uint64_t value = 7;
+  for (unsigned slot = 0; slot < 2; ++slot) {
+    pcclxGinEicQp qp{};
+    qp.sqWqe = rings[slot];
+    qp.nwqes = 4;
+    qp.dscpSelect = slot;
+    eicWriteRdmaWqe(&qp, 64, 1, 128, 2, 8, 0, false);
+    eicWriteRdmaWqe(&qp, 64, 1, 128, 2, 8, 1, true);
+    eicWriteInlineWqe(&qp, &value, sizeof(value), 128, 2, 2);
+    eicWriteAtomicAddWqe(&qp, value, 128, 2, 3);
+    for (const auto& sqe : rings[slot]) assert(sqe.dscp_sel == slot);
+  }
+  for (int i = 0; i < 4; ++i) {
+    rings[1][i].dscp_sel = 0;
+    assert(std::memcmp(&rings[0][i], &rings[1][i], sizeof(rings[0][i])) == 0);
+  }
+  std::puts("EIC_DSCP_SQE_PASS read write inline atomic");
+}
+'''
+with tempfile.TemporaryDirectory(prefix='eic-dscp-test-') as tmp:
+    path = pathlib.Path(tmp) / 'test.cc'
+    path.write_text(dscp_test)
+    binary = path.with_suffix('')
+    subprocess.run(['c++', '-std=c++14', '-Wall', '-Wextra', '-Werror', '-I', str(root / 'src/include'),
+                    str(path), '-o', str(binary)], check=True)
+    subprocess.run([str(binary)], check=True)
+
 macro_compat = r'''
 #define MAX_INLINE_DATA 128
 #define MAX_SEND_SGE 16

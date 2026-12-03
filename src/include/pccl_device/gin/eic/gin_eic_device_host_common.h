@@ -61,7 +61,11 @@ struct pcclxGinEicQp {
   int* pollLock;
   uint64_t sinkAddr;
   uint32_t sinkLkey;
+  // Older v100 plugins zero-initialize the entire descriptor, including this word.
+  uint32_t dscpSelect;
 };
+static_assert(offsetof(pcclxGinEicQp, dscpSelect) == 116, "EIC v100 QP trailing word");
+static_assert(sizeof(pcclxGinEicQp) == 120, "EIC v100 QP stride");
 
 struct pcclxGinEicGPUContext {
   pcclxGinEicQp* mainQps;

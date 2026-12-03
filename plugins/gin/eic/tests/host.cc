@@ -5,7 +5,9 @@
 #include <cassert>
 #include <cstdlib>
 #include <cstring>
+#include <initializer_list>
 #include <thread>
+#include <vector>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -27,6 +29,7 @@ static uint32_t expectedSlots;
 static int doorbell;
 static ibv_async_event pendingEvent{};
 static bool eventReady;
+static std::vector<ibv_ah_attr> rtrAddresses;
 
 extern "C" hggcError_t hggcGetDevice(int* id) {
   *id = 0;
@@ -48,6 +51,10 @@ static hggcError_t mockMemset(void* p, int value, size_t bytes) {
   memset(p, value, bytes);
   return hggcSuccess;
 }
+static hggcError_t mockMemcpy(void* dst, const void* src, size_t bytes, hggcMemcpyKind) {
+  memcpy(dst, src, bytes);
+  return hggcSuccess;
+}
 static hggcError_t mockFree(void* p) {
   free(p);
   return hggcSuccess;
@@ -63,6 +70,7 @@ static hggcError_t mockDevicePointer(void** gpu, void* host, unsigned) {
 #define hgPointerSetAttribute(value, attr, ptr) ((void)(value), HGGC_SUCCESS)
 #define hggcMalloc mockMalloc
 #define hggcMemset mockMemset
+#define hggcMemcpy mockMemcpy
 #define hggcFree mockFree
 #define hggcHostRegister(...) hggcSuccess
 #define hggcHostUnregister(...) hggcSuccess
@@ -166,10 +174,30 @@ ncclResult_t wrap_ibv_create_qp(ibv_qp** out, ibv_pd* pd, ibv_qp_init_attr* init
   return ncclSuccess;
 }
 ncclResult_t wrap_ibv_modify_qp(ibv_qp* qp, ibv_qp_attr* attr, int mask) {
-  assert((mask & IBV_QP_STATE) && attr->qp_state == IBV_QPS_INIT);
+  assert(mask & IBV_QP_STATE);
+  if (attr->qp_state == IBV_QPS_RTR) {
+    assert(mask & IBV_QP_AV);
+    rtrAddresses.push_back(attr->ah_attr);
+  } else {
+    assert(attr->qp_state == IBV_QPS_INIT || attr->qp_state == IBV_QPS_RTS);
+  }
   qp->state = attr->qp_state;
   return ncclSuccess;
 }
+ncclResult_t wrap_ibv_query_port(ibv_context*, uint8_t, ibv_port_attr* port) {
+  *port = {};
+  port->active_mtu = IBV_MTU_4096;
+  return ncclSuccess;
+}
+ncclResult_t wrap_ibv_query_gid(ibv_context*, uint8_t, int, ibv_gid* gid) {
+  *gid = {};
+  return ncclSuccess;
+}
+ncclResult_t wrap_ibv_reg_mr(ibv_mr** mr, ibv_pd*, void*, size_t, int) {
+  *mr = new ibv_mr{};
+  return ncclSuccess;
+}
+ncclResult_t wrap_ibv_dereg_mr(ibv_mr* mr) { delete mr; return ncclSuccess; }
 ncclResult_t wrap_ibv_query_qp(ibv_qp* qp, ibv_qp_attr* attr, int mask, ibv_qp_init_attr*) {
   assert(mask == IBV_QP_STATE);
   ++hardwareQueries;
@@ -259,6 +287,75 @@ static void testDepth(int requested, const char* pccl, const char* nccl, uint32_
 }
 
 enum class Target { Qp, SendCq, RecvCq, OtherQp };
+
+struct TrafficCase {
+  int ginClass, tc, sl;
+  uint32_t slot;
+};
+
+static void testTrafficClass(const char* tc, const char* sl, std::initializer_list<TrafficCase> cases) {
+  // Isolate the real IB parameter cache while keeping multiple GIN contexts
+  // alive in each process to catch accidental sharing between communicators.
+  pid_t child = fork();
+  assert(child >= 0);
+  if (child == 0) {
+    unsetenv("PCCL_IB_TC");
+    unsetenv("PCCL_IB_SL");
+    unsetenv("NCCL_IB_TC");
+    unsetenv("NCCL_IB_SL");
+    if (tc) assert(setenv("PCCL_IB_TC", tc, 1) == 0);
+    if (sl) assert(setenv("PCCL_IB_SL", sl, 1) == 0);
+    expectedSlots = 128;
+    eicFunctions.createCq = createCq;
+    ncclGinIbCollComm net{};
+    net.nranks = 2;
+    net.getGidIndex = [](ibv_context*, uint8_t, ibv_port_attr*, int* index) {
+      *index = 0;
+      return ncclSuccess;
+    };
+    net.allGather = [](ncclGinIbCollComm*, void* src, void* dst, size_t len) {
+      memcpy(dst, src, len);
+      memcpy(static_cast<char*>(dst) + len, src, len);
+      return ncclSuccess;
+    };
+    net.allToAll = [](ncclGinIbCollComm*, void* src, void* dst, size_t len) {
+      assert(len == sizeof(EicQpEndpoint));
+      memcpy(dst, src, 2 * len);
+      static_cast<EicQpEndpoint*>(dst)[1].lid = 1;  // A peer without GRH TC.
+      return ncclSuccess;
+    };
+    EicCollComm::PeerStatus peers[2]{};
+    EicCollComm coll{&net, peers, nullptr};
+    std::vector<EicContext*> contexts;
+    for (const auto& c : cases) {
+      ncclGinConfig_t config{};
+      config.nContexts = 1;
+      config.queueDepth = 128;
+      config.trafficClass = c.ginClass;
+      void* ctx = nullptr;
+      ncclNetDeviceHandle_t* handle = nullptr;
+      rtrAddresses.clear();
+      assert(ncclGinEicCreateContext(&coll, &config, &ctx, &handle) == ncclSuccess);
+      assert(handle && handle->handle && rtrAddresses.size() == 3);
+      for (size_t i = 0; i < rtrAddresses.size(); ++i) {
+        const auto& av = rtrAddresses[i];  // Self, remote peer, self responder.
+        assert(av.is_global == (i != 1) && av.sl == c.sl);
+        assert(av.grh.traffic_class == (i == 1 ? 0 : c.tc));
+      }
+      contexts.push_back(static_cast<EicContext*>(ctx));
+    }
+    size_t i = 0;
+    for (const auto& c : cases) {
+      auto* ctx = contexts[i++];
+      auto* exported = static_cast<pcclxGinEicGPUContext*>(ctx->deviceHandle->handle);
+      assert(exported->mainQps[0].dscpSelect == c.slot && exported->mainQps[1].dscpSelect == 0);
+      assert(ncclGinEicDestroyContext(ctx) == ncclSuccess);
+    }
+    _exit(0);
+  }
+  int status;
+  assert(waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == 0);
+}
 
 static void testEvent(ibv_event_type type, Target target, int index, bool fatal) {
   expectedSlots = 128;
@@ -351,6 +448,14 @@ int main() {
   testDepth(0, "-1", nullptr, 0, 0);
   testDepth(0, "32769", nullptr, 0, 0);
   testCapabilities();
+  testTrafficClass(nullptr, nullptr, {{136, 0, 0, 0}});
+  testTrafficClass("0", "0", {{136, 0, 0, 0}});
+  testTrafficClass("-1", "-1", {{NCCL_NET_TRAFFIC_CLASS_UNDEF, 0, 0, 0}, {5, 5, 5, 0}});
+  testTrafficClass("7", "-1", {{5, 7, 5, 0}});
+  testTrafficClass("-1", "3", {{34, 34, 3, 0}, {135, 135, 3, 0}, {136, 136, 3, 1},
+                               {139, 139, 3, 1}, {140, 140, 3, 0}});
+  testTrafficClass("136", "0", {{5, 136, 0, 1}});
+  testTrafficClass("136", "3", {{5, 136, 3, 1}});
   testHardwareScanCache();
   testConcurrentHardwareScan();
   testEvent(IBV_EVENT_QP_FATAL, Target::Qp, 0, true);
@@ -360,5 +465,6 @@ int main() {
   testEvent(IBV_EVENT_CQ_ERR, Target::RecvCq, 0, true);
   testEvent(IBV_EVENT_COMM_EST, Target::Qp, 1, false);
   testEvent(IBV_EVENT_QP_FATAL, Target::OtherQp, 0, false);
-  puts("EIC host regression passed: QP depth, registration, preflight, scan caching, event propagation and isolation");
+  puts("EIC host regression passed: QP depth and traffic class, registration, preflight, "
+       "scan caching, event propagation and isolation");
 }

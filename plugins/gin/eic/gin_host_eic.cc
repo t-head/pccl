@@ -192,6 +192,7 @@ struct EicQpEndpoint {
 
 struct EicQp {
   struct ibv_qp* qp = nullptr;
+  uint8_t dscpSelect = 0;
   struct ibv_cq* sendCq = nullptr;
   struct ibv_cq* recvCq = nullptr;
   struct pcclEicQpContext qpContext = {};
@@ -217,6 +218,8 @@ struct EicContext {
   EicCollComm* comm = nullptr;
   const pcclEicFunctionTable* functions = &eicFunctions;
   uint8_t port = 1;
+  uint8_t trafficClass = 0;
+  uint8_t serviceLevel = 0;
   int gidIndex = 0;
   struct ibv_port_attr portAttr = {};
   union ibv_gid gid = {};
@@ -410,9 +413,12 @@ static ncclResult_t eicConnectQp(EicContext* context, EicQp& qp, const EicQpEndp
   info.iid = remoteGid.global.interface_id;
   auto remoteMtu = static_cast<enum ibv_mtu>(peer.mtu);
   info.mtu = remoteMtu < context->portAttr.active_mtu ? remoteMtu : context->portAttr.active_mtu;
-  const int tc = ncclParamIbTc() != -1 ? ncclParamIbTc() : 0;
-  const int sl = ncclParamIbSl() != -1 ? ncclParamIbSl() : 0;
-  NCCLCHECK(ncclIbRtrQp(qp.qp, peer.qpn, &info, context->comm->net->dev, tc, sl));
+  NCCLCHECK(ncclIbRtrQp(qp.qp, peer.qpn, &info, context->comm->net->dev,
+                       context->trafficClass, context->serviceLevel));
+  // libfic2 selects its second DSCP slot for DSCP 34. The shared RTR helper
+  // writes GRH traffic_class only on the zero-LID path.
+  constexpr uint8_t secondHopDscp = 34;
+  qp.dscpSelect = peer.lid == 0 && (context->trafficClass >> 2) == secondHopDscp;
   return ncclIbRtsQp(qp.qp);
 }
 
@@ -499,6 +505,7 @@ static ncclResult_t eicExportContext(EicContext* context) {
     device.pollLock = locks + 1;
     device.sinkAddr = reinterpret_cast<uintptr_t>(context->sinkBuffer) + i * sinkSlotBytes;
     device.sinkLkey = context->sinkMr->lkey;
+    device.dscpSelect = host.dscpSelect;
   }
   for (int i = 0; i < context->nContexts; i++) {
     auto& gpu = context->gpuContexts.host[i];
@@ -545,6 +552,11 @@ ncclResult_t ncclGinEicCreateContext(void* coll, ncclGinConfig_t* config,
     ctx->nSignals = config->nSignals;
     ctx->nCounters = config->nCounters;
     ctx->queueDepth = depth;
+    const int fallback = config->trafficClass == NCCL_NET_TRAFFIC_CLASS_UNDEF ? 0 : config->trafficClass;
+    const int64_t ibTc = ncclParamIbTc();
+    const int64_t ibSl = ncclParamIbSl();
+    ctx->trafficClass = static_cast<uint8_t>(ibTc == -1 ? fallback : ibTc);
+    ctx->serviceLevel = static_cast<uint8_t>(ibSl == -1 ? fallback : ibSl);
     status = eicCreateLocalContext(ctx, ctx->nContexts * (net->nranks + 1));
   }
   NCCLCHECKGOTO(agree(comm, status), status, fail);

@@ -36,6 +36,18 @@ A positive `ginQueueDepth` overrides the environment. Zero selects
 default of 1024. Valid requested depths are 1 through 32768. The allocated
 send queue has at least 128 slots and rounds up to a power of two.
 
+## EIC traffic class and service level
+
+`PCCL_IB_TC` and `PCCL_IB_SL` each default to 0. Set either to `-1` to
+inherit `pcclDevCommRequirements_t::ginTrafficClass` for that setting.
+If the class is undefined, the fallback is 0.
+
+On EIC SOE 1.3.9, GPU sends select one of two NIC-configured DSCP slots.
+An effective GRH traffic class of 136 through 139 selects slot 1. All other
+values select slot 0. The packet marking depends on the NIC's slot values.
+Service level is passed to verbs as `ah_attr.sl`. GPU slot selection uses
+the traffic class and requires the updated plugin and rebuilt device code.
+
 ## EIC completion errors
 
 When the GPU observes a complete EIC send CQE with an error status, it prints
