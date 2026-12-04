@@ -2371,7 +2371,6 @@ static ncclResult_t parseCommConfig(ncclComm_t comm, ncclConfig_t *config) {
   }
 
   PCCL_CONFIG_UNSUPPORTED(internalConfigPtr, cgaClusterSize, PCCL_CONFIG_UNDEF_INT);
-  PCCL_CONFIG_UNSUPPORTED(internalConfigPtr, netName, PCCL_CONFIG_UNDEF_PTR);
   PCCL_CONFIG_UNSUPPORTED(internalConfigPtr, trafficClass, PCCL_CONFIG_UNDEF_INT);
   PCCL_CONFIG_UNSUPPORTED(internalConfigPtr, collnetEnable, PCCL_CONFIG_UNDEF_INT);
   PCCL_CONFIG_UNSUPPORTED(internalConfigPtr, nvlsCTAs, PCCL_CONFIG_UNDEF_INT);
