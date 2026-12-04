@@ -1,0 +1,21 @@
+{
+  "classification": {
+    "base_ref": "release/v2.3.0",
+    "head_sha": "5bd2756689787ed1f80bc01d624ef2d493975112",
+    "input_fingerprint": "2e9ed51825b824e6ef71fd4fbec61d00efac3d7f631aebf461b01fe4f02fdd27",
+    "omitted_patches": [],
+    "pr_number": 296,
+    "proposal": {
+      "additional_modules": [],
+      "modules": [
+        "network"
+      ],
+      "reason": "src/init.cc::parseCommConfig removes PCCL_CONFIG_UNSUPPORTED(..., netName, ...), changing the netName configuration diagnostic from \"unsupported/ignored\" to recognized for network transport selection; this is the core behavior change and belongs to network rather than an independent communicator-lifecycle policy change."
+    },
+    "run_number": 246
+  },
+  "pending_run_id": 47259414399,
+  "reviewers": {
+    "network": 341355176
+  }
+}
