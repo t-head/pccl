@@ -42,6 +42,7 @@ enum ncclIbProvider {
   IB_PROVIDER_NONE = 0,
   IB_PROVIDER_MLX5 = 1,
   IB_PROVIDER_TROCE = 2,
+  IB_PROVIDER_EIC = 3,
 };
 struct ncclIbMr {
     uintptr_t addr;

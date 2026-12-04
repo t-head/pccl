@@ -135,6 +135,7 @@ PCCL_DEVICE_INLINE pcclGinCtx_M<beMask> pcclGin_BackendMask<beMask>::_makeCtx() 
   ans.handle = _ginHandle;
   ans.contextId = contextId;
   ans.resourceSharingMode = (uint8_t)this->resourceSharingMode;
+  ans.abortFlag = comm.abortFlag;
   return ans;
 }
 
@@ -153,6 +154,7 @@ PCCL_DEVICE_INLINE pcclGinCtx pcclGin_C_makeCtx(pcclGin_C* net) {
   ans.handle = net->_ginHandle;
   ans.contextId = net->contextId;
   ans.resourceSharingMode = (uint8_t)net->resourceSharingMode;
+  ans.abortFlag = net->comm.abortFlag;
   return ans;
 }
 
