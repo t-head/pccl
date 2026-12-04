@@ -2138,7 +2138,7 @@ static ncclResult_t collTaskAppend(
   t->collApiEventHandle = ncclProfilerApiState.collApiEventHandle;
 
   ncclIntruQueueEnqueue(&planner->collTaskQueue, t);
-  planner->collBytesTotal += t->count*ncclTypeSize(t->datatype);
+  planner->collBytesTotal += t->nBytes;
   planner->nTasksColl += 1;
 
   ncclProfilerStopCollApiEvent();
