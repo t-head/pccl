@@ -2504,8 +2504,8 @@ static ncclResult_t taskAppend(ncclComm_t comm, struct ncclInfo* info) {
     }
 #endif
 
-    struct ncclDevrWindow* sendWin;
-    struct ncclDevrWindow* recvWin;
+    struct ncclDevrWindow* sendWin = nullptr;
+    struct ncclDevrWindow* recvWin = nullptr;
     ncclDevrFindWindow(comm, info->sendbuff, &sendWin);
     ncclDevrFindWindow(comm, info->recvbuff, &recvWin);
     // Join first: it resets the planner and opens the scope used by stream tracking.
@@ -2522,7 +2522,11 @@ static ncclResult_t taskAppend(ncclComm_t comm, struct ncclInfo* info) {
     // output slice, not necessarily the start of the receive buffer.
     bool inPlace = info->coll == ncclFuncAllGather &&
                    info->sendbuff == (char*)info->recvbuff + comm->rank * info->count;
-    if (pcclCeShouldUseCollective(comm, info->coll, info->count, ceAvailable, hasSysmemSegment, inPlace)) {
+    bool useCe = pcclCeShouldUseCollective(comm, info->coll, info->count, ceAvailable, hasSysmemSegment, inPlace);
+    if (info->coll == ncclFuncBroadcast && comm->checkPointers) {
+      NCCLCHECK(registrationCheck(info, useCe));
+    }
+    if (useCe) {
       NCCLCHECK(ceCollTaskAppend(comm, info, sendWin, recvWin, opDev));
     } else {
       if (info->coll == ncclFuncAlltoAll) {

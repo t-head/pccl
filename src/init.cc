@@ -1805,7 +1805,7 @@ static ncclResult_t initTransportsRank(ncclComm_t comm, ncclComm_t parent, uint6
     }
   }
 #endif
-  if (ncclCeSupported(comm) || pcclCeAutoAllGatherSupported(comm)) {
+  if (ncclCeSupported(comm) || pcclCeAutoAllGatherSupported(comm) || pcclCeBroadcastSupported(comm)) {
     bool useOkiRings = pcclCeUsesOkiRings(comm);
     int p2pRingNeededPerDie = std::min(comm->nRanks, HG_DMA_RING_PER_DIE);
     int num = p2pRingNeededPerDie * ppuDiesNum;
