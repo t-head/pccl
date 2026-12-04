@@ -1,0 +1,21 @@
+{
+  "classification": {
+    "base_ref": "main",
+    "head_sha": "ed9416c6faf25400446db9a31a1fa1a01c2d4b6d",
+    "input_fingerprint": "91671c9d306a61e0fa828675cadde243c2df4ba0932e0639a369ffb9c51e9172",
+    "omitted_patches": [],
+    "pr_number": 299,
+    "proposal": {
+      "additional_modules": [],
+      "modules": [
+        "enqueue"
+      ],
+      "reason": "src/enqueue.cc changes collTaskAppend() to accumulate planner->collBytesTotal with t->nBytes instead of count*typeSize, aligning enqueue-side collective byte accounting with the task\u2019s computed logical bytes (including AllGather/ReduceScatter rank scaling) and fixing planner queue/channel-sizing input owned by runtime enqueue planning."
+    },
+    "run_number": 252
+  },
+  "pending_run_id": 47277701647,
+  "reviewers": {
+    "enqueue": 341355176
+  }
+}
