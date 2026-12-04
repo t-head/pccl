@@ -1,18 +1,21 @@
 {
   "classification": {
-    "base_sha": "bb1ecedd525723dbb986710831d2db19552050b4",
+    "base_ref": "main",
     "head_sha": "8798b855f5569a3b4102508dbe9df47d73ca886f",
-    "input_fingerprint": "71fcb8925f5a29d5f61755c48793d99af9a2094c102b34ce658a3901a775ac63",
+    "input_fingerprint": "5b2ed3ae5f9e08d2de6466a8b60c0b4ebe0880b02e198e5bba1b794cb9321a23",
+    "omitted_patches": [],
     "pr_number": 166,
     "proposal": {
+      "additional_modules": [],
       "modules": [
         "enqueue",
         "kernels"
       ],
-      "reason": "Primary change increases regular device-kernel argument storage/signatures from 1 KiB to 4 KiB (dev kernel args type and collective kernel declarations/definitions), which is a kernels-level behavior change. Add enqueue because the raised shared max-args constant changes runtime plan argument-budgeting/splitting behavior (even though enqueue.cc itself only drops a stale comment)."
-    }
+      "reason": "- enqueue: `src/include/devcomm.h` raises `ncclMaxKernelArgsSize()` from 1 KiB to 4 KiB and redefines the regular args storage to 4 KiB, which changes the budget that drives plan packing/splitting behavior used by `finishPlan` (`src/enqueue.cc`), so this is the core functional change.\n- kernels: `src/include/collectives.h` and `src/collectives/device/common.h` switch regular kernel entry signatures to `ncclDevKernelArgs4K`, and `src/include/comm.h` updates `KernelInfoMonitor` to the same storage, constituting a substantive kernel-launch argument contract update needing kernels review."
+    },
+    "run_number": 268
   },
-  "pending_run_id": 47294112480,
+  "pending_run_id": 47302312877,
   "reviewers": {
     "enqueue": 341355176,
     "kernels": 341355176
