@@ -262,7 +262,7 @@ static ncclResult_t ncclIbGetSpeed(struct ibv_context* context, uint8_t port, ch
   return ncclSuccess;
 }
 
-ncclResult_t ncclIbInit(ncclDebugLogger_t logFunction) {
+ncclResult_t ncclIbInit(ncclDebugLogger_t logFunction, ncclProfilerCallback_t profFunction) {
   static int shownIbHcaEnv = 0;
   if(wrap_ibv_symbols() != ncclSuccess) { return ncclInternalError; }
   if (ncclParamIbOooRq() && wrap_mlx5dv_symbols() != ncclSuccess) {
@@ -451,10 +451,19 @@ ncclResult_t ncclIbDevices(int* ndev) {
 }
 
 ncclResult_t ncclIbGetProperties(int dev, ncclNetProperties_t* props) {
+  props->netDeviceType = NCCL_NET_DEVICE_HOST;
+  props->netDeviceVersion = NCCL_NET_DEVICE_INVALID_VERSION;
+  props->vProps.ndevs = 1;
+  props->vProps.devs[0] = dev;
+  props->maxP2pBytes = MAX_NET_SIZE;
+  props->maxCollBytes = MAX_COLLNET_SIZE;
   props->name = ncclIbDevs[dev].devName;
   props->pciPath = ncclIbDevs[dev].pciPath;
   props->guid = ncclIbDevs[dev].guid;
   props->ptrSupport = NCCL_PTR_HOST;
+  props->regIsGlobal = 1;
+  props->forceFlush = 0;
+  props->latency = 0;
   if (ncclIbGdrSupport() != ncclSuccess) {
     INFO(NCCL_NET,"NET/IB : GPU Direct RDMA Disabled for HCA %d '%s' (no module)", dev, ncclIbDevs[dev].devName);
   } else {

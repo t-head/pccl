@@ -72,7 +72,7 @@ static_assert(offsetof(ncclNetVDeviceProps_v11_t, devs) == sizeof(int),
               "ncclNetVDeviceProps_v11_t layout changed unexpectedly");
 static_assert(offsetof(ncclNetVDeviceProps_v12_t, devs) == sizeof(int),
               "ncclNetVDeviceProps_v12_t layout changed unexpectedly");
-// These three offsets are what the v6->v12 adapter (ncclGinIbFillV12Properties
+// These three offsets are what the v10->v12 adapter (ncclGinIbFillV12Properties
 // in src/transport/net_ib/gin.cc) cares about most: vProps is sized differently
 // between v11 and v12, and railId/planeId were appended after maxMultiRequestSize
 // in v12. If either moves, the adapter is wrong.
