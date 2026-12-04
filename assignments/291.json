@@ -1,0 +1,21 @@
+{
+  "classification": {
+    "base_ref": "main",
+    "head_sha": "25cdaf9c93b8920d56aa188be213a9ca812af5f7",
+    "input_fingerprint": "98d6e46910541fbfa9250ecb2d6f5adbdc61ccc7ca281ab0c44709472f6399e8",
+    "omitted_patches": [],
+    "pr_number": 291,
+    "proposal": {
+      "additional_modules": [],
+      "modules": [
+        "enqueue"
+      ],
+      "reason": "src/enqueue.cc adds sortCollTasksByTrafficAndType() and calls it from ncclPrepareTasks() when planner->nTasksColl>1, changing host-side collective task ordering before work/cleanup queue registration. This is a substantive runtime planning/enqueue behavior change (queue organization and resulting work placement), so enqueue is the primary owner."
+    },
+    "run_number": 259
+  },
+  "pending_run_id": 47292407973,
+  "reviewers": {
+    "enqueue": 341349555
+  }
+}
