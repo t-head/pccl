@@ -607,9 +607,13 @@ bool ncclProfilerPluginLoaded(void) {
 }
 
 ncclResult_t ncclProfilerCallback(void** eHandle, int type, void* pHandle, int64_t pluginId, void* extData) {
+  if (eHandle == NULL) return ncclSuccess;
+  if (type == ncclProfilerNetEventStart) *eHandle = NULL;
   if (__builtin_expect(ncclProfiler != NULL, 0)) {
     if (type == ncclProfilerNetEventStart) { // start
+      // Bootstrap transfers have no parent proxy step.
       struct ncclProxyEventHandle* p = (struct ncclProxyEventHandle*)pHandle;
+      if (p == NULL || p->subArgPtr == NULL || p->stepEventHandle == NULL) return ncclSuccess;
       struct ncclProxySubArgs* sub = p->subArgPtr;
       if (sub->eActivationMask & ncclProfileNetPlugin) {
         ncclProfilerEventDescr_t eDescr = { 0 };
@@ -620,6 +624,8 @@ ncclResult_t ncclProfilerCallback(void** eHandle, int type, void* pHandle, int64
         eDescr.netPlugin.data = extData;
         ncclProfiler->startEvent(sub->profilerContext, eHandle, &eDescr);
       }
+    } else if (*eHandle == NULL) {
+      return ncclSuccess;
     } else if (type == ncclProfilerNetEventStop) { // stop
       ncclProfiler->stopEvent(*eHandle);
     } else if (type == ncclProfilerNetEventUpdate) { // update

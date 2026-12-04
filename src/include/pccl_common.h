@@ -9,7 +9,7 @@
 #ifndef PCCL_COMMON_H_
 #define PCCL_COMMON_H_
 
-#include <cstdint>
+#include <stdint.h>
 
 // NCCL core profiler callback for network defined events instrumentation
 enum {

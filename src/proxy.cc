@@ -15,6 +15,7 @@
 #include "profiler.h"
 #include "alloc.h"
 #include "drv_extension.h"
+#include <algorithm>
 #define ENABLE_TIMER 0
 #include "timer.h"
 
@@ -411,6 +412,8 @@ static ncclResult_t ncclProxyOpToArgs(struct ncclProxyOp* op, struct ncclProxyAr
   sub->profilerContext = op->profilerContext;
   sub->workCounter = op->workCounter;
   if (subIndex) {
+    args->nChannels = std::min(args->nChannels, op->nChannels);
+    args->nPeers = std::min(args->nPeers, op->nPeers);
     if ((args->sliceSteps != op->sliceSteps) ||
         (args->chunkSteps != op->chunkSteps) ||
         (args->protocol != op->protocol) ||
@@ -436,6 +439,10 @@ static ncclResult_t ncclProxyOpToArgs(struct ncclProxyOp* op, struct ncclProxyAr
   args->redOp = op->redOp;
   args->pattern = op->pattern;
   args->protocol = op->protocol;
+  args->collAPI = op->collAPI;
+  args->algorithm = op->algorithm;
+  args->nChannels = op->nChannels;
+  args->nPeers = op->nPeers;
   args->state = ncclProxyOpReady;
   args->progress = op->connection->tcomm->proxyProgress;
   args->proxyAppendPtr = op->connection->proxyAppendPtr;
@@ -584,7 +591,7 @@ static ncclResult_t SaveProxy(ncclComm_t comm, struct ncclChannel* channel, int 
         type == proxyRecv ? "recv" : "send", peer, channel->id, connIndex);
     return ncclInternalError;
   }
-  if (connector->transportComm->proxyProgress == NULL) return ncclSuccess;
+  if (connector->proxyConn.proxyProgress == NULL) return ncclSuccess;
 
   if (justInquire) {
     *justInquire = true;
@@ -1319,6 +1326,8 @@ ncclResult_t ncclProxyConnect(ncclComm_t comm, int transport, int send, int prox
 
   // If we need proxy progress, map progress ops
   struct ncclTransportComm* tcomm = send ? &ncclTransports[transport]->send : &ncclTransports[transport]->recv;
+  // A transport may opt out for this connector after its connection is established.
+  proxyConn->proxyProgress = tcomm->proxyProgress;
   if (tcomm->proxyProgress) {
     char poolPath[] = "/dev/shm/pccl-XXXXXX";
     strncpy(poolPath+sizeof("/dev/shm/pccl-")-1, resp.devShmPath, sizeof("XXXXXX")-1);
@@ -2184,6 +2193,8 @@ ncclResult_t ncclProxyCreate(ncclComm_t comm) {
     proxyState->allocP2pNetLLBuffers = comm->allocP2pNetLLBuffers;
     proxyState->directMode = comm->directMode;
     proxyState->ncclNet = comm->ncclNet;
+    proxyState->netContext = comm->netContext;
+    proxyState->netAttr = NCCL_NET_ATTR_INIT;
     proxyState->useU2mmHost = comm->useU2mmHost;
     proxyState->useU2mmDev = comm->useU2mmDev;
     proxyState->profilerContext = comm->profilerContext;
