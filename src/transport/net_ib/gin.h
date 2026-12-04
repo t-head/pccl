@@ -32,7 +32,7 @@ struct ncclGinIbCollComm {
 };
 
 ncclResult_t ncclGinIbGdrGpuSupport(bool peerMemSupport);
-void ncclGinIbFillV12Properties(const ncclNetProperties_v6_t& src, ncclNetProperties_v12_t* dst);
+void ncclGinIbFillV12Properties(const ncclNetProperties_t& src, ncclNetProperties_v12_t* dst);
 ncclResult_t ncclGinIbConnect(void* ctx, void* handles[], int nranks, int rank,
                                void* listenComm, void** collComm);
 ncclResult_t ncclGinIbCloseColl(void* collComm);

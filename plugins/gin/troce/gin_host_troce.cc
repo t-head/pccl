@@ -564,7 +564,8 @@ static ncclResult_t troceConnectQp(struct troceContext *ctx, struct troceQpHost 
     return ncclInvalidArgument;
   }
   const int sl = ncclParamIbSl() != -1 ? ncclParamIbSl() :
-                   trafficClass != NCCL_NET_TRAFFIC_CLASS_UNDEF ? trafficClass : 0;
+                   (ncclIbDevs[ctx->collComm->dev].link == IBV_LINK_LAYER_INFINIBAND &&
+                    trafficClass != NCCL_NET_TRAFFIC_CLASS_UNDEF) ? trafficClass : 0;
   const int tc = ncclParamIbTc() != -1 ? ncclParamIbTc() :
                    trafficClass != NCCL_NET_TRAFFIC_CLASS_UNDEF ? trafficClass : 0;
   struct ibv_qp_attr attr;

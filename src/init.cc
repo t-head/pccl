@@ -1755,7 +1755,7 @@ static ncclResult_t initTransportsRank(ncclComm_t comm, ncclComm_t parent, uint6
     NCCLCHECKGOTO(ncclProxyCallBlocking(comm, &proxyConn, ncclProxyMsgSharedInit, &comm->p2pnChannels, sizeof(int), NULL, 0), res, fail);
 
     // Then to remote ones when using PXN
-    if (ncclPxnDisable(comm) == 0) {
+    if (ncclParamPxnDisable() == 0) {
       int nranks;
       NCCLCHECKGOTO(ncclTopoGetPxnRanks(comm, &pxnPeers, &nranks), res, fail);
       for (int r=0; r<nranks; r++) {

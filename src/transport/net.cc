@@ -117,6 +117,7 @@ struct sendResources {
   int netDev;
   int useGdr;
   int maxRecvs;
+  size_t maxP2pBytes;
   uint64_t* gdcSync;
   void* gdrDesc;
   // Device-head mapping owned by this proxy connection; the sender owns the storage.
@@ -149,6 +150,7 @@ struct recvResources {
   int netDev;
   int useGdr;
   int maxRecvs;
+  size_t maxP2pBytes;
   uint64_t* gdcSync;
   uint64_t* gdcFlush;
   void* gdrDesc;
@@ -597,7 +599,8 @@ static ncclResult_t sharedBuffersInit(struct ncclProxyState* proxyState, int hgg
   return ncclSuccess;
 }
 
-static ncclResult_t sharedBuffersGet(struct ncclProxyState* proxyState, int channel, int slot, int* offset, int *size) {
+static ncclResult_t sharedBuffersGet(struct ncclProxyState* proxyState, int channel, int slot,
+                                     int* offset, size_t* size) {
   // Use different pools for different channels and also separate send/recv.
   int slotSize = proxyState->buffSizes[NCCL_PROTO_SIMPLE]/(NCCL_STEPS*SENDRECV_SLICEFACTOR);
   int globalSlot = (channel*NCCL_SHARED_STEPS)+slot;
@@ -658,6 +661,12 @@ static ncclResult_t sendProxySetup(struct ncclProxyConnection* connection, struc
   ncclNetProperties_t props;
   NCCLCHECK(proxyState->ncclNet->getProperties(req->netDev, &props));
   resources->maxRecvs = props.maxRecvs;
+  resources->maxP2pBytes = props.maxP2pBytes;
+  if (resources->maxP2pBytes <= 0 || resources->maxP2pBytes > NCCL_MAX_NET_SIZE_BYTES) {
+    WARN("sendProxySetup: net plugin returned invalid value for maxP2pBytes %zu [allowed range: 1 - %llu]",
+         resources->maxP2pBytes, NCCL_MAX_NET_SIZE_BYTES);
+    return ncclInternalError;
+  }
 
   // We don't return any data
   if (respSize != 0) return ncclInternalError;
@@ -686,6 +695,12 @@ static ncclResult_t recvProxySetup(struct ncclProxyConnection* connection, struc
   ncclNetProperties_t props;
   NCCLCHECK(proxyState->ncclNet->getProperties(req->netDev, &props));
   resources->maxRecvs = props.maxRecvs;
+  resources->maxP2pBytes = props.maxP2pBytes;
+  if (resources->maxP2pBytes <= 0 || resources->maxP2pBytes > NCCL_MAX_NET_SIZE_BYTES) {
+    WARN("recvProxySetup: net plugin returned invalid value for maxP2pBytes %zu [allowed range: 0 - %llu]",
+         resources->maxP2pBytes, NCCL_MAX_NET_SIZE_BYTES);
+    return ncclInternalError;
+  }
 
   if (respSize != sizeof(ncclNetHandle_t)) return ncclInternalError;
   if (ncclEicNet(proxyState->ncclNet) && nccl_eic_gpu_offset && proxyState->ownerComm->hgmlDeviceCount > 8)
@@ -707,6 +722,8 @@ static ncclResult_t sendProxyConnect(struct ncclProxyConnection* connection, str
     gdcMem->ipcDesc = req->head.ipc;
   }
   reqBuff = &req->handle;
+  ncclNetCommConfig_t commConfig = { NCCL_NET_TRAFFIC_CLASS_UNDEF };
+  ncclNetDeviceHandle_t* sendDevHandle = NULL; // Host connection; no device offload requested.
 
   if (ncclEicNet(proxyState->ncclNet) && nccl_eic_gpu_offset && proxyState->ownerComm->hgmlDeviceCount > 8)
     *(int *)((uintptr_t)reqBuff + nccl_eic_gpu_offset) = proxyState->ownerComm->hgmlDev + 1;
@@ -733,16 +750,17 @@ static ncclResult_t sendProxyConnect(struct ncclProxyConnection* connection, str
         comms->activeConnect[resources->channelId] = (resources->tpLocalRank + 1);
       if (comms->sendComm[resources->channelId] == NULL &&
           comms->activeConnect[resources->channelId] == (resources->tpLocalRank + 1)) {
-        NCCLCHECK(proxyState->ncclNet->connect(resources->netDev, reqBuff, comms->sendComm + resources->channelId));
+        NCCLCHECK(proxyState->ncclNet->connect(resources->netDev, &commConfig, reqBuff,
+                                             comms->sendComm + resources->channelId, &sendDevHandle));
       }
       resources->netSendComm = comms->sendComm[resources->channelId];
       if (comms->sendComm[resources->channelId]) comms->sendRefCount[resources->channelId]++;
     } else {
-      NCCLCHECK(proxyState->ncclNet->connect(resources->netDev, reqBuff, &resources->netSendComm));
+      NCCLCHECK(proxyState->ncclNet->connect(resources->netDev, &commConfig, reqBuff, &resources->netSendComm, &sendDevHandle));
     }
   } else {
     // Connect to remote peer
-    NCCLCHECK(proxyState->ncclNet->connect(resources->netDev, reqBuff, &resources->netSendComm));
+    NCCLCHECK(proxyState->ncclNet->connect(resources->netDev, &commConfig, reqBuff, &resources->netSendComm, &sendDevHandle));
     connection->proxyAppendPtr = &connection->proxyAppend;
   }
   if (resources->netSendComm == NULL) {
@@ -904,6 +922,7 @@ static ncclResult_t recvProxyConnect(struct ncclProxyConnection* connection, str
   if (reqSize != sizeof(int)) return ncclInternalError;
   struct recvResources* resources = (struct recvResources*)(connection->transportResources);
   resources->tpRemoteProxyRank = *(int*)reqBuff;
+  ncclNetDeviceHandle_t* recvDevHandle = NULL; // Host connection; no device offload requested.
 
   // Finish connection establishment from remote peer
   if (resources->shared) {
@@ -930,16 +949,17 @@ static ncclResult_t recvProxyConnect(struct ncclProxyConnection* connection, str
       //try connecting while comm is null
       if (comms->recvComm[resources->channelId] == NULL &&
           comms->activeAccept[resources->channelId] == (resources->tpLocalRank + 1)) {
-        NCCLCHECK(proxyState->ncclNet->accept(resources->netListenComm, comms->recvComm + resources->channelId));
+        NCCLCHECK(proxyState->ncclNet->accept(resources->netListenComm,
+                                            comms->recvComm + resources->channelId, &recvDevHandle));
       }
       resources->netRecvComm = comms->recvComm[resources->channelId];
       if (comms->recvComm[resources->channelId]) comms->recvRefCount[resources->channelId]++;
     } else {
-      NCCLCHECK(proxyState->ncclNet->accept(resources->netListenComm, &resources->netRecvComm));
+      NCCLCHECK(proxyState->ncclNet->accept(resources->netListenComm, &resources->netRecvComm, &recvDevHandle));
     }
   } else {
     // Connect to remote peer
-    NCCLCHECK(proxyState->ncclNet->accept(resources->netListenComm, &resources->netRecvComm));
+    NCCLCHECK(proxyState->ncclNet->accept(resources->netListenComm, &resources->netRecvComm, &recvDevHandle));
     connection->proxyAppendPtr = &connection->proxyAppend;
   }
   if (resources->netRecvComm == NULL) {
@@ -1261,13 +1281,16 @@ static ncclResult_t sendProxyProgress(struct ncclProxyState* proxyState, struct 
           if (ready) {
             ncclProfilerRecordProxyStepEventState(s, args, transmittedStepId, ncclProfilerProxyStepSendPeerWait_v4);
             // Data is ready, try to send.
+            void* phandle = &sub->pHandles[DIVUP(transmittedStepId, args->sliceSteps) % NCCL_STEPS];
 #ifdef NET_BYPASS
             if (args->bypass)
               sub->requests[buffSlot] = &sub;
             else
-              NCCLCHECK(proxyState->ncclNet->isend(resources->netSendComm, buff, size, resources->tpRank, mhandle, sub->requests + buffSlot));
+              NCCLCHECK(proxyState->ncclNet->isend(resources->netSendComm, buff, size, resources->tpRank,
+                                                 mhandle, phandle, sub->requests + buffSlot));
 #else
-            NCCLCHECK(proxyState->ncclNet->isend(resources->netSendComm, buff, size, resources->tpRank, mhandle, sub->requests + buffSlot));
+            NCCLCHECK(proxyState->ncclNet->isend(resources->netSendComm, buff, size, resources->tpRank,
+                                               mhandle, phandle, sub->requests + buffSlot));
 #endif
             if (sub->requests[buffSlot] != NULL) {
               TRACE(NCCL_NET, "sendProxy [%ld/%d/%d] Isend posted, req %p, buff %p, size %d, proto %d, myRank %d, channelId %d",
@@ -1372,9 +1395,10 @@ static ncclResult_t recvProxyProgress(struct ncclProxyState* proxyState, struct 
       struct ncclProxySubArgs* subGroup = args->subs + s;
       int subCount = 0;
       void* ptrs[NCCL_PROXY_MAX_SUBS];
-      int sizes[NCCL_PROXY_MAX_SUBS];
+      size_t sizes[NCCL_PROXY_MAX_SUBS];
       int tags[NCCL_PROXY_MAX_SUBS];
       void* mhandles[NCCL_PROXY_MAX_SUBS];
+      void* phandles[NCCL_PROXY_MAX_SUBS];
 
       for (int i = 0; i < subGroup->groupSize; i++) {
         struct ncclProxySubArgs* sub = subGroup + i;
@@ -1391,16 +1415,18 @@ static ncclResult_t recvProxyProgress(struct ncclProxyState* proxyState, struct 
           if ((p == NCCL_PROTO_SIMPLE || p == NCCL_PROTO_SIMPLE_BULK) && resources->shared) {
             int sharedBuffSlot = sub->posted % maxDepth;
             int offset;
-            NCCLCHECK(sharedBuffersGet(proxyState, sub->channelId, sharedBuffSlot * args->nsubs + s + i, &offset, sizes + subCount));
+            NCCLCHECK(sharedBuffersGet(proxyState, sub->channelId, sharedBuffSlot * args->nsubs + s + i,
+                                      &offset, sizes + subCount));
             offsFifo[buffSlot] = offset;
             ptrs[subCount] = localBuff + offset;
           } else {
             ptrs[subCount] = localBuff + buffSlot * stepSize;
             sizes[subCount] = stepSize * args->sliceSteps;
           }
-          if (sub->nbytes < sizes[subCount]) sizes[subCount] = sub->nbytes;
+          if ((size_t)sub->nbytes < sizes[subCount]) sizes[subCount] = sub->nbytes;
           tags[subCount] = resources->tpRemoteRank;
           mhandles[subCount] = resources->mhandles[p];
+          phandles[subCount] = &sub->pHandles[DIVUP(postedStepId, args->sliceSteps) % NCCL_STEPS];
           subCount++;
         }
       }
@@ -1413,9 +1439,11 @@ static ncclResult_t recvProxyProgress(struct ncclProxyState* proxyState, struct 
         if (args->bypass)
           requestPtr = (void**)&subGroup;
         else
-          NCCLCHECK(proxyState->ncclNet->irecv(resources->netRecvComm, subCount, ptrs, sizes, tags, mhandles, requestPtr));
+          NCCLCHECK(proxyState->ncclNet->irecv(resources->netRecvComm, subCount, ptrs, sizes,
+                                             tags, mhandles, phandles, requestPtr));
 #else
-        NCCLCHECK(proxyState->ncclNet->irecv(resources->netRecvComm, subCount, ptrs, sizes, tags, mhandles, requestPtr));
+        NCCLCHECK(proxyState->ncclNet->irecv(resources->netRecvComm, subCount, ptrs, sizes,
+                                           tags, mhandles, phandles, requestPtr));
 #endif
         if (*requestPtr) {
           for (int i = 0; i < subGroup->groupSize; i++) {

@@ -10,6 +10,8 @@
 #include "comm.h"
 #include "transport.h"
 #include "param.h"
+#include "profiler.h"
+#include "proxy.h"
 // #include "checks.h"
 
 #include <string.h>
@@ -20,88 +22,368 @@
 //#include <sys/stat.h>
 //#include <unistd.h>
 
-static ncclNet_v6_t ncclNet_v4_as_v6;
-static ncclNet_v6_t ncclNet_v5_as_v6;
-static ncclNet_v4_t *ncclNet_v4;
-static ncclNet_v5_t *ncclNet_v5;
+typedef ncclNet_t* getNcclNet_t(void* netPluginLib);
 
-static ncclResult_t ncclNet_v4_as_v6_getProperties(int dev, ncclNetProperties_v6_t* props) {
-  ncclNetProperties_v4_t p4;
-  ncclResult_t ans = ncclNet_v4->getProperties(dev, &p4);
+static ncclNet_t ncclNet_v6_as_v10;
+static ncclNet_v6_t* ncclNet_v6;
+
+static ncclResult_t ncclNet_v6_as_v10_getProperties(int dev, ncclNetProperties_t* props) {
+  ncclNetProperties_v6_t p6;
+  ncclResult_t ans = ncclNet_v6->getProperties(dev, &p6);
   if (ans != ncclSuccess) return ans;
-  props->name = p4.name;
-  props->pciPath = p4.pciPath;
-  props->guid = p4.guid;
-  props->ptrSupport = p4.ptrSupport;
-  props->speed = p4.speed;
-  props->port = p4.port;
-  props->maxComms = p4.maxComms;
-  props->maxRecvs = 1;
-  props->latency = 0;
+  props->name = p6.name;
+  props->pciPath = p6.pciPath;
+  props->guid = p6.guid;
+  props->ptrSupport = p6.ptrSupport;
+  props->regIsGlobal = 0;
+  props->forceFlush = 0;
+  props->speed = p6.speed;
+  props->port = p6.port;
+  props->maxComms = p6.maxComms;
+  props->maxRecvs = p6.maxRecvs;
+  props->latency = p6.latency;
+  props->netDeviceType = NCCL_NET_DEVICE_HOST;
+  props->netDeviceVersion = NCCL_NET_DEVICE_INVALID_VERSION;
+  props->vProps.ndevs = 1;
+  props->vProps.devs[0] = dev;
+  props->maxP2pBytes = MAX_NET_SIZE;
+  props->maxCollBytes = MAX_COLLNET_SIZE;
   return ncclSuccess;
 }
 
-static ncclResult_t ncclNet_v4_as_v6_isend(void* sendComm, void* data, int size, int tag, void* mhandle, void** request) {
-  return ncclNet_v4->isend(sendComm, data, size, mhandle, request);
+static ncclResult_t ncclNet_v6_as_v10_regMr(void* comm, void* data, size_t size, int type, void** mhandle) {
+  if (size >= 1UL<<31) return ncclInternalError;
+  return ncclNet_v6->regMr(comm, data, (int) size, type, mhandle);
 }
 
-static ncclResult_t ncclNet_v4_as_v6_irecv(void* recvComm, int n, void** data, int* sizes, int* tags, void** mhandles, void** request) {
-  if (n == 0) return ncclSuccess;
-  if (n != 1) return ncclInvalidArgument;
-  return ncclNet_v4->irecv(recvComm, data[0], sizes[0], mhandles[0], request);
+static ncclResult_t ncclNet_v6_as_v10_connect(int dev, ncclNetCommConfig_t* config, void* handle, void** sendComm,
+    ncclNetDeviceHandle_t** /*sendDevComm*/) {
+  return ncclNet_v6->connect(dev, handle, sendComm);
 }
 
-static ncclResult_t ncclNet_v4_as_v6_iflush(void* recvComm, int n, void** data, int* sizes, void** mhandles, void** request) {
-  if (n == 0) return ncclSuccess;
-  if (n != 1) return ncclInvalidArgument;
-  return ncclNet_v4->iflush(recvComm, data[0], sizes[0], mhandles[0], request);
+static ncclResult_t ncclNet_v6_as_v10_accept(void* listenComm, void** recvComm, ncclNetDeviceHandle_t** /*recvDevComm*/) {
+  return ncclNet_v6->accept(listenComm, recvComm);
 }
 
-// We use a wrapper around the v4 init to copy over the struct contents
-// post-init since they may not be initialized before hand.
-static ncclResult_t ncclNet_v4_as_v6_init(ncclDebugLogger_t logfn) {
-  NCCLCHECK(ncclNet_v4->init(logfn));
-  ncclNet_v4_as_v6.name = ncclNet_v4->name;
-  ncclNet_v4_as_v6.devices = ncclNet_v4->devices;
-  ncclNet_v4_as_v6.getProperties = ncclNet_v4_as_v6_getProperties;
-  ncclNet_v4_as_v6.listen = ncclNet_v4->listen;
-  ncclNet_v4_as_v6.connect = ncclNet_v4->connect;
-  ncclNet_v4_as_v6.accept = ncclNet_v4->accept;
-  ncclNet_v4_as_v6.regMr = ncclNet_v4->regMr;
-  ncclNet_v4_as_v6.regMrDmaBuf = NULL;
-  ncclNet_v4_as_v6.deregMr = ncclNet_v4->deregMr;
-  ncclNet_v4_as_v6.isend = ncclNet_v4_as_v6_isend;
-  ncclNet_v4_as_v6.irecv = ncclNet_v4_as_v6_irecv;
-  ncclNet_v4_as_v6.iflush = ncclNet_v4_as_v6_iflush;
-  ncclNet_v4_as_v6.test = ncclNet_v4->test;
-  ncclNet_v4_as_v6.closeSend = ncclNet_v4->closeSend;
-  ncclNet_v4_as_v6.closeRecv = ncclNet_v4->closeRecv;
-  ncclNet_v4_as_v6.closeListen = ncclNet_v4->closeListen;
+static ncclResult_t ncclNet_v6_as_v10_isend(void* sendComm, void* data, size_t size, int tag, void* mhandle, void* pHandle,
+    void** request) {
+  int sizeInt;
+  if (size > MAX_NET_SIZE) return ncclInternalError;
+  sizeInt = (int)size;
+  ncclResult_t ans = ncclNet_v6->isend(sendComm, data, sizeInt, tag, mhandle, request);
+  return ans;
+}
+
+static ncclResult_t ncclNet_v6_as_v10_irecv(void* recvComm, int n, void** data, size_t* sizes, int* tags, void** mhandles,
+    void** pHandles, void** request) {
+  int sizesInt[NCCL_PROXY_MAX_SUBS];
+  if (*request == (void *)NCCL_NET_OPTIONAL_RECV_COMPLETION) *request = nullptr;
+  for (int i=0; i<n; i++) {
+    if (sizes[i] > MAX_NET_SIZE) return ncclInternalError;
+    sizesInt[i] = (int) sizes[i];
+  }
+  ncclResult_t ans = ncclNet_v6->irecv(recvComm, n, data, sizesInt, tags, mhandles, request);
+  return ans;
+}
+
+static ncclResult_t ncclNet_v6_as_v10_init(ncclDebugLogger_t logfn, ncclProfilerCallback_t proffn) {
+  NCCLCHECK(ncclNet_v6->init(logfn));
+  ncclNet_v6_as_v10.name = ncclNet_v6->name;
+  ncclNet_v6_as_v10.devices = ncclNet_v6->devices;
+  ncclNet_v6_as_v10.getProperties = ncclNet_v6_as_v10_getProperties;
+  ncclNet_v6_as_v10.listen = ncclNet_v6->listen;
+  ncclNet_v6_as_v10.connect = ncclNet_v6_as_v10_connect;
+  ncclNet_v6_as_v10.accept =  ncclNet_v6_as_v10_accept;
+  ncclNet_v6_as_v10.regMr = ncclNet_v6_as_v10_regMr;
+  ncclNet_v6_as_v10.regMrDmaBuf = ncclNet_v6->regMrDmaBuf;
+  ncclNet_v6_as_v10.deregMr = ncclNet_v6->deregMr;
+  ncclNet_v6_as_v10.isend = ncclNet_v6_as_v10_isend;
+  ncclNet_v6_as_v10.irecv = ncclNet_v6_as_v10_irecv;
+  ncclNet_v6_as_v10.iflush = ncclNet_v6->iflush;
+  ncclNet_v6_as_v10.test = ncclNet_v6->test;
+  ncclNet_v6_as_v10.closeSend = ncclNet_v6->closeSend;
+  ncclNet_v6_as_v10.closeRecv = ncclNet_v6->closeRecv;
+  ncclNet_v6_as_v10.closeListen = ncclNet_v6->closeListen;
+  ncclNet_v6_as_v10.getDeviceMr = NULL;
+  ncclNet_v6_as_v10.irecvConsumed = NULL;
+  ncclNet_v6_as_v10.makeVDevice  = NULL;
   return ncclSuccess;
 }
 
-// We use a wrapper around the v5 init to copy over the struct contents
-// post-init since they may not be initialized before hand.
-static ncclResult_t ncclNet_v5_as_v6_init(ncclDebugLogger_t logfn) {
-  NCCLCHECK(ncclNet_v5->init(logfn));
-  ncclNet_v5_as_v6.name = ncclNet_v5->name;
-  ncclNet_v5_as_v6.devices = ncclNet_v5->devices;
-  ncclNet_v5_as_v6.getProperties = ncclNet_v5->getProperties;
-  ncclNet_v5_as_v6.listen = ncclNet_v5->listen;
-  ncclNet_v5_as_v6.connect = ncclNet_v5->connect;
-  ncclNet_v5_as_v6.accept = ncclNet_v5->accept;
-  ncclNet_v5_as_v6.regMr = ncclNet_v5->regMr;
-  ncclNet_v5_as_v6.regMrDmaBuf = NULL;
-  ncclNet_v5_as_v6.deregMr = ncclNet_v5->deregMr;
-  ncclNet_v5_as_v6.isend = ncclNet_v5->isend;
-  ncclNet_v5_as_v6.irecv = ncclNet_v5->irecv;
-  ncclNet_v5_as_v6.iflush = ncclNet_v5->iflush;
-  ncclNet_v5_as_v6.test = ncclNet_v5->test;
-  ncclNet_v5_as_v6.closeSend = ncclNet_v5->closeSend;
-  ncclNet_v5_as_v6.closeRecv = ncclNet_v5->closeRecv;
-  ncclNet_v5_as_v6.closeListen = ncclNet_v5->closeListen;
+ncclNet_t* getNcclNet_v6(void* lib) {
+  ncclNet_v6 = (ncclNet_v6_t*)dlsym(lib, "pcclNetPlugin_v6");
+  if (ncclNet_v6) {
+    ncclNet_v6_as_v10.name = ncclNet_v6->name;
+    ncclNet_v6_as_v10.init = ncclNet_v6_as_v10_init;
+    INFO(NCCL_INIT|NCCL_NET, "NET/Plugin: Loaded net plugin %s (v6)", ncclNet_v6->name);
+    return &ncclNet_v6_as_v10;
+  }
+  INFO(NCCL_INIT|NCCL_NET, "NET/Plugin: Failed to find pcclNetPlugin_v6 symbol.");
+  return nullptr;
+}
+
+static ncclNet_t ncclNet_v7_as_v10;
+static ncclNet_v7_t* ncclNet_v7;
+
+static ncclResult_t ncclNet_v7_as_v10_getProperties(int dev, ncclNetProperties_t* props) {
+  ncclNetProperties_v7_t p7;
+  ncclResult_t ans = ncclNet_v7->getProperties(dev, &p7);
+  if (ans != ncclSuccess) return ans;
+  props->name = p7.name;
+  props->pciPath = p7.pciPath;
+  props->guid = p7.guid;
+  props->ptrSupport = p7.ptrSupport;
+  props->regIsGlobal = 0;
+  props->forceFlush = 0;
+  props->speed = p7.speed;
+  props->port = p7.port;
+  props->maxComms = p7.maxComms;
+  props->maxRecvs = p7.maxRecvs;
+  props->latency = p7.latency;
+  props->netDeviceType = p7.netDeviceType;
+  props->netDeviceVersion = p7.netDeviceVersion;
+  props->vProps.ndevs = 1;
+  props->vProps.devs[0] = dev;
+  props->maxP2pBytes = MAX_NET_SIZE;
+  props->maxCollBytes = MAX_COLLNET_SIZE;
   return ncclSuccess;
 }
+
+static ncclResult_t ncclNet_v7_as_v10_connect(int dev, ncclNetCommConfig_t* config, void* handle, void** sendComm,
+    ncclNetDeviceHandle_t** sendDevComm) {
+  return ncclNet_v7->connect(dev, handle, sendComm, sendDevComm);
+}
+
+static ncclResult_t ncclNet_v7_as_v10_regMr(void* comm, void* data, size_t size, int type, void** mhandle) {
+  if (size >= 1UL<<31) return ncclInternalError;
+  return ncclNet_v7->regMr(comm, data, (int) size, type, mhandle);
+}
+
+static ncclResult_t ncclNet_v7_as_v10_isend(void* sendComm, void* data, size_t size, int tag, void* mhandle, void* pHandle,
+    void** request) {
+  int sizeInt;
+  if (size > MAX_NET_SIZE) return ncclInternalError;
+  sizeInt = (int)size;
+  ncclResult_t ans = ncclNet_v7->isend(sendComm, data, sizeInt, tag, mhandle, request);
+  return ans;
+}
+
+static ncclResult_t ncclNet_v7_as_v10_irecv(void* recvComm, int n, void** data, size_t* sizes, int* tags, void** mhandles,
+    void** pHandles, void** request) {
+  int sizesInt[NCCL_PROXY_MAX_SUBS];
+  if (*request == (void *)NCCL_NET_OPTIONAL_RECV_COMPLETION) *request = nullptr;
+  for (int i=0; i<n; i++) {
+    if (sizes[i] > MAX_NET_SIZE) return ncclInternalError;
+    sizesInt[i] = (int) sizes[i];
+  }
+  ncclResult_t ans = ncclNet_v7->irecv(recvComm, n, data, sizesInt, tags, mhandles, request);
+  return ans;
+}
+
+static ncclResult_t ncclNet_v7_as_v10_init(ncclDebugLogger_t logfn, ncclProfilerCallback_t proffn) {
+  NCCLCHECK(ncclNet_v7->init(logfn));
+  ncclNet_v7_as_v10.name = ncclNet_v7->name;
+  ncclNet_v7_as_v10.devices = ncclNet_v7->devices;
+  ncclNet_v7_as_v10.getProperties = ncclNet_v7_as_v10_getProperties;
+  ncclNet_v7_as_v10.listen = ncclNet_v7->listen;
+  ncclNet_v7_as_v10.connect = ncclNet_v7_as_v10_connect;
+  ncclNet_v7_as_v10.accept =  ncclNet_v7->accept;
+  ncclNet_v7_as_v10.regMr = ncclNet_v7_as_v10_regMr;
+  ncclNet_v7_as_v10.regMrDmaBuf = ncclNet_v7->regMrDmaBuf;
+  ncclNet_v7_as_v10.deregMr = ncclNet_v7->deregMr;
+  ncclNet_v7_as_v10.isend = ncclNet_v7_as_v10_isend;
+  ncclNet_v7_as_v10.irecv = ncclNet_v7_as_v10_irecv;
+  ncclNet_v7_as_v10.iflush = ncclNet_v7->iflush;
+  ncclNet_v7_as_v10.test = ncclNet_v7->test;
+  ncclNet_v7_as_v10.closeSend = ncclNet_v7->closeSend;
+  ncclNet_v7_as_v10.closeRecv = ncclNet_v7->closeRecv;
+  ncclNet_v7_as_v10.closeListen = ncclNet_v7->closeListen;
+  ncclNet_v7_as_v10.getDeviceMr = ncclNet_v7->getDeviceMr;
+  ncclNet_v7_as_v10.irecvConsumed = ncclNet_v7->irecvConsumed;
+  ncclNet_v7_as_v10.makeVDevice  = NULL;
+  return ncclSuccess;
+}
+
+ncclNet_t* getNcclNet_v7(void* lib) {
+  ncclNet_v7 = (ncclNet_v7_t*)dlsym(lib, "pcclNetPlugin_v7");
+  if (ncclNet_v7) {
+    ncclNet_v7_as_v10.name = ncclNet_v7->name;
+    ncclNet_v7_as_v10.init = ncclNet_v7_as_v10_init;
+    INFO(NCCL_INIT|NCCL_NET, "NET/Plugin: Loaded net plugin %s (v7)", ncclNet_v7->name);
+    return &ncclNet_v7_as_v10;
+  }
+  INFO(NCCL_INIT|NCCL_NET, "NET/Plugin: Failed to find pcclNetPlugin_v7 symbol.");
+  return nullptr;
+}
+
+static ncclNet_t ncclNet_v8_as_v10;
+static ncclNet_v8_t* ncclNet_v8;
+
+static ncclResult_t ncclNet_v8_as_v10_getProperties(int dev, ncclNetProperties_t* props) {
+  ncclNetProperties_v8_t p8;
+  ncclResult_t ans = ncclNet_v8->getProperties(dev, &p8);
+  if (ans != ncclSuccess) return ans;
+  props->name = p8.name;
+  props->pciPath = p8.pciPath;
+  props->guid = p8.guid;
+  props->ptrSupport = p8.ptrSupport;
+  props->regIsGlobal = p8.regIsGlobal;
+  props->forceFlush = 0;
+  props->speed = p8.speed;
+  props->port = p8.port;
+  props->maxComms = p8.maxComms;
+  props->maxRecvs = p8.maxRecvs;
+  props->latency = p8.latency;
+  props->netDeviceType = p8.netDeviceType;
+  props->netDeviceVersion = p8.netDeviceVersion;
+  props->vProps.ndevs = 1;
+  props->vProps.devs[0] = dev;
+  props->maxP2pBytes = MAX_NET_SIZE;
+  props->maxCollBytes = MAX_COLLNET_SIZE;
+  return ncclSuccess;
+}
+
+static ncclResult_t ncclNet_v8_as_v10_connect(int dev, ncclNetCommConfig_t* config, void* handle, void** sendComm,
+    ncclNetDeviceHandle_t** sendDevComm) {
+  return ncclNet_v8->connect(dev, handle, sendComm, sendDevComm);
+}
+
+static ncclResult_t ncclNet_v8_as_v10_isend(void* sendComm, void* data, size_t size, int tag, void* mhandle, void* pHandle,
+    void** request) {
+  int sizeInt;
+  if (size > MAX_NET_SIZE) return ncclInternalError;
+  sizeInt = (int)size;
+  ncclResult_t ans = ncclNet_v8->isend(sendComm, data, sizeInt, tag, mhandle, request);
+  return ans;
+}
+
+static ncclResult_t ncclNet_v8_as_v10_irecv(void* recvComm, int n, void** data, size_t* sizes, int* tags, void** mhandles,
+    void** pHandles, void** request) {
+  int sizesInt[NCCL_PROXY_MAX_SUBS];
+  if (*request == (void *)NCCL_NET_OPTIONAL_RECV_COMPLETION) *request = nullptr;
+  for (int i=0; i<n; i++) {
+    if (sizes[i] > MAX_NET_SIZE) return ncclInternalError;
+    sizesInt[i] = (int) sizes[i];
+  }
+  ncclResult_t ans = ncclNet_v8->irecv(recvComm, n, data, sizesInt, tags, mhandles, request);
+  return ans;
+}
+
+static ncclResult_t ncclNet_v8_as_v10_init(ncclDebugLogger_t logfn, ncclProfilerCallback_t proffn) {
+  NCCLCHECK(ncclNet_v8->init(logfn));
+  ncclNet_v8_as_v10.name = ncclNet_v8->name;
+  ncclNet_v8_as_v10.devices = ncclNet_v8->devices;
+  ncclNet_v8_as_v10.getProperties = ncclNet_v8_as_v10_getProperties;
+  ncclNet_v8_as_v10.listen = ncclNet_v8->listen;
+  ncclNet_v8_as_v10.connect = ncclNet_v8_as_v10_connect;
+  ncclNet_v8_as_v10.accept =  ncclNet_v8->accept;
+  ncclNet_v8_as_v10.regMr = ncclNet_v8->regMr;
+  ncclNet_v8_as_v10.regMrDmaBuf = ncclNet_v8->regMrDmaBuf;
+  ncclNet_v8_as_v10.deregMr = ncclNet_v8->deregMr;
+  ncclNet_v8_as_v10.isend = ncclNet_v8_as_v10_isend;
+  ncclNet_v8_as_v10.irecv = ncclNet_v8_as_v10_irecv;
+  ncclNet_v8_as_v10.iflush = ncclNet_v8->iflush;
+  ncclNet_v8_as_v10.test = ncclNet_v8->test;
+  ncclNet_v8_as_v10.closeSend = ncclNet_v8->closeSend;
+  ncclNet_v8_as_v10.closeRecv = ncclNet_v8->closeRecv;
+  ncclNet_v8_as_v10.closeListen = ncclNet_v8->closeListen;
+  ncclNet_v8_as_v10.getDeviceMr = ncclNet_v8->getDeviceMr;
+  ncclNet_v8_as_v10.irecvConsumed = ncclNet_v8->irecvConsumed;
+  ncclNet_v8_as_v10.makeVDevice   = NULL;
+  return ncclSuccess;
+}
+
+ncclNet_t* getNcclNet_v8(void* lib) {
+  ncclNet_v8 = (ncclNet_v8_t*)dlsym(lib, "pcclNetPlugin_v8");
+  if (ncclNet_v8) {
+    ncclNet_v8_as_v10.name = ncclNet_v8->name;
+    ncclNet_v8_as_v10.init = ncclNet_v8_as_v10_init;
+    INFO(NCCL_INIT|NCCL_NET, "NET/Plugin: Loaded net plugin %s (v8)", ncclNet_v8->name);
+    return &ncclNet_v8_as_v10;
+  }
+  INFO(NCCL_INIT|NCCL_NET, "NET/Plugin: Failed to find pcclNetPlugin_v8 symbol.");
+  return nullptr;
+}
+
+static ncclNet_t ncclNet_v9_as_v10;
+static ncclNet_v9_t* ncclNet_v9;
+
+static ncclResult_t ncclNet_v9_as_v10_getProperties(int dev, ncclNetProperties_t* props) {
+  return ncclNet_v9->getProperties(dev, (ncclNetProperties_v9_t *)props);
+}
+
+static ncclResult_t ncclNet_v9_as_v10_isend(void* sendComm, void* data, size_t size, int tag, void* mhandle, void* pHandle,
+    void** request) {
+  return ncclNet_v9->isend(sendComm, data, size, tag, mhandle, request);
+}
+
+static ncclResult_t ncclNet_v9_as_v10_irecv(void* recvComm, int n, void** data, size_t* sizes, int* tags, void** mhandles,
+    void** pHandles, void** request) {
+  return ncclNet_v9->irecv(recvComm, n, data, sizes, tags, mhandles, request);
+}
+
+static ncclResult_t ncclNet_v9_as_v10_connect(int dev, ncclNetCommConfig_t* config, void* handle, void** sendComm,
+    ncclNetDeviceHandle_t** sendDevComm) {
+  return ncclNet_v9->connect(dev, handle, sendComm, sendDevComm);
+}
+
+static ncclResult_t ncclNet_v9_as_v10_makeVDevice(int* d, ncclNetVDeviceProps_t* props) {
+  return ncclNet_v9->makeVDevice(d, (ncclNetVDeviceProps_v9_t*)props);
+}
+
+static ncclResult_t ncclNet_v9_as_v10_init(ncclDebugLogger_t logfn, ncclProfilerCallback_t proffn) {
+  NCCLCHECK(ncclNet_v9->init(logfn));
+  ncclNet_v9_as_v10.name = ncclNet_v9->name;
+  ncclNet_v9_as_v10.devices = ncclNet_v9->devices;
+  ncclNet_v9_as_v10.getProperties = ncclNet_v9_as_v10_getProperties;
+  ncclNet_v9_as_v10.listen = ncclNet_v9->listen;
+  ncclNet_v9_as_v10.connect = ncclNet_v9_as_v10_connect;
+  ncclNet_v9_as_v10.accept = ncclNet_v9->accept;
+  ncclNet_v9_as_v10.regMr = ncclNet_v9->regMr;
+  ncclNet_v9_as_v10.regMrDmaBuf = ncclNet_v9->regMrDmaBuf;
+  ncclNet_v9_as_v10.deregMr = ncclNet_v9->deregMr;
+  ncclNet_v9_as_v10.isend = ncclNet_v9_as_v10_isend;
+  ncclNet_v9_as_v10.irecv = ncclNet_v9_as_v10_irecv;
+  ncclNet_v9_as_v10.iflush = ncclNet_v9->iflush;
+  ncclNet_v9_as_v10.test = ncclNet_v9->test;
+  ncclNet_v9_as_v10.closeSend = ncclNet_v9->closeSend;
+  ncclNet_v9_as_v10.closeRecv = ncclNet_v9->closeRecv;
+  ncclNet_v9_as_v10.closeListen = ncclNet_v9->closeListen;
+  ncclNet_v9_as_v10.getDeviceMr = ncclNet_v9->getDeviceMr;
+  ncclNet_v9_as_v10.irecvConsumed = ncclNet_v9->irecvConsumed;
+  ncclNet_v9_as_v10.makeVDevice = (ncclNet_v9->makeVDevice) ? ncclNet_v9_as_v10_makeVDevice : NULL;
+  return ncclSuccess;
+}
+
+ncclNet_t* getNcclNet_v9(void* lib) {
+  ncclNet_v9 = (ncclNet_v9_t*)dlsym(lib, "pcclNetPlugin_v9");
+  if (ncclNet_v9) {
+    ncclNet_v9_as_v10.name = ncclNet_v9->name;
+    ncclNet_v9_as_v10.init = ncclNet_v9_as_v10_init;
+    INFO(NCCL_INIT|NCCL_NET, "NET/Plugin: Loaded net plugin %s (v9)", ncclNet_v9->name);
+    return &ncclNet_v9_as_v10;
+  }
+  INFO(NCCL_INIT|NCCL_NET, "NET/Plugin: Failed to find pcclNetPlugin_v9 symbol.");
+  return nullptr;
+}
+
+static ncclNet_v10_t* ncclNet_v10;
+
+ncclNet_t* getNcclNet_v10(void* lib) {
+  ncclNet_v10 = (ncclNet_v10_t*)dlsym(lib, "pcclNetPlugin_v10");
+  if (ncclNet_v10) {
+    INFO(NCCL_INIT|NCCL_NET, "NET/Plugin: Loaded net plugin %s (v10)", ncclNet_v10->name);
+    return ncclNet_v10;
+  }
+  INFO(NCCL_INIT|NCCL_NET, "NET/Plugin: Failed to find pcclNetPlugin_v10 symbol.");
+  return nullptr;
+}
+
+#define NCCL_NET_VERSION_COUNT 5
+getNcclNet_t* getNcclNet[NCCL_NET_VERSION_COUNT] = {
+  getNcclNet_v10, getNcclNet_v9, getNcclNet_v8,
+  getNcclNet_v7, getNcclNet_v6
+};
 
 static pthread_mutex_t netPluginLock = PTHREAD_MUTEX_INITIALIZER;
 // All live communicators retain the plugin library, including users of built-in networks.
@@ -139,10 +421,6 @@ static ncclResult_t ncclNetPluginUnload() {
     netPluginLib = nullptr;
   }
   ncclNets[0] = nullptr;
-  ncclNet_v4 = nullptr;
-  ncclNet_v5 = nullptr;
-  memset(&ncclNet_v4_as_v6, 0, sizeof(ncclNet_v4_as_v6));
-  memset(&ncclNet_v5_as_v6, 0, sizeof(ncclNet_v5_as_v6));
   for (int i = 0; i < 3; i++) {
     ncclNetStates[i] = ncclNetStateInit;
   }
@@ -155,7 +433,7 @@ static ncclResult_t ncclNetPluginUnload() {
 // Loading and candidate initialization are serialized with communicator retain/release.
 static ncclResult_t ncclNetPluginLoad() {
   ncclResult_t ret = ncclSuccess;
-  ncclNet_v6_t** net = &ncclNets[0];
+  ncclNet_t** net = &ncclNets[0];
 
   char ncclNetPluginName[128];
   const char* envPluginName = pcclGetEnvWithDualPrefix("PCCL_NET_PLUGIN");
@@ -168,50 +446,32 @@ static ncclResult_t ncclNetPluginLoad() {
   }
 
   if (envPluginName && strlen(envPluginName)) {
-    snprintf(ncclNetPluginName, 128, "libpccl-net-%s.so", envPluginName);
-    INFO(NCCL_INIT, "Plugin name set by env to %s\n", ncclNetPluginName);
+    if (strchr(envPluginName, '/') == nullptr) {
+      snprintf(ncclNetPluginName, 128, "libpccl-net-%s.so", envPluginName);
+      envPluginName = ncclNetPluginName;
+    }
+    INFO(NCCL_INIT, "Plugin name set by env to %s\n", envPluginName);
   } else {
     if (pcclParamNetPluginEnable() == 0) {
       INFO(NCCL_INIT|NCCL_NET, "NET/Plugin: external plugin loading disabled by PCCL_NET_PLUGIN_ENABLE");
       goto fail;
     }
-    sprintf(ncclNetPluginName, "libpccl-net.so");
+    envPluginName = "libpccl-net.so";
   }
-  netPluginLib = dlopen(ncclNetPluginName, RTLD_NOW | RTLD_LOCAL);
+  netPluginLib = dlopen(envPluginName, RTLD_NOW | RTLD_LOCAL);
   if (netPluginLib == nullptr) {
     // dlopen does not guarantee to set errno, but dlerror only gives us a
     // string, so checking errno doesn't hurt to try to provide a better
     // error message
-    INFO(NCCL_INIT|NCCL_NET, "NET/Plugin : Plugin (%s) load returned %d : %s, using internal implementation", ncclNetPluginName, errno, dlerror());
+    INFO(NCCL_INIT|NCCL_NET, "NET/Plugin : Plugin (%s) load returned %d : %s, using internal implementation", envPluginName, errno, dlerror());
     goto fail;
   }
 
-  *net = (ncclNet_v6_t*)dlsym(netPluginLib, "pcclNetPlugin_v6");
-  if (*net == nullptr) {
-    INFO(NCCL_INIT|NCCL_NET, "NET/Plugin: Failed to find pcclNetPlugin_v6 symbol.");
-    // Try v5 plugin
-    ncclNet_v5 = (ncclNet_v5_t*)dlsym(netPluginLib, "pcclNetPlugin_v5");
-    if (ncclNet_v5 == nullptr) {
-      ncclNet_v4 = (ncclNet_v4_t*)dlsym(netPluginLib, "pcclNetPlugin_v4");
-      if (ncclNet_v4 == nullptr) {
-        INFO(NCCL_INIT|NCCL_NET, "NET/Plugin: Failed to find pcclNetPlugin symbol (v4 or v5).");
-        goto fail;
-      }
-      *net = &ncclNet_v4_as_v6;
-      ncclNet_v4_as_v6.init = ncclNet_v4_as_v6_init;
-      // Set the name right away to allow for NCCL_NET=... to work
-      ncclNet_v4_as_v6.name = ncclNet_v4->name;
-      INFO(NCCL_INIT|NCCL_NET, "NET/Plugin: Loaded net plugin %s (v4)", (*net)->name);
-    } else {
-      *net = &ncclNet_v5_as_v6;
-      ncclNet_v5_as_v6.init = ncclNet_v5_as_v6_init;
-      // Set the name right away to allow for NCCL_NET=... to work
-      ncclNet_v5_as_v6.name = ncclNet_v5->name;
-      INFO(NCCL_INIT|NCCL_NET, "NET/Plugin: Loaded net plugin %s (v5)", (*net)->name);
-    }
-  } else {
-    INFO(NCCL_INIT|NCCL_NET, "NET/Plugin: Loaded net plugin %s (v6)", (*net)->name);
+  for (int i = 0; i < NCCL_NET_VERSION_COUNT; i++) {
+    *net = getNcclNet[i](netPluginLib);
+    if (*net) break;
   }
+  if (*net == nullptr) goto fail;
 
   netPluginStatus = netPluginLoadSuccess;
 
@@ -239,7 +499,7 @@ ncclResult_t ncclNetInit(ncclComm_t comm) {
     if (ncclNetStates[i] == ncclNetStateInit) {
       int ndev = 0;
       ncclNetStates[i] = ncclNetStateDisabled;
-      if (ncclNets[i]->init(ncclDebugLogForPlugin) == ncclSuccess &&
+      if (ncclNets[i]->init(ncclDebugLogForPlugin, ncclProfilerCallback) == ncclSuccess &&
           ncclNets[i]->devices(&ndev) == ncclSuccess && ndev > 0) {
         ncclNetStates[i] = ncclNetStateEnabled;
       }
@@ -279,10 +539,6 @@ ncclResult_t ncclGpuGdrSupport(int* gdrSupport) {
   HGGCCHECK(hggcDeviceGetAttribute(&attr, hggcDevAttrGPUDirectRDMASupported, hggcDev));
   *gdrSupport = attr;
   return ncclSuccess;
-}
-
-int ncclNetVersion(ncclComm_t comm) {
-  return (comm->ncclNet == &ncclNet_v4_as_v6) ? 4 : ((comm->ncclNet == &ncclNet_v5_as_v6) ? 5 : 6);
 }
 
 bool ncclEicNet(ncclNet_t* net) {

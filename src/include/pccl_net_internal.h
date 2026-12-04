@@ -14,6 +14,10 @@
 #include <stdint.h>
 
 #define NCCL_NET_HANDLE_MAXSIZE 128
+#define NCCL_MAX_NET_SIZE_BYTES (1ULL << 40)
+#define NCCL_NET_OPTIONAL_RECV_COMPLETION 0x1
+#define MAX_NET_SIZE (1UL << 30)
+#define MAX_COLLNET_SIZE (1UL << 29)
 
 #define NCCL_PTR_HOST 0x1
 #define NCCL_PTR_HGGC 0x2
@@ -26,20 +30,36 @@
 #define PCCLX_NET_SIGNAL_OP_SET 0x4
 
 // Maximum number of requests per comm object
-#define NCCL_NET_MAX_REQUESTS 8
+#define NCCL_NET_MAX_REQUESTS 32
 
 typedef pcclNetProperties_v6_t ncclNetProperties_v6_t;
-typedef pcclNetProperties_v4_t ncclNetProperties_v4_t;
-typedef ncclNetProperties_v6_t ncclNetProperties_t;
 typedef pcclNet_v6_t ncclNet_v6_t;
-typedef pcclNet_v5_t ncclNet_v5_t;
-typedef pcclNet_v4_t ncclNet_v4_t;
-typedef ncclNet_v6_t ncclNet_t;
-#define NCCL_PLUGIN_SYMBOL pcclNetPlugin_v6
-typedef pcclCollNet_v6_t ncclCollNet_v6_t;
-typedef pcclCollNet_v5_t ncclCollNet_v5_t;
-typedef pcclCollNet_v4_t ncclCollNet_v4_t;
-typedef ncclCollNet_v6_t ncclCollNet_t;
-#define NCCL_COLLNET_PLUGIN_SYMBOL pcclCollNetPlugin_v6
+typedef pcclNet_v7_t ncclNet_v7_t;
+typedef pcclNetProperties_v7_t ncclNetProperties_v7_t;
+typedef pcclNetDeviceHandle_v7_t ncclNetDeviceHandle_v7_t;
+typedef pcclNet_v8_t ncclNet_v8_t;
+typedef pcclNetProperties_v8_t ncclNetProperties_v8_t;
+typedef pcclNetDeviceHandle_v8_t ncclNetDeviceHandle_v8_t;
+typedef pcclNet_v9_t ncclNet_v9_t;
+typedef pcclNetProperties_v9_t ncclNetProperties_v9_t;
+typedef pcclNetDeviceHandle_v9_t ncclNetDeviceHandle_v9_t;
+typedef pcclNet_v10_t ncclNet_v10_t;
+typedef pcclNetProperties_v10_t ncclNetProperties_v10_t;
+typedef pcclNetDeviceHandle_v10_t ncclNetDeviceHandle_v10_t;
+typedef pcclNetVDeviceProps_v9_t ncclNetVDeviceProps_v9_t;
+typedef pcclNetVDeviceProps_v10_t ncclNetVDeviceProps_v10_t;
+typedef pcclNetCommConfig_v10_t ncclNetCommConfig_v10_t;
+typedef ncclNet_v10_t ncclNet_t;
+typedef ncclNetProperties_v10_t ncclNetProperties_t;
+typedef ncclNetVDeviceProps_v10_t ncclNetVDeviceProps_t;
+typedef ncclNetCommConfig_v10_t ncclNetCommConfig_t;
+typedef pcclProfilerCallback_t ncclProfilerCallback_t;
+#define NCCL_NET_DEVICE_INVALID_VERSION PCCL_NET_DEVICE_INVALID_VERSION
+#define NCCL_NET_TRAFFIC_CLASS_UNDEF PCCL_NET_TRAFFIC_CLASS_UNDEF
+#define NCCL_NET_MAX_DEVS_PER_NIC_V9 PCCL_NET_MAX_DEVS_PER_NIC_V9
+#define NCCL_NET_MAX_DEVS_PER_NIC_V10 PCCL_NET_MAX_DEVS_PER_NIC_V10
+#define NCCL_NET_MAX_DEVS_PER_NIC NCCL_NET_MAX_DEVS_PER_NIC_V10
+#define NCCL_NET_PLUGIN_SYMBOL pcclNetPlugin_v10
+#define NCCL_PLUGIN_SYMBOL NCCL_NET_PLUGIN_SYMBOL
 
 #endif // end include guard

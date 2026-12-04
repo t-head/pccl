@@ -79,7 +79,7 @@ static ncclResult_t ncclGinIbTroceGetProperties(int dev, ncclNetProperties_v12_t
   int ibDev = ncclGinIbTroceGetIbDevIndex(dev);
   if (ibDev < 0) return ncclInvalidArgument;
 
-  ncclNetProperties_v6_t source = {};
+  ncclNetProperties_t source = {};
   NCCLCHECK(ncclIbGetPhysProperties(ibDev, &source));
 
   memset(props, 0, sizeof(*props));
