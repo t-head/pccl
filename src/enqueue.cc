@@ -778,6 +778,7 @@ static ncclResult_t getAlgoInfo(ncclComm_t comm, ncclTaskColl* info, ncclSimInfo
   } else {
     info->nChannels = nChannels;
   }
+  info->nMaxChannels = info->nChannels;
   // record dispatch strategy tuning info
   comm->collType = info->func;
   comm->nBytes = info->nBytes;
@@ -1621,7 +1622,7 @@ static ncclResult_t scheduleCollTasksToPlan(ncclComm_t comm, struct ncclKernelPl
     struct ncclTaskColl* head = ncclIntruQueueHead(&planner->collTaskQueue);
     struct ncclWorkList* workNode = ncclIntruQueueHead(&planner->collWorkQueue);
     struct ncclDevWorkColl* devWork = (struct ncclDevWorkColl*)(workNode+1);
-    int taskChannels = head->nChannels;
+    int taskChannels = head->nMaxChannels;
 
     if (planner->nTasksColl > 1 || channelUsed > 0) {
       taskChannels = std::min(std::max(1, (int)DIVUP(head->nBytes, channelSize)), comm->nChannels); // assign number of channels
