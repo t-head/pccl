@@ -62,6 +62,7 @@ ncclResult_t initChannel(ncclComm_t comm, int channelId) {
   NCCLCHECK(ncclHggcHostCalloc(&channel->hostDevIndexLevel1, 1, &(comm->pinnedMemUsed)));
   NCCLCHECK(ncclHggcHostCalloc(&channel->hostDevIndexLevel2, 1, &(comm->pinnedMemUsed)));
   NCCLCHECK(ncclHggcCallocAsyncLegacy(&channel->devIndexLevel1, 1, &(comm->devMemUsed), comm->sharedRes->deviceStream.hggcStream, comm->memManager));
+  NCCLCHECK(ncclHggcCallocAsyncLegacy(&channel->devStartedKernelIndex, 1, &(comm->devMemUsed), comm->sharedRes->deviceStream.hggcStream, comm->memManager));
   NCCLCHECK(ncclHggcCallocAsyncLegacy(&channel->devPerKernelBatchCounter, 1, &(comm->devMemUsed), comm->sharedRes->deviceStream.hggcStream, comm->memManager));
 
 #ifdef NO_TSM
@@ -91,6 +92,7 @@ ncclResult_t freeChannel(struct ncclChannel* channel, int nRanks, ncclComm_t com
   // These are not tied to channel->peers, so they must be freed before the
   // early return below to avoid an 8-byte device leak per counter per channel.
   NCCLCHECK(ncclHggcFreeLegacy(channel->devIndexLevel1, MEM_NORMAL, manager));
+  NCCLCHECK(ncclHggcFreeLegacy(channel->devStartedKernelIndex, MEM_NORMAL, manager));
   NCCLCHECK(ncclHggcFreeLegacy(channel->devPerKernelBatchCounter, MEM_NORMAL, manager));
 #ifdef NO_TSM
   NCCLCHECK(ncclHggcFreeLegacy(channel->shmem, MEM_NORMAL, manager));

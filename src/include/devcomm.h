@@ -461,6 +461,7 @@ struct ncclChannel {
       uint64_t *hostDevIndexLevel1;   // Only write by GPU and read by CPU
       uint64_t *hostDevIndexLevel2;   // Only write by GPU and read by CPU
       uint64_t *devIndexLevel1;   // Only write by GPU and read by CPU
+      uint64_t *devStartedKernelIndex; // Published before this channel touches communication counters.
       uint64_t *devPerKernelBatchCounter;   // Only write by GPU and read by CPU
     };
     int data[0x80];

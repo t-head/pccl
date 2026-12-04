@@ -38,19 +38,11 @@ static_assert(RAS_DIAG_COMM_STATE_MAX_CONNS == NCCL_MAX_CONNS, "CommState connec
 
 // Callers hold ncclCommsMutex and select the communicator's device before sampling.
 
-static uint64_t readDevHangReportedKernelIdx(struct ncclChannel* channel, bool* outValid) {
-  return readDevU64(channel->hostDevIndexLevel1, outValid);
-}
-
-static uint64_t readDevCompletedKernelIdx(struct ncclChannel* channel, uint8_t monitorLevel, bool* outValid) {
-  uint64_t* devPtr = (monitorLevel == 2 ? channel->hostDevIndexLevel2 : channel->devIndexLevel1);
-  return readDevU64(devPtr, outValid);
-}
-
-static void populateDiagChannel(struct rasDiagChannel* dc, ncclComm_t comm, int channelId) {
+static void populateDiagChannel(struct rasDiagChannel* dc, ncclComm_t comm, int channelId, uint64_t kernelIndex) {
   struct ncclChannel* channel = &comm->channels[channelId];
   memset(dc, 0, sizeof(*dc));
-  dc->workFifoTail = comm->channelKernelIdx[channelId];
+  dc->workFifoTail = kernelIndex;
+  dc->ringExcluded = channelId >= comm->nChannels;
 
   bool hasRing = (channelId < comm->nChannels) && (channel->ring.userRanks != nullptr);
   if (hasRing) {
@@ -116,6 +108,7 @@ namespace {
 struct rasDiagCollectorEntry {
   std::vector<rasDiagnosticsCommStateRecord> records;
   int channelRecords[MAXCHANNELS];
+  int currentChannelRecord = -1;
   ncclResult_t result = ncclSuccess;
   bool finalized = false;
 };
@@ -173,9 +166,10 @@ static void rasDiagInitRankDiagHeader(void* ctx, ncclComm_t comm) {
   }
 }
 
-static void rasDiagCollectChannelState(void* ctx, ncclComm_t comm, int channelId,
+static void rasDiagCollectChannelState(void* ctx, ncclComm_t comm, int channelId, uint64_t kernelIndex,
                                       uint64_t devHangReportedKernelIdx, bool devHangReportedKernelIdxValid,
-                                      uint64_t devCompletedKernelIdx, bool devCompletedKernelIdxValid) {
+                                      uint64_t devCompletedKernelIdx, bool devCompletedKernelIdxValid,
+                                      const rasDiagRingOperation* operation) {
   if (ctx == nullptr || comm == nullptr) return;
   auto* impl = (rasDiagCollectorImpl*)ctx;
   auto it = impl->entries.find(comm);
@@ -192,7 +186,8 @@ static void rasDiagCollectChannelState(void* ctx, ncclComm_t comm, int channelId
   record.type = RAS_DIAG_COMM_STATE_CHANNEL;
   record.channelId = channelId;
   rasDiagChannel& channel = record.value.channel;
-  populateDiagChannel(&channel, comm, channelId);
+  populateDiagChannel(&channel, comm, channelId, kernelIndex);
+  if (operation) channel.ringOperation = *operation;
   channel.devHangReportedKernelIdx = devHangReportedKernelIdx;
   channel.devHangReportedKernelIdxValid = devHangReportedKernelIdxValid ? 1 : 0;
   channel.devCompletedKernelIdx = devCompletedKernelIdx;
@@ -200,13 +195,14 @@ static void rasDiagCollectChannelState(void* ctx, ncclComm_t comm, int channelId
   int recordIndex = (int)entry.records.size();
   if (rasDiagAppendRecord(entry, record)) {
     entry.channelRecords[channelId] = recordIndex;
+    entry.currentChannelRecord = recordIndex;
     entry.records[0].value.rankData.nChannels++;
   }
 }
 
 static void rasDiagCollectPeerConn(void* ctx, ncclComm_t comm, int channelId, int peerRank,
                                    uint8_t connector, uint8_t direction,
-                                   uint64_t head, uint64_t tail, uint64_t devStep) {
+                                   uint64_t head, uint64_t tail, uint64_t devStep, uint8_t readValid) {
   if (ctx == nullptr || comm == nullptr) return;
   auto* impl = (rasDiagCollectorImpl*)ctx;
   auto it = impl->entries.find(comm);
@@ -231,10 +227,24 @@ static void rasDiagCollectPeerConn(void* ctx, ncclComm_t comm, int channelId, in
   peer.head = head;
   peer.tail = tail;
   peer.devStep = devStep;
+  peer.readValid = readValid;
   if (rasDiagAppendRecord(entry, record)) {
     // Store indices, not pointers: adding a connection can reallocate the vector.
     entry.records[entry.channelRecords[channelId]].value.channel.nPeerEntries++;
   }
+}
+
+static void rasDiagCollectChannelEnd(void* ctx, ncclComm_t comm, uint64_t started, bool stable) {
+  auto* impl = (rasDiagCollectorImpl*)ctx;
+  auto item = impl->entries.find(comm);
+  if (item == impl->entries.end()) return;
+  auto& entry = item->second;
+  if (entry.currentChannelRecord < 0) return;
+  auto& channel = entry.records[entry.currentChannelRecord].value.channel;
+  channel.devStartedKernelIdx = started;
+  channel.devStartedKernelIdxValid = stable;
+  channel.ringOperation.valid &= stable;
+  entry.currentChannelRecord = -1;
 }
 
 static void rasDiagFinalizeRankDiagHeader(void* ctx, ncclComm_t comm) {
@@ -292,6 +302,7 @@ struct pcclCommDiagCollector* rasDiagCollectorCreate() {
   impl->iface.initRankDiagHeader = rasDiagInitRankDiagHeader;
   impl->iface.collectChannelState = rasDiagCollectChannelState;
   impl->iface.collectPeerConn = rasDiagCollectPeerConn;
+  impl->iface.collectChannelEnd = rasDiagCollectChannelEnd;
   impl->iface.finalizeRankDiagHeader = rasDiagFinalizeRankDiagHeader;
   // impl escapes via iface.ctx and is freed by rasDiagCollectorDestroy.
   // coverity[leaked_storage]
@@ -320,40 +331,45 @@ ncclResult_t rasDiagCollectCommStateSnapshot(ncclComm_t comm, struct pcclCommDia
   if (comm == nullptr || collector == nullptr) return ncclInvalidArgument;
   collector->initRankDiagHeader(collector->ctx, comm);
   NCCLCHECK(rasDiagCollectorResult(collector, comm));
-  uint8_t monitorLevel = comm->hostDevComm.comm.stateMonitorLevel;
+  KernelHistorySnapshot history;
+  NCCLCHECK(history.capture(comm));
 
   for (int c = 0; c < MAXCHANNELS; c++) {
     struct ncclChannel* channel = &comm->channels[c];
     if (channel->id < 0) continue;
-    bool hangValid = false, completedValid = false;
-    uint64_t hang = readDevHangReportedKernelIdx(channel, &hangValid);
-    uint64_t completed = readDevCompletedKernelIdx(channel, monitorLevel, &completedValid);
-    collector->collectChannelState(collector->ctx, comm, c, hang, hangValid, completed, completedValid);
+    rasDiagChannel snapshot = {};
+    beginChannelSnapshot(comm, c, history, &snapshot);
+    collector->collectChannelState(collector->ctx, comm, c, snapshot.workFifoTail,
+                                   snapshot.devHangReportedKernelIdx, snapshot.devHangReportedKernelIdxValid,
+                                   snapshot.devCompletedKernelIdx, snapshot.devCompletedKernelIdxValid,
+                                   &snapshot.ringOperation);
     NCCLCHECK(rasDiagCollectorResult(collector, comm));
 
-    if (channel->peers == nullptr) continue;
-    for (int p = 0; p < comm->nRanks; p++) {
+    for (int p = 0; channel->peers && p < comm->nRanks; p++) {
       struct ncclChannelPeer* hostPeer = channel->peers[p];
       struct ncclDevChannelPeer* devPeer = channel->devPeersHostPtr ? channel->devPeersHostPtr[p] : nullptr;
       if (hostPeer == nullptr) continue;
       for (int c0 = 0; c0 < NCCL_MAX_CONNS; c0++) {
-        if (hostPeer->send[c0].connected == 1) {
-          uint64_t head = safeReadDevU64(hostPeer->send[c0].conn.head);
-          uint64_t tail = safeReadDevU64(hostPeer->send[c0].conn.tail);
-          uint64_t step = devPeer ? safeReadDevU64(&devPeer->send[c0].step) : 0;
-          collector->collectPeerConn(collector->ctx, comm, c, p, (uint8_t)c0, 0, head, tail, step);
-          NCCLCHECK(rasDiagCollectorResult(collector, comm));
-        }
-        if (hostPeer->recv[c0].connected == 1) {
-          uint64_t head = safeReadDevU64(hostPeer->recv[c0].conn.head);
-          uint64_t tail = safeReadDevU64(hostPeer->recv[c0].conn.tail);
-          uint64_t step = devPeer ? safeReadDevU64(&devPeer->recv[c0].step) : 0;
-          collector->collectPeerConn(collector->ctx, comm, c, p, (uint8_t)c0, 1, head, tail, step);
+        for (int direction = 0; direction < 2; direction++) {
+          const auto& connector = direction == 0 ? hostPeer->send[c0] : hostPeer->recv[c0];
+          auto* devConnection = devPeer ? (direction == 0 ? &devPeer->send[c0] : &devPeer->recv[c0]) : nullptr;
+          if (connector.connected != 1) continue;
+          bool headValid = false, tailValid = false, stepValid = false;
+          uint64_t head = safeReadDevU64(connector.conn.head, &headValid);
+          uint64_t tail = safeReadDevU64(connector.conn.tail, &tailValid);
+          uint64_t step = devConnection ? safeReadDevU64(&devConnection->step, &stepValid) : 0;
+          uint8_t readValid = (headValid ? RAS_DIAG_PEER_HEAD_VALID : 0) |
+                              (tailValid ? RAS_DIAG_PEER_TAIL_VALID : 0) |
+                              (stepValid ? RAS_DIAG_PEER_STEP_VALID : 0);
+          collector->collectPeerConn(collector->ctx, comm, c, p, (uint8_t)c0, direction, head, tail, step, readValid);
           NCCLCHECK(rasDiagCollectorResult(collector, comm));
         }
       }
     }
+    endChannelSnapshot(comm, c, &snapshot);
+    collector->collectChannelEnd(collector->ctx, comm, snapshot.devStartedKernelIdx, snapshot.devStartedKernelIdxValid);
   }
+
   collector->finalizeRankDiagHeader(collector->ctx, comm);
   return rasDiagCollectorResult(collector, comm);
 }

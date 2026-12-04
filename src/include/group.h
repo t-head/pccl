@@ -115,6 +115,7 @@ inline void ncclGroupCommJoin(ncclComm_t comm, int type) {
           ncclIntruQueueConstruct(&comm->planner.rmaTaskQueues[i]);
         }
       }
+      comm->planner.nextCollectiveSeq = comm->collectiveSeq;
     }
   }
 

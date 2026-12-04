@@ -398,6 +398,13 @@ __device__ void ncclKernelMain(struct ncclDevKernelArgs const* args)  {
   if (tid == 0) {
     pShmem->aborted = 0;
     pShmem->channel.workCounter = ((ncclKernelCommAndChannels*)pShmem->args.comm)->channels[pShmem->channelId].workCounter;
+    // Publish the channel's execution identity before the initialization barrier.
+    // Persistent execution cannot be attributed to a retained launch.
+    auto* comm = pShmem->args.comm;
+    if (comm->stateMonitorLevel != 0) {
+      volatileStoreU64(comm->channels[pShmem->channelId].devStartedKernelIndex,
+                       pShmem->args.persistent ? 0 : pShmem->args.kernelIdx);
+    }
   }
 
   // Use first 2 warps to load comm and channel, and remaining load work batch.
