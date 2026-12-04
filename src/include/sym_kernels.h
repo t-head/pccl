@@ -26,6 +26,12 @@ constexpr int ncclSymkMaxBlocks = 64;
 constexpr int ncclSymkMaxThreads = 512;
 constexpr int ncclSymkLLMaxEltSize = 8;
 constexpr uint32_t pcclSymkWorkFlagIncPrecision = 1u;
+constexpr int pcclSymkLLRowStride = 8;
+
+// Select rows whose epoch slot places both payload banks on a 128-byte boundary.
+constexpr __host__ __device__ int pcclSymkLLRow(int block) {
+  return block*pcclSymkLLRowStride + pcclSymkLLRowStride - 1;
+}
 
 constexpr __host__ __device__ int ncclSymkLLMaxSlots(int eltSize = ncclSymkLLMaxEltSize) {
   return ncclSymkMaxThreads * ncclSymkLLMaxEltSize / eltSize;

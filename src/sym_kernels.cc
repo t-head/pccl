@@ -206,6 +206,7 @@ ncclResult_t ncclSymkInitOnce(struct pcclComm* comm) {
       ncclSymkMaxBlocks, ncclLLA2ACalcSlots(ncclTeamLsa(comm).nRanks*ncclSymkMaxThreads, ncclSymkLLMaxEltSize),
       &symk->kcomm.lsaLLA2A, &lla2aReq
     );
+    lla2aReq.bufferSize *= pcclSymkLLRowStride;
     lla2aReq.next = reqs.resourceRequirementsList;
     reqs.resourceRequirementsList = &lla2aReq;
 

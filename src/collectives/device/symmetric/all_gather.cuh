@@ -330,7 +330,7 @@ static __device__ void allgather_LL_body(
 static __device__ void pccl_symRun_AllGather_LL_impl(pcclSymkDevWorkArgs const* args) {
   ncclSymkArgsHandler handler(args);
   ncclLLA2ASession<ncclCoopCta> ll(ncclCoopCta(), handler.comm, ncclTeamLsa(handler.comm), handler.lsaLLA2A,
-                                 blockIdx.x, ncclSymkMaxThreads*handler.comm.lsaSize);
+                                 pcclSymkLLRow(blockIdx.x), ncclSymkMaxThreads*handler.comm.lsaSize);
   handler.singleWork<char>([&](size_t nSliceElts, size_t nAllElts,
                               ncclSymPtr<char> inputPtr, ncclSymPtr<char> outputPtr) {
     ncclSymkPrims prim(handler.comm, 0, 1, handler.comm.resourceWindow_inlined.stride4G, ll);

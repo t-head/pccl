@@ -303,7 +303,7 @@ template<template<typename> class Red, typename T>
 __device__ __forceinline__ void pccl_symRun_AllReduce_AGxLL_R_impl(pcclSymkDevWorkArgs const* args) {
   ncclSymkArgsHandler handler(args);
   ncclLLA2ASession<ncclCoopCta> ll(ncclCoopCta(), handler.comm, ncclTeamLsa(handler.comm), handler.lsaLLA2A,
-                                 blockIdx.x, ncclSymkMaxThreads*handler.comm.lsaSize);
+                                 pcclSymkLLRow(blockIdx.x), ncclSymkMaxThreads*handler.comm.lsaSize);
   uint64_t redOpArg = handler.devWork[0].redOpArg;
   using Acc = typename ncclSymAccumType<Red, T>::Type;
   Red<Acc> red(redOpArg);

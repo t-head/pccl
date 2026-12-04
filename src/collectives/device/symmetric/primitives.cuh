@@ -393,6 +393,7 @@ public:
     if (r != barSession->comm.lsaRank && r < barSession->comm.lsaSize) {
       uint32_t* inbox = barInbox(barSession->comm.lsaRank, r);
       uint32_t steps = 0;
+      #pragma unroll 1
       while (true) {
         uint32_t got;
         if (acquire) {
@@ -428,6 +429,7 @@ public:
         r < barSession->comm.lsaSize) {
       uint32_t* inbox = barInbox(barSession->comm.lsaRank, r);
       uint32_t steps = 0;
+      #pragma unroll 1
       while (true) {
         uint32_t got;
         if (acquire) {
