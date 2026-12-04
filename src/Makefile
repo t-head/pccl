@@ -11,7 +11,7 @@ include ../makefiles/version.mk
 
 ##### src files
 SRCDIR ?= $(abspath .)
-INCEXPORTS  := pccl.h pccl_device.h \
+INCEXPORTS  := pccl.h pccl_net.h pccl_common.h pccl_device.h \
 	$(patsubst include/%,%,$(wildcard include/pccl_device/*.h include/pccl_device/*/*.h include/pccl_device/*/*/*.h))
 LIBSRCFILES := $(filter-out ce_coll_oki.cc,$(wildcard *.cc)) \
                $(wildcard graph/*.cc) \

@@ -339,6 +339,8 @@ struct ncclKernelPlanner {
   struct Peer* peers/*[nRanks]*/;
   int nTasksColl;
   int nTasksP2p;
+  int nTasksP2pSend;
+  int nTasksP2pRecv;
   int nTasksRma;
   int nTasksP2pAlltoall; // subset of nTasksP2p coming from the Alltoall API
   bool persistent;
@@ -656,10 +658,11 @@ struct pcclComm {
 
   // Backend and allocation modes selected for this communicator.
   ncclNet_t* ncclNet;
+  void* netContext;
   int useU2mmHost;
   int useU2mmDev;
 
-  // Reference taken by ncclNetInit() and released by ncclNetFinalize().
+  // Shared with split communicators; released with the last shared resource reference.
   bool netPluginRetained;
 
   // RMA state

@@ -342,6 +342,7 @@ ncclResult_t pcclP2pDmaBuildPlan(struct pcclComm* comm, struct ncclKernelPlan* p
         apiEvent = sendTask->groupApiEventHandle;
         ncclMemoryPoolFree(&comm->memPool_ncclTaskP2p, sendTask);
         planner->nTasksP2p--;
+        planner->nTasksP2pSend--;
       }
       ncclIntruQueueTransfer(&planner->peers[peer].sendQueue, &keep);
     }
@@ -367,6 +368,7 @@ ncclResult_t pcclP2pDmaBuildPlan(struct pcclComm* comm, struct ncclKernelPlan* p
         apiEvent = recvTask->groupApiEventHandle;
         ncclMemoryPoolFree(&comm->memPool_ncclTaskP2p, recvTask);
         planner->nTasksP2p--;
+        planner->nTasksP2pRecv--;
       }
       ncclIntruQueueTransfer(&planner->peers[peer].recvQueue, &keep);
     }
