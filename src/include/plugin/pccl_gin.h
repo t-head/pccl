@@ -26,8 +26,6 @@
 #define NCCL_GIN_SIGNAL_OP_ADD 0x2
 #define PCCLX_GIN_SIGNAL_OP_SET 0x4
 
-#define NCCL_NET_ID_UNDEF -1
-
 #include "gin/gin_v13.h"
 #include "gin/gin_v12.h"
 #include "gin/gin_v11.h"

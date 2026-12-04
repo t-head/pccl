@@ -73,13 +73,8 @@ ncclResult_t ncclIbRegMrInternal(void* comm, void* data, size_t size, int type, 
   return ncclSuccess;
 }
 
-// pcclNet_t entry point; the plugin ABI passes size as int. Larger callers use the size_t form.
-ncclResult_t ncclIbRegMr(void* comm, void* data, int size, int type, void** mhandle) {
-  if (size <= 0) {
-    ERROR("Invalid size %d for memory registration.", size);
-    return ncclInvalidArgument;
-  }
-  return ncclIbRegMrInternal(comm, data, (size_t)size, type, 0, mhandle);
+ncclResult_t ncclIbRegMr(void* comm, void* data, size_t size, int type, void** mhandle) {
+  return ncclIbRegMrInternal(comm, data, size, type, 0, mhandle);
 }
 
 ncclResult_t ncclIbDeregMr(void* comm, void* mhandle) {

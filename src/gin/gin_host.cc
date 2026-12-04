@@ -296,7 +296,8 @@ ncclResult_t ncclGinDevCommSetup(struct pcclComm* comm, struct ncclDevCommRequir
     reqs->ginCounterCount,
     nContextsPerComm,
     reqs->ginQueueDepth,
-    reqs->ginTrafficClass != NCCL_CONFIG_UNDEF_INT ? reqs->ginTrafficClass : comm->config.trafficClass
+    reqs->ginTrafficClass != NCCL_CONFIG_UNDEF_INT ? reqs->ginTrafficClass :
+      (comm->config.trafficClass != NCCL_CONFIG_UNDEF_INT ? comm->config.trafficClass : NCCL_NET_TRAFFIC_CLASS_UNDEF)
   };
 
   for (int n = 0; n < ginState->ginCommCount; n++) {
