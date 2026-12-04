@@ -195,10 +195,10 @@ ncclResult_t ncclSymkInitOnce(struct pcclComm* comm) {
   NCCLCHECK(ncclDevrInitOnce(comm));
 
   struct ncclSymkState* symk = &comm->symkState;
-  if (symk->initialized || symk->initInProgress) return ncclSuccess;
-  symk->initInProgress = true;
+  if (symk->initialized) return ncclSuccess;
   {
     struct ncclDevCommRequirements reqs = NCCL_DEV_COMM_REQUIREMENTS_INITIALIZER;
+    reqs.lsaMultimem = false;
     reqs.lsaBarrierCount = ncclSymkMaxBlocks;
 
     struct ncclDevResourceRequirements lla2aReq;
@@ -206,6 +206,7 @@ ncclResult_t ncclSymkInitOnce(struct pcclComm* comm) {
       ncclSymkMaxBlocks, ncclLLA2ACalcSlots(ncclTeamLsa(comm).nRanks*ncclSymkMaxThreads, ncclSymkLLMaxEltSize),
       &symk->kcomm.lsaLLA2A, &lla2aReq
     );
+    lla2aReq.bufferSize *= pcclSymkLLRowStride;
     lla2aReq.next = reqs.resourceRequirementsList;
     reqs.resourceRequirementsList = &lla2aReq;
 
@@ -253,36 +254,9 @@ ncclResult_t ncclSymkInitOnce(struct pcclComm* comm) {
 
     NCCLCHECKGOTO(ncclDevrCommCreateInternal(comm, &reqs, &symk->kcomm.devComm, true), ret, exit);
 
-    // symk's ncclSymDevBase prefix (barInbox/llEpoch/LL buffer) in a devr
-    // window. kcomm.base = lsa-flat self slot so ncclSymPrims::peerPtr lands
-    // on peers' barInbox via the window's IPC mapping.
-    {
-      uint8_t* symkDevBase = nullptr;
-      size_t symkDevBaseSize = ncclSymDevBase::size_symk(ncclTeamLsa(comm).nRanks);
-      ncclWindow_vidmem* symkWinDev = nullptr;
-      ncclWindow_vidmem* symkWinDevHost = nullptr;
-      NCCLCHECKGOTO(pcclMemAlloc((void**)&symkDevBase, symkDevBaseSize), ret, fail_symkdev);
-      NCCLCHECKGOTO(ncclDevrWindowRegisterInGroup(
-          comm, symkDevBase, symkDevBaseSize, NCCL_WIN_COLL_SYMMETRIC, &symkWinDev), ret, fail_symkdev);
-      NCCLCHECKGOTO(ncclShadowPoolToHost(&comm->devrState.shadows, symkWinDev, &symkWinDevHost), ret, fail_symkdev);
-      symk->symkWin = (struct ncclDevrWindow*)symkWinDevHost->winHost;
-      HGGCCHECKGOTO(hggcMemset(symk->symkWin->userPtr, 0, symkDevBaseSize), ret, exit);
-      {
-        char* selfSlot = (char*)symkWinDevHost->lsaFlatBase
-                         + (size_t)symkWinDevHost->lsaRank * comm->devrState.bigSize;
-        symk->kcomm.base = (struct ncclSymDevBase*)selfSlot;
-      }
-      goto symkdev_ok;
-    fail_symkdev:
-      if (symkDevBase) pcclMemFree(symkDevBase);
-      goto exit;
-    symkdev_ok:;
-    }
-    NCCLCHECKGOTO(ncclCeInit(comm), ret, exit);
     symk->initialized = true;
   }
 exit:
-  symk->initInProgress = false;
   return ret;
 }
 
@@ -291,12 +265,7 @@ ncclResult_t ncclSymkFinalize(struct pcclComm* comm) {
   struct ncclSymkState* symk = &comm->symkState;
   if (symk->initialized) {
     NCCLCHECKIGNORE(ncclDevCommDestroy(comm, &symk->kcomm.devComm), ret);
-    if (symk->symkWin) {
-      void* userPtr = symk->symkWin->userPtr;
-      NCCLCHECKIGNORE(ncclCommWindowDeregister(comm, symk->symkWin->vidmem), ret);
-      NCCLCHECKIGNORE(pcclMemFree(userPtr), ret);
-      symk->symkWin = nullptr;
-    }
+    symk->initialized = false;
   }
   return ret;
 }
@@ -424,8 +393,8 @@ bool ncclSymkAvailable(struct pcclComm* comm, ncclFunc_t coll, int/*ncclDevRedOp
                        ncclDataType_t ty, size_t nElts) {
   if (!comm->symmetricSupport)
     return false;
-  // Multi-node symk is disabled: surviving kernels are LSA-only.
-  if (comm->nNodes > 1)
+  // Surviving kernels require the whole communicator to be one LSA team.
+  if (comm->nNodes > 1 || ncclTeamLsa(comm).nRanks < comm->nRanks)
     return false;
   if (!ncclSymkImplemented(coll, red, ty))
     return false;
@@ -494,6 +463,15 @@ ncclResult_t ncclSymkMakeDevWork(struct pcclComm* comm, struct ncclTaskColl* tas
   outDevWork->inputOff = task->sendWin ? (uint8_t*)task->sendbuff - (uint8_t*)task->sendWin->userPtr : (size_t)task->sendbuff;
   outDevWork->outputWin = task->recvWin ? task->recvWin->vidmem : nullptr;
   outDevWork->outputOff = task->recvWin ? (uint8_t*)task->recvbuff - (uint8_t*)task->recvWin->userPtr : (size_t)task->recvbuff;
+  if ((1u << task->devFuncId) & kernelMask_LL) {
+    // LL data accesses are local; resolve the same LSA alias before launch.
+    struct ncclDevrState* devr = &comm->devrState;
+    size_t localBase = (uintptr_t)devr->lsaFlatBase + devr->lsaSelf*devr->bigSize;
+    if (task->sendWin) outDevWork->inputOff += localBase + task->sendWin->bigOffset;
+    if (task->recvWin) outDevWork->outputOff += localBase + task->recvWin->bigOffset;
+    outDevWork->inputWin = nullptr;
+    outDevWork->outputWin = nullptr;
+  }
   outDevWork->sChannelId = 0xffff;
   outDevWork->nChannels = 0;
   return ncclSuccess;

@@ -11,6 +11,7 @@
 #include "enqueue.h"
 #include "transport.h"
 #include "symmetric.h"
+#include "sym_kernels.h"
 #include "ce_coll.h"
 #include "rma/rma.h"
 #include <assert.h>
@@ -226,6 +227,11 @@ ncclResult_t ncclCommGroupRegisterSymmetric(struct ncclAsyncJob* job_) {
     ncclFree(task);
   }
 
+  // CE registration can reenter Symk initialization, which must already be complete.
+  if (comm->symkState.initialized) {
+    NCCLCHECKGOTO(ncclCeInit(comm), ret, fail);
+  }
+
   // Lazily allocate the p2p-DMA mailbox window the first time this comm
   // registers a symmetric window. This runs inside a per-comm parallel job
   // (asyncJobLaunch), so the bootstrap exchange inside pcclP2pDmaInitOnce is
@@ -366,13 +372,19 @@ static void groupCleanup(ncclComm_t* groupCommHeadPtr, struct ncclIntruQueue<str
           struct ncclKernelPlan* plan = ncclIntruQueueDequeue(&comm->planner.planQueue);
           // Persistent plans will be reclaimed via the callbackQueue when the
           // graph drops its UserObject reference.
-          if (!plan->persistent) {
+          if (!plan->persistent && !(plan->isSymColl && plan->isHostCbEnq)) {
             while (!ncclIntruQueueEmpty(&plan->proxyOpQueue)) {
               struct ncclProxyOp* pxop = ncclIntruQueueDequeue(&plan->proxyOpQueue);
               ncclMemoryPoolFree(&comm->memPool_ncclProxyOp, pxop);
             }
             while (!ncclIntruQueueEmpty(&plan->rmaTaskQueueCe)) {
               ncclMemoryPoolFree(&comm->memPool_ncclTaskRma, ncclIntruQueueDequeue(&plan->rmaTaskQueueCe));
+            }
+            if (plan->isSymColl && plan->workStorageType == ncclDevWorkStorageTypeArgs
+                && plan->kernelSymkArgs != nullptr) {
+              ncclMemoryPoolFree<pcclSymkDevWorkArgs4K>(&comm->memPool_kernelSymkArgs,
+                  reinterpret_cast<pcclSymkDevWorkArgs4K*>(plan->kernelSymkArgs));
+              plan->kernelSymkArgs = nullptr;
             }
             ncclMemoryPoolFree(&comm->memPool_ncclKernelPlan, plan);
           }
@@ -452,10 +464,24 @@ static ncclResult_t asyncJobLaunch(struct ncclIntruQueue<struct ncclAsyncJob, &n
       return job->result;
     }
     do {
-      SYSCHECKGOTO(pthread_create(&job->thread, nullptr, ncclAsyncJobMain, job), "pcclAsyncJobMain", ret, fail);
+      int error = pthread_create(&job->thread, nullptr, ncclAsyncJobMain, job);
+      if (error != 0) {
+        ERROR("Call to pthread_create failed: %s", strerror(error));
+        ret = ncclSystemError;
+        goto fail_launch;
+      }
       job = job->next;
     } while (job != nullptr);
+    goto wait_jobs;
 
+  fail_launch:
+    errorJobAbortFlag = true;
+    // Unstarted jobs have no thread to join; drain the started prefix normally.
+    for (struct ncclAsyncJob* pending = job; pending != nullptr; pending = pending->next) {
+      pending->state = ncclGroupJobJoined;
+    }
+
+  wait_jobs:
     do {
       jobsDone = true;
       job = ncclIntruQueueHead(asyncJobsMain);
@@ -470,7 +496,7 @@ static ncclResult_t asyncJobLaunch(struct ncclIntruQueue<struct ncclAsyncJob, &n
           }
           job->state = ncclGroupJobJoined;
           if (job->result != ncclSuccess) {
-            ret = job->result;
+            if (ret == ncclSuccess) ret = job->result;
             errorJobAbortFlag = true;
           }
         } else {
@@ -489,7 +515,7 @@ static ncclResult_t asyncJobLaunch(struct ncclIntruQueue<struct ncclAsyncJob, &n
             __atomic_store_n(job->childAbortFlag, 1, __ATOMIC_RELEASE);
             __atomic_store_n(job->childAbortFlagDev, 1, __ATOMIC_RELEASE);
           }
-          ret = ncclInternalError;
+          if (ret == ncclSuccess) ret = ncclInternalError;
         }
 
         job = job->next;
@@ -584,7 +610,7 @@ static ncclResult_t groupLaunch(struct ncclAsyncJob *job_, ncclSimInfo_t* simInf
         comm = cliqueHead;
         do {
           struct ncclGroupSymmetricJob* job;
-          NCCLCHECKGOTO(ncclCalloc(&job, 1), ret, fail);
+          NCCLCHECKGOTO(ncclCalloc(&job, 1), ret, fail_sym_jobs);
           job->base.func = ncclCommGroupRegisterSymmetric;
           job->base.undo = nullptr;
           job->base.destructor = free;
@@ -595,7 +621,14 @@ static ncclResult_t groupLaunch(struct ncclAsyncJob *job_, ncclSimInfo_t* simInf
           ncclIntruQueueEnqueue(&asyncSymJobs, (struct ncclAsyncJob*)job);
           comm = comm->groupNext[type];
         } while (comm != nullptr && comm->intraComm0 == cliqueHead->intraComm0);
-        NCCLCHECKGOTO(asyncJobLaunch(&asyncSymJobs, groupAbortFlag), ret, fail);
+        ret = asyncJobLaunch(&asyncSymJobs, groupAbortFlag);
+        if (ret != ncclSuccess) {
+        fail_sym_jobs:
+          while (!ncclIntruQueueEmpty(&asyncSymJobs)) {
+            ncclIntruQueueEnqueue(asyncJobsMain, ncclIntruQueueDequeue(&asyncSymJobs));
+          }
+          goto fail;
+        }
         while (!ncclIntruQueueEmpty(&asyncSymJobs)) {
           struct ncclAsyncJob* job = ncclIntruQueueDequeue(&asyncSymJobs);
           if (job->destructor) job->destructor((void*)job);
