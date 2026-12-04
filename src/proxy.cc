@@ -1652,7 +1652,7 @@ static void proxyOpsFree(struct ncclProxyState* proxyState) {
 ncclResult_t ncclProxyShmUnlink(ncclComm_t comm) {
   struct ncclProxyProgressState* state = &comm->proxyState->progressState;
   if (state->opsPool == NULL) return ncclSuccess;
-  if (ncclShmUnlinkHandle(state->handle) != ncclSuccess) {
+  if (ncclShmUnlink(state->handle) != ncclSuccess) {
     WARN("[Service thread] shm unlink failed");
   }
   return ncclSuccess;
@@ -2239,10 +2239,10 @@ ncclResult_t ncclProxyStop(ncclComm_t comm) {
   if (sharedProxyState->peerSocks) {
     int tplocalRanks = comm->sharedRes->tpNLocalRanks;
     for (int i = 0; i < tplocalRanks; i++) {
-      if (sharedProxyState->proxyOps) {
+      if (sharedProxyState->peerSocks[i].fd == -1) continue;
+      if (sharedProxyState->proxyOps[i].pool) {
         NCCLCHECKIGNORE(ncclShmClose(sharedProxyState->proxyOps[i].handle), ret);
       }
-      if (sharedProxyState->peerSocks[i].fd == -1) continue;
       if (deviceRet == ncclSuccess && sharedProxyState->sharedDevMems[i]) {
         NCCLCHECKIGNORE(proxyCloseSharedDevMem(sharedProxyState, i), ret);
       }

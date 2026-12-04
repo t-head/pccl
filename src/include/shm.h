@@ -18,7 +18,7 @@ ncclResult_t ncclShmClose(void* shmPtr, void* devShmPtr, const int shmSize);
 typedef void* ncclShmHandle_t;
 ncclResult_t ncclShmOpen(char* shmPath, size_t shmPathSize, size_t shmSize, void** shmPtr, void** devShmPtr, int refcount, ncclShmHandle_t* handle);
 ncclResult_t ncclShmClose(ncclShmHandle_t handle);
-ncclResult_t ncclShmUnlinkHandle(ncclShmHandle_t handle);
+ncclResult_t ncclShmUnlink(ncclShmHandle_t handle);
 
 struct shmLegacyIpc {
   char shmSuffix[7];
