@@ -178,7 +178,7 @@ ncclResult_t dumpCollWork(char* lineBuff, struct ncclDevWorkColl* work, uint16_t
   const char* indentStr = " ";
   int offset = strlen(lineBuff);
   offset += sprintf(lineBuff + offset, "%s%d: ", indentStr, index);
-  offset += sprintf(lineBuff + offset, "work nThreads:%d ", work->nThreads);
+  offset += sprintf(lineBuff + offset, "work nThreads:%d ", (work->nWarps * WARP_SIZE));
   offset += sprintf(lineBuff + offset, "sendRegUsed:%d, recvRegUsed:%d sendbuff %p recvbuff %p ",
     work->sendRegUsed, work->recvRegUsed, work->sendbuff, work->recvbuff);
   offset += sprintf(lineBuff + offset, "coll, count:%ld, lastChunkSize:%ld, root:%d, startChannelId:%d, nChannels:%d, commNChannels:%d, ",
@@ -333,7 +333,8 @@ ncclResult_t ncclTasksRegAndEnqueue(ncclComm_t comm) {
       devWork.profilerEnabled = ncclProfilerPluginLoaded() && (task->eActivationMask & ncclProfileKernelCh);
       devWork.comm = comm->devComm;
       devWork.count = (ssize_t)task->count;
-      devWork.nThreads = task->nThreads;
+      if (task->nThreads % WARP_SIZE != 0 || task->nThreads / WARP_SIZE >= 256) return ncclInternalError;
+      devWork.nWarps = task->nThreads / WARP_SIZE;
       devWork.redOpArgIsPtr = task->opDev.scalarArgIsPtr;
       devWork.redOpArg = task->opDev.scalarArg;
     }

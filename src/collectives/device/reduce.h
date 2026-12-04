@@ -16,9 +16,9 @@ namespace {
     const int tid = threadIdx.x;
     int nthreads;
     if (Proto::Id == NCCL_PROTO_LL || Proto::Id == NCCL_PROTO_LL128) {
-      nthreads = work->nThreads;
+      nthreads = (work->nWarps * WARP_SIZE);
     } else {
-      nthreads = work->nThreads-WARP_SIZE;
+      nthreads = (work->nWarps * WARP_SIZE)-WARP_SIZE;
     }
     const int nChannels = work->nChannels;
     int bid = (blockIdx.x >= work->startChannelId) ?
@@ -100,7 +100,7 @@ namespace {
     const int rank = comm->rank;
     int root = work->root;
 
-    int nthreads = work->nThreads, nworkers = work->nThreads;
+    int nthreads = (work->nWarps * WARP_SIZE), nworkers = (work->nWarps * WARP_SIZE);
 #ifndef NO_EXTRA_WARP
     if (Proto::Id != NCCL_PROTO_LL && Proto::Id != NCCL_PROTO_LL128) {
       // root recvs only, other ranks' nthreads will increase later

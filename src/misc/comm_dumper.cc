@@ -94,7 +94,7 @@ ncclResult_t dumpCollWorkToFile(FILE* file, struct ncclDevWorkColl* work, uint16
 
   const char* indentStr = getIndentStr(indentLevel);
   fprintf(file, "%s%d: ", indentStr, index);
-  fprintf(file, "work nThreads:%d ", work->nThreads);
+  fprintf(file, "work nThreads:%d ", (work->nWarps * WARP_SIZE));
   fprintf(file, "sendRegUsed:%d, recvRegUsed:%d sendbuff %p recvbuff %p ",
     work->sendRegUsed, work->recvRegUsed, work->sendbuff, work->recvbuff);
   fprintf(file, "coll, count:%ld, lastChunkSize:%ld, root:%d, startChannelId:%d, nChannels:%d, commNChannels:%d, ",
