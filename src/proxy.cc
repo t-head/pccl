@@ -1288,13 +1288,11 @@ ncclResult_t ncclProxyConnect(ncclComm_t comm, int transport, int send, int prox
   proxyConn->rank = proxyRank;
   if (sharedProxyState->peerSocks == NULL) {
     NCCLCHECK(ncclCalloc(&sharedProxyState->peerSocks, comm->sharedRes->tpNLocalRanks));
-    for (int r=0; r<comm->sharedRes->tpNLocalRanks; r++) {
-      NCCLCHECK(ncclSocketSetFd(-1, &sharedProxyState->peerSocks[r]));
-    }
     NCCLCHECK(ncclCalloc(&sharedProxyState->proxyOps, comm->sharedRes->tpNLocalRanks));
     NCCLCHECK(ncclCalloc(&sharedProxyState->sharedDevMems, comm->sharedRes->tpNLocalRanks));
     NCCLCHECK(ncclCalloc(&sharedProxyState->sharedDevMemModes, comm->sharedRes->tpNLocalRanks));
     for (int r=0; r<comm->sharedRes->tpNLocalRanks; r++) {
+      NCCLCHECK(ncclSocketSetFd(-1, &comm->proxyState->peerSocks[r]));
       sharedProxyState->sharedDevMemModes[r] = MEM_NORMAL;
     }
   }
@@ -1642,8 +1640,18 @@ static ncclResult_t proxyProgressInit(struct ncclProxyState* proxyState) {
   return ncclSuccess;
 }
 
+static ncclResult_t proxyOpsPoolUnlink(struct ncclProxyProgressState* state) {
+  if (state->opsPool == NULL) return ncclSuccess;
+
+  return ncclShmUnlink(state->handle);
+}
+
 static void proxyOpsFree(struct ncclProxyState* proxyState) {
   struct ncclProxyProgressState* state = &proxyState->progressState;
+  // Remove the name if the service exits before all local ranks attach.
+  if (proxyOpsPoolUnlink(state) != ncclSuccess) {
+    WARN("[Service thread] shm unlink failed");
+  }
   if (ncclShmClose(state->handle) != ncclSuccess) {
     WARN("[Service thread] shm close failed");
   }
@@ -1651,8 +1659,7 @@ static void proxyOpsFree(struct ncclProxyState* proxyState) {
 
 ncclResult_t ncclProxyShmUnlink(ncclComm_t comm) {
   struct ncclProxyProgressState* state = &comm->proxyState->progressState;
-  if (state->opsPool == NULL) return ncclSuccess;
-  if (ncclShmUnlink(state->handle) != ncclSuccess) {
+  if (proxyOpsPoolUnlink(state) != ncclSuccess) {
     WARN("[Service thread] shm unlink failed");
   }
   return ncclSuccess;
