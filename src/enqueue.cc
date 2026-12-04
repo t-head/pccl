@@ -673,8 +673,6 @@ ncclResult_t ncclLaunchReset(ncclComm_t comm) {
 /* Enqueueing system : computation of kernel and proxy operations parameters */
 /*****************************************************************************/
 
-PCCL_PARAM(UseStaticLaunchGrid, "USE_STATIC_LAUNCH_GRID", -2);
-
 static bool algoSupportsRedOp(ncclTaskColl* info, int algorithm) {
   if (algorithm == NCCL_ALGO_PAT && info->func == ncclFuncReduceScatter &&
       (info->opDev.op == ncclDevPreMulSum || info->opDev.op == ncclDevSumPostDiv)) return false;
@@ -711,16 +709,12 @@ static ncclResult_t defaultGetAlgoInfo(ncclComm_t comm, ncclTaskColl* info) {
 
   int nc = (info->nChannels > 0) ? info->nChannels :
            (info->algorithm == NCCL_ALGO_FC) ? comm->fcnChannels : comm->nChannels;
-  static int useStaticLaunchGrid = pcclParamUseStaticLaunchGrid();
-
   int nt = comm->maxThreads[info->algorithm][info->protocol];
   int threadThreshold = comm->threadThresholds[info->algorithm][info->protocol];
-  if (useStaticLaunchGrid != 1 ){
-     while (info->nBytes < nc*nt*threadThreshold) {
-       if (nc >= 2) nc--;
-       else if ((nt % 128) == 0) nt/=2;
-       else break;
-     }
+  while (info->nBytes < nc*nt*threadThreshold) {
+    if (nc >= 2) nc--;
+    else if ((nt % 128) == 0) nt/=2;
+    else break;
   }
 #ifndef NO_EXTRA_WARP
   if (info->protocol == NCCL_PROTO_SIMPLE || info->protocol == NCCL_PROTO_SIGNAL
