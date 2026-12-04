@@ -14,6 +14,7 @@
 #include "socket.h"
 #include "ipcsocket.h"
 #include "pccl_net_internal.h"
+#include "shm.h"
 #include <pthread.h>
 #include "p2p.h"
 
@@ -162,6 +163,7 @@ struct ncclProxyOpsPool {
 
 struct ncclProxyOps {
   ncclProxyOpsPool* pool;
+  ncclShmHandle_t handle;
   int count;
   int freeOp;
   int nextOps;
@@ -197,6 +199,7 @@ int64_t pcclParamCpuFlushAsync();
 struct ncclProxyProgressState {
   // Used by main threads to send work to progress thread
   struct ncclProxyOpsPool* opsPool;
+  ncclShmHandle_t handle;
   char opsPoolShmSuffix[6];
 
   pthread_t thread;
