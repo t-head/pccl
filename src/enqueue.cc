@@ -1639,9 +1639,9 @@ struct ncclCollChannelLayout {
 
 static ncclCollChannelLayout ncclComputeCollChannelLayout(
     size_t count, size_t eltSize, size_t trafficPerByte, size_t trafficPerChannel,
-    size_t currentTraffic, int channelId, int channelLimit) {
+    size_t currentTraffic, int channelId, int channelLimit, size_t minCellSize) {
   ncclCollChannelLayout layout = {};
-  const size_t cellSize = ROUNDUP(DIVUP(ncclMinTrafficPerChannel, trafficPerByte), size_t(16));
+  const size_t cellSize = ROUNDUP(std::max(DIVUP(ncclMinTrafficPerChannel, trafficPerByte), minCellSize), size_t(16));
   layout.elementsPerCell = cellSize / eltSize;
   const size_t cells = DIVUP(count * eltSize, cellSize);
   if (cells == 0) return layout;
@@ -1699,6 +1699,8 @@ static ncclResult_t scheduleCollTasksToPlan(ncclComm_t comm, struct ncclKernelPl
     node = node->next;
   }
   const size_t trafficPerChannel = std::max(ncclMinTrafficPerChannel, trafficBytes / std::max(1, nChannels));
+  // Grouped tasks share a traffic budget; coarsening their cells can concentrate work on the last channel.
+  const bool tuneSingleColl = planner->nTasksColl == 1;
   int channelId = 0;
   size_t currentTraffic = 0;
   while (nPlanColls != 0 && !ncclIntruQueueEmpty(&planner->collTaskQueue)) {
@@ -1720,8 +1722,24 @@ static ncclResult_t scheduleCollTasksToPlan(ncclComm_t comm, struct ncclKernelPl
       }
       const size_t eltSize = ncclTypeSize(head->datatype);
       const size_t trafficPerByte = collTrafficPerByte(head->func, comm->nRanks, head->protocol);
+      size_t minCellSize = 0;
+      if (tuneSingleColl && comm->nNodes > 1 && head->algorithm == NCCL_ALGO_RING &&
+          head->func == ncclFuncAllGather && head->protocol == NCCL_PROTO_LL128 &&
+          !devWork->sendRegUsed && !devWork->recvRegUsed) {
+        // Small inter-node LL128 transfers pay for each nonempty channel and its slice padding.
+        // Reuse PPU's half-CTA payload grain as the minimum partition, not a fixed channel cap.
+        const size_t minPartBytes = size_t(head->nThreads) * ncclProtoGrainSize(head->protocol) / (2 * WARP_SIZE);
+        const size_t stepPayloadBytes = size_t(comm->buffSizes[head->protocol]) / NCCL_STEPS /
+            NCCL_LL128_LINEELEMS * NCCL_LL128_DATAELEMS;
+        const size_t bytes = head->count * eltSize;
+        // Keep this tuning within one payload chunk, even if the task uses only one channel.
+        if (bytes <= stepPayloadBytes && minPartBytes <= stepPayloadBytes &&
+            bytes <= minPartBytes * head->nMaxChannels) {
+          minCellSize = minPartBytes;
+        }
+      }
       const ncclCollChannelLayout layout = ncclComputeCollChannelLayout(
-          head->count, eltSize, trafficPerByte, trafficPerChannel, currentTraffic, channelId, channelLimit);
+          head->count, eltSize, trafficPerByte, trafficPerChannel, currentTraffic, channelId, channelLimit, minCellSize);
       const int nChannels = layout.nChannels;
       if (nChannels == 0) return ncclInternalError;
 
