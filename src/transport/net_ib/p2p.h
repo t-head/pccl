@@ -11,7 +11,7 @@
 
 #include "common.h"
 
-ncclResult_t ncclIbPostFifo(struct ncclIbRecvComm* comm, int n, void** data, int* sizes, int* tags, void** mhandles, struct ncclIbRequest* req);
+ncclResult_t ncclIbPostFifo(struct ncclIbRecvComm* comm, int n, void** data, size_t* sizes, int* tags, void** mhandles, struct ncclIbRequest* req);
 ncclResult_t ncclIbMultiSend(struct ncclIbSendComm* comm, int slot);
 
 

@@ -575,13 +575,7 @@ ncclResult_t ncclTopoGetIntermediateRank(struct ncclTopoSystem* system, int rank
 
 NCCL_PARAM(PxnDisable, "PXN_DISABLE", 0);
 
-// Net v4 plugins don't have non-blocking connect/accept. We can't therefore use
-// remote proxies without risking deadlocks
 int ncclPxnDisable(ncclComm_t comm) {
-  if (comm && comm->ncclNet && ncclNetVersion(comm) == 4) {
-    INFO(NCCL_INIT, "PXN Disabled as plugin is v4");
-    return 1;
-  }
   return ncclParamPxnDisable();
 }
 

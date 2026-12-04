@@ -22,7 +22,6 @@ typedef char ncclNetHandle_t[NCCL_NET_HANDLE_MAXSIZE];
 
 ncclResult_t ncclNetInit(ncclComm_t comm);
 ncclResult_t ncclNetFinalize(ncclComm_t comm);
-int ncclNetVersion(ncclComm_t comm);
 bool ncclEicNet(ncclNet_t* net);
 
 // Test whether the current GPU support GPU Direct RDMA.

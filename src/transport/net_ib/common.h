@@ -100,11 +100,6 @@ extern int ncclGinIbGdakiDevIndexes[MAX_IB_DEVS];
 
 extern const char* ncclIbReqTypeStr[];
 
-struct ncclNetCommConfig_t {
-  int trafficClass;
-};
-#define NCCL_NET_TRAFFIC_CLASS_UNDEF -1
-
 // Maximal number of QPs a communicator can have for data transfers
 #define NCCL_IB_MAX_QPS 128
 
@@ -348,18 +343,18 @@ ncclResult_t ncclIbFreeRequest(struct ncclIbRequest* r);
 
 
 // Net IB plugin entry functions.
-ncclResult_t ncclIbInit(ncclDebugLogger_t logFunction);
+ncclResult_t ncclIbInit(ncclDebugLogger_t logFunction, ncclProfilerCallback_t profFunction);
 ncclResult_t ncclIbDevices(int* ndev);
 ncclResult_t ncclIbGetProperties(int dev, ncclNetProperties_t* props);
 ncclResult_t ncclIbListen(int dev, void* opaqueHandle, void** listenComm);
-ncclResult_t ncclIbConnect(int dev, void* opaqueHandle, void** sendComm);
-ncclResult_t ncclIbAccept(void* listenComm, void** recvComm);
-ncclResult_t ncclIbRegMr(void* comm, void* data, int size, int type, void** mhandle);
+ncclResult_t ncclIbConnect(int dev, ncclNetCommConfig_t* config, void* opaqueHandle, void** sendComm, ncclNetDeviceHandle_t** sendDevComm);
+ncclResult_t ncclIbAccept(void* listenComm, void** recvComm, ncclNetDeviceHandle_t** recvDevComm);
+ncclResult_t ncclIbRegMr(void* comm, void* data, size_t size, int type, void** mhandle);
 ncclResult_t ncclIbRegMrInternal(void* comm, void* data, size_t size, int type, uint64_t mrFlags,
                                  void** mhandle);
 ncclResult_t ncclIbDeregMr(void* comm, void* mhandle);
-ncclResult_t ncclIbIsend(void* sendComm, void* data, int size, int tag, void* mhandle, void** request);
-ncclResult_t ncclIbIrecv(void* recvComm, int n, void** data, int* sizes, int* tags, void** mhandles, void** request);
+ncclResult_t ncclIbIsend(void* sendComm, void* data, size_t size, int tag, void* mhandle, void* phandle, void** request);
+ncclResult_t ncclIbIrecv(void* recvComm, int n, void** data, size_t* sizes, int* tags, void** mhandles, void** phandles, void** request);
 ncclResult_t ncclIbIflush(void* recvComm, int n, void** data, int* sizes, void** mhandles, void** request);
 ncclResult_t ncclIbTest(void* request, int* done, int* sizes);
 ncclResult_t ncclIbCloseSend(void* sendComm);
