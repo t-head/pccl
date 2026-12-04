@@ -169,6 +169,19 @@ ncclResult_t ncclShmClose(ncclShmHandle_t handle) {
   return ret;
 }
 
+ncclResult_t ncclShmUnlink(ncclShmHandle_t handle) {
+  struct shmHandleInternal* owner = (struct shmHandleInternal*)handle;
+  ncclResult_t ret = ncclSuccess;
+  if (owner && owner->shmPath && owner->refcount && *owner->refcount > 0) {
+    if (unlink(owner->shmPath) != 0) {
+      WARN("unlink shared memory %s failed, error: %s (%d)", owner->shmPath, strerror(errno), errno);
+      ret = ncclSystemError;
+    }
+    NCCLCHECK(ncclFree(owner->shmPath));
+  }
+  return ret;
+}
+
 static ncclResult_t ncclShmSetup(char* shmPath, const int shmSize, int* fd, void** ptr, int create) {
   if (create) {
     if (shmPath[0] == '\0') {
