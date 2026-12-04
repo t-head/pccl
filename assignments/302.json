@@ -1,0 +1,23 @@
+{
+  "classification": {
+    "base_ref": "release/v2.3.0",
+    "head_sha": "b0b0f2578e02ba9313f8c60c84ee0a8da3eacf4c",
+    "input_fingerprint": "138cd67eb7eb9731929d295735f7878fdbd0c2bea0275ae91f64138488cb616a",
+    "omitted_patches": [],
+    "pr_number": 302,
+    "proposal": {
+      "additional_modules": [],
+      "modules": [
+        "network",
+        "memory"
+      ],
+      "reason": "- network: The main behavioral change is proxy ops-pool attachment tracking and teardown in `src/proxy.cc` (`ncclProxyConnect`, `proxyProgressInit`, `proxyOpsPoolUnlink`, `proxyOpsFree`, `ncclProxyStop`), which changes network proxy lifecycle/cleanup semantics and is the core of the PR.\n- memory: `src/include/shm.h` and `src/misc/shmutils.cc` add `ncclShmUnlink(ncclShmHandle_t)` and handle-based unlink behavior, changing shared-memory ownership/release contract (name unlink vs handle close) that underpins resource management correctness."
+    },
+    "run_number": 267
+  },
+  "pending_run_id": 47299520176,
+  "reviewers": {
+    "memory": 340404662,
+    "network": 341355176
+  }
+}
