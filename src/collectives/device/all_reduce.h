@@ -15,12 +15,12 @@ namespace {
     const int tid = threadIdx.x;
     int nthreads;
     if (Proto::Id == NCCL_PROTO_LL || Proto::Id == NCCL_PROTO_LL128) {
-      nthreads = work->nThreads;
+      nthreads = (work->nWarps * WARP_SIZE);
     } else {
 #ifndef NO_EXTRA_WARP
-      nthreads = work->nThreads-WARP_SIZE;
+      nthreads = (work->nWarps * WARP_SIZE)-WARP_SIZE;
 #else
-      nthreads = work->nThreads;
+      nthreads = (work->nWarps * WARP_SIZE);
 #endif
     }
     const int nChannels = work->nChannels;
@@ -152,12 +152,12 @@ namespace {
     const int tid = threadIdx.x;
     int nthreads;
     if (Proto::Id == NCCL_PROTO_LL || Proto::Id == NCCL_PROTO_LL128) {
-      nthreads = work->nThreads;
+      nthreads = (work->nWarps * WARP_SIZE);
     } else {
 #ifndef NO_EXTRA_WARP
-      nthreads = work->nThreads-WARP_SIZE;
+      nthreads = (work->nWarps * WARP_SIZE)-WARP_SIZE;
 #else
-      nthreads = work->nThreads;
+      nthreads = (work->nWarps * WARP_SIZE);
 #endif
     }
     const int nChannels = work->nChannels;
@@ -234,9 +234,9 @@ namespace {
   __device__ __forceinline__ void runTreeUpDown(struct ncclDevWorkColl* work) {
     const int tid = threadIdx.x;
 #ifndef NO_EXTRA_WARP
-    const int nthreads = work->nThreads-2*WARP_SIZE;
+    const int nthreads = (work->nWarps * WARP_SIZE)-2*WARP_SIZE;
 #else
-    const int nthreads = work->nThreads;
+    const int nthreads = (work->nWarps * WARP_SIZE);
 #endif
     const int nChannels = work->nChannels;
     int bid = (blockIdx.x >= work->startChannelId) ?
@@ -322,12 +322,12 @@ namespace {
     int nthreads;
 #ifndef NO_EXTRA_WARP
     if (upProto::Id == NCCL_PROTO_LL || upProto::Id == NCCL_PROTO_LL128) {
-      nthreads = work->nThreads;
+      nthreads = (work->nWarps * WARP_SIZE);
     } else {
-      nthreads = work->nThreads-2*WARP_SIZE;
+      nthreads = (work->nWarps * WARP_SIZE)-2*WARP_SIZE;
     }
 #else
-    nthreads = work->nThreads;
+    nthreads = (work->nWarps * WARP_SIZE);
 #endif
     const int nChannels = work->nChannels;
     int bid = (blockIdx.x >= work->startChannelId) ?
@@ -478,7 +478,7 @@ class RunWorkColl<ncclFuncAllReduce, NCCL_ALGO_TREE, NCCL_PROTO_LL, FUNC, T, UNR
   public:
   __device__ void run(struct ncclDevWorkColl* work) {
     const int tid = threadIdx.x;
-    const int nthreads = work->nThreads;
+    const int nthreads = (work->nWarps * WARP_SIZE);
     const int nChannels = work->nChannels;
     int bid = (blockIdx.x >= work->startChannelId) ?
       (blockIdx.x - work->startChannelId) :

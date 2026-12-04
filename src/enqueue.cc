@@ -178,7 +178,7 @@ ncclResult_t dumpCollWork(char* lineBuff, struct ncclDevWorkColl* work, uint16_t
   const char* indentStr = " ";
   int offset = strlen(lineBuff);
   offset += sprintf(lineBuff + offset, "%s%d: ", indentStr, index);
-  offset += sprintf(lineBuff + offset, "work nThreads:%d ", work->nThreads);
+  offset += sprintf(lineBuff + offset, "work nWarps:%d ", work->nWarps);
   offset += sprintf(lineBuff + offset, "sendRegUsed:%d, recvRegUsed:%d sendbuff %p recvbuff %p ",
     work->sendRegUsed, work->recvRegUsed, work->sendbuff, work->recvbuff);
   offset += sprintf(lineBuff + offset, "coll, count:%ld, lastChunkSize:%ld, root:%d, startChannelId:%d, nChannels:%d, commNChannels:%d, ",
@@ -333,7 +333,7 @@ ncclResult_t ncclTasksRegAndEnqueue(ncclComm_t comm) {
       devWork.profilerEnabled = ncclProfilerPluginLoaded() && (task->eActivationMask & ncclProfileKernelCh);
       devWork.comm = comm->devComm;
       devWork.count = (ssize_t)task->count;
-      devWork.nThreads = task->nThreads;
+      devWork.nWarps = task->nThreads / WARP_SIZE;
       devWork.redOpArgIsPtr = task->opDev.scalarArgIsPtr;
       devWork.redOpArg = task->opDev.scalarArg;
     }
@@ -741,6 +741,10 @@ static ncclResult_t defaultGetAlgoInfo(ncclComm_t comm, ncclTaskColl* info) {
 // Finally, nChannels will be overridden by the plugin setting.
 static ncclResult_t getAlgoInfo(ncclComm_t comm, ncclTaskColl* info, ncclSimInfo_t* simInfo = NULL) {
   if (comm->nRanks == 1) {
+#ifdef KERNEL_LOOPBACK
+    info->nChannels = 1;
+    info->nThreads = NCCL_MIN_NTHREADS;
+#endif
     // Single-rank: no inter-rank communication is performed, so the estimated
     // time is 0. Keep this aligned with NCCL upstream, where the single-rank
     // cost is explicitly set to 0.0 in updateCollCostTable.
@@ -2647,6 +2651,15 @@ static void sortCollTasksByTrafficAndType(ncclIntruQueue<ncclTaskColl, &ncclTask
   }
 }
 
+static ncclResult_t tuneCollTask(ncclComm_t comm, ncclTaskColl* task, ncclSimInfo_t* simInfo) {
+  NCCLCHECK(getAlgoInfo(comm, task, simInfo));
+  if (task->nThreads <= 0 || task->nThreads % WARP_SIZE != 0 || task->nThreads / WARP_SIZE >= 256) {
+    ERROR("Cannot encode collective nThreads=%d as 1-255 whole warps of %d threads", task->nThreads, WARP_SIZE);
+    return ncclInternalError;
+  }
+  return ncclSuccess;
+}
+
 // Called once per ncclGroup to organize the user submitted tasks in
 // comm->planner so that they can be peeled off into plans.
 ncclResult_t ncclPrepareTasks(ncclComm_t comm, bool* algoNeedConnect, bool* needConnect, ncclSimInfo_t* simInfo) {
@@ -2680,7 +2693,7 @@ ncclResult_t ncclPrepareTasks(ncclComm_t comm, bool* algoNeedConnect, bool* need
       NCCLCHECK(comm->extKernel->kernelPluginAvailCheck(&extTask, comm->extKernelPluginWorkspace.extKernelPluginParams, &task->isExtKernel));
     }
     if (!task->isExtKernel) {
-      NCCLCHECK(getAlgoInfo(comm, task, simInfo));
+      NCCLCHECK(tuneCollTask(comm, task, simInfo));
       if (comm->runtimeConn && comm->initAlgoChannels[task->algorithm] == false) {
         comm->initAlgoChannels[task->algorithm] = true;
         algoNeedConnect[task->algorithm] = true;
@@ -2697,7 +2710,7 @@ ncclResult_t ncclPrepareTasks(ncclComm_t comm, bool* algoNeedConnect, bool* need
 
   // Tune the ordinary queue before sorting so plugins and simulation observe the same order.
   while(task) {
-    NCCLCHECK(getAlgoInfo(comm, task, simInfo));
+    NCCLCHECK(tuneCollTask(comm, task, simInfo));
     task = task->next;
   }
   if (planner->nTasksColl > 1) sortCollTasksByTrafficAndType(&planner->collTaskQueue);

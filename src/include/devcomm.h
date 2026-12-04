@@ -223,7 +223,7 @@ struct alignas(16) ncclDevWorkColl {
   size_t lastChunkSize;
   uint32_t root;
 
-  uint16_t nThreads;
+  uint8_t nWarps;
   uint8_t sendRegUsed:1, recvRegUsed:1, redOpArgIsPtr:1;
   uint8_t profilerEnabled:1;
   uint8_t startChannelId;
@@ -240,6 +240,8 @@ struct alignas(16) ncclDevWorkColl {
 
   uint64_t redOpArg;
 };
+
+static_assert(NCCL_MAX_NTHREADS / WARP_SIZE < 256, "Collective nWarps must fit in eight bits");
 
 // unused now
 struct alignas(16) ncclDevWorkCollReg {
