@@ -18,7 +18,7 @@ build: $(PLUGIN_SO)
 
 $(PLUGIN_SO): plugin.c
 	mkdir -p $(BUILDDIR)
-	$(CXX) $(INC:%=-I%) $(PPU_INC:%=-I%) $(FILE_PREFIX_MAP)=$(PCCL_SRC_ROOT)=. -std=c++11 -fPIC -shared -o $@ -Wl,-soname,$(LIB_NAME) $^
+	$(CXX) $(INC:%=-I%) $(PPU_INC:%=-I%) $(FILE_PREFIX_MAP)=$(PCCL_SRC_ROOT)=. $(CXXSTD) -fPIC -shared -o $@ -Wl,-soname,$(LIB_NAME) $^
 
 clean:
 	rm -f $(PLUGIN_SO)

@@ -446,13 +446,10 @@ prepare_symmetric_sources() {
 dump_pccl_link_diagnostics() {
     local archive
     local hgcc_bin="${source_home}/PPU_SDK/bin/hgcc"
-    local parsed
     echo "::error::the pccl build failed; collecting link diagnostics"
     if [ -x "${hgcc_bin}" ]; then
         echo "hgcc --version:"
         "${hgcc_bin}" --version 2>&1 | head -n 3 || true
-        parsed=$("${hgcc_bin}" --version 2>/dev/null | grep version | sed 's/.*version //' | sed 's/\,.*//')
-        echo "version parsed by makefiles/common.mk: '${parsed}'"
     else
         echo "${hgcc_bin} is missing"
     fi
