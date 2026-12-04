@@ -1,0 +1,23 @@
+{
+  "classification": {
+    "base_ref": "main",
+    "head_sha": "c2980bc0745d673177cf536662d2aa7f1cda0a54",
+    "input_fingerprint": "89dabcc5246a8dc1b8c6c31c660ebc4e33d605733e9c5b857c776e4c2bc39c9a",
+    "omitted_patches": [],
+    "pr_number": 298,
+    "proposal": {
+      "additional_modules": [],
+      "modules": [
+        "network",
+        "memory"
+      ],
+      "reason": "- network: src/proxy.cc and src/include/proxy.h implement the core behavior change\u2014proxy ops pools now track per-attachment shm handles and call ncclShmUnlinkHandle/ncclShmClose at proxy lifecycle points so the pool name is removed after the last successful local attach; this is the PR\u2019s main functional outcome, so network/proxy ownership is primary.\n- memory: src/misc/shmutils.cc with src/include/shm.h adds ncclShmUnlinkHandle and new attach/unlink/refcount handling (including creator/importer unlink coordination and close-path semantics), which is an independently substantive shared-memory contract/ownership change needing memory expertise."
+    },
+    "run_number": 251
+  },
+  "pending_run_id": 47263150888,
+  "reviewers": {
+    "memory": 341349555,
+    "network": 341353320
+  }
+}
