@@ -186,12 +186,8 @@ REPO
     rm -rf /var/cache/yum /var/cache/dnf
 }
 
-# pccl's makefiles always pass -std=c++14 (makefiles/common.mk), but a CentOS 7 based image ships
-# gcc 4.8.5, which predates that switch, so the host compile died with
-#   g++: error: unrecognized command line option '-std=c++14'
-# and every object file after the first one failed the same way. Nothing in the el7 repositories
-# carries a newer g++, but SCL's devtoolset does, so install one and put it on PATH. Images whose
-# compiler already understands the flag return early.
+# HGGCRT 13 builds require C++17. Use SCL's devtoolset on CentOS 7 images
+# whose system compiler predates that standard.
 # scl-utils in the CentOS 7 vault pulls policycoreutils-python, whose libsemanage-python asks for
 # the strictly equal libsemanage-2.5-14.el7 while alios7 installs libsemanage-2.5-14.1.aliOS7, so
 # the transaction stays unsatisfiable whatever multilib escape is used:
@@ -232,7 +228,7 @@ install_toolset_from_rpms() {
 }
 
 # alios7 is the only image whose SCL transaction can never be satisfied (see the libsemanage note
-# in ensure_cxx14_compiler), so the caller sends it straight to the RPM path. Read the identity from
+# in ensure_cxx17_compiler), so the caller sends it straight to the RPM path. Read the identity from
 # os-release rather than the matrix label so a renamed table row still behaves correctly.
 is_alios7() {
     local id version
@@ -252,17 +248,17 @@ is_alios7() {
     return 1
 }
 
-ensure_cxx14_compiler() {
-    local probe=/tmp/cxx14-probe
+ensure_cxx17_compiler() {
+    local probe=/tmp/cxx17-probe
     local toolset
     printf 'int main() { return 0; }\n' > "${probe}.cc"
-    if g++ -std=c++14 -o "${probe}" "${probe}.cc" >/dev/null 2>&1; then
+    if g++ -std=c++17 -o "${probe}" "${probe}.cc" >/dev/null 2>&1; then
         rm -f "${probe}" "${probe}.cc"
-        echo "compiler $(g++ -dumpversion 2>/dev/null) already accepts -std=c++14"
+        echo "compiler $(g++ -dumpversion 2>/dev/null) already accepts -std=c++17"
         return 0
     fi
     rm -f "${probe}" "${probe}.cc"
-    echo "compiler $(g++ -dumpversion 2>/dev/null) rejects -std=c++14; looking for a newer one"
+    echo "compiler $(g++ -dumpversion 2>/dev/null) rejects -std=c++17; looking for a newer one"
     # devtoolset-9 ships binutils 2.32, whose assembler rejects the DWARF-5 directives a newer
     # compiler emits (as: Error: unknown .loc sub-directive `view' / unknown pseudo-op: `.lvu26'),
     # while devtoolset-10 and -11 bring binutils 2.35/2.36.1 and their assembler understands them.
@@ -308,7 +304,7 @@ REPO
             source "/opt/rh/${toolset}/enable"
             hash -r
             printf 'int main() { return 0; }\n' > "${probe}.cc"
-            if g++ -std=c++14 -o "${probe}" "${probe}.cc" >/dev/null 2>&1; then
+            if g++ -std=c++17 -o "${probe}" "${probe}.cc" >/dev/null 2>&1; then
                 rm -f "${probe}" "${probe}.cc"
                 echo "using ${toolset}: $(g++ --version | head -n 1)"
                 echo "assembler $(command -v as): $(as --version 2>/dev/null | head -n 1)"
@@ -317,7 +313,7 @@ REPO
             rm -f "${probe}" "${probe}.cc"
         fi
     done
-    echo "::error::no compiler on this image accepts -std=c++14; the build cannot start"
+    echo "::error::no compiler on this image accepts -std=c++17; the build cannot start"
     return 1
 }
 
@@ -336,7 +332,7 @@ ensure_modern_libstdcxx() {
     local sdk_probe="${source_home}/PPU_SDK/bin/hgcc"
     local newest
     [ -f "${system_lib}" ] || return 0
-    # ensure_cxx14_compiler may already have put a newer libstdc++ on the loader path (devtoolset
+    # ensure_cxx17_compiler may already have put a newer libstdc++ on the loader path (devtoolset
     # ships one under /opt/rh), so only download one when the SDK tools still cannot start.
     if [ -x "${sdk_probe}" ] && "${sdk_probe}" --version >/dev/null 2>&1; then
         echo "${sdk_probe} starts with the current loader path; no extra libstdc++ needed"
@@ -446,13 +442,10 @@ prepare_symmetric_sources() {
 dump_pccl_link_diagnostics() {
     local archive
     local hgcc_bin="${source_home}/PPU_SDK/bin/hgcc"
-    local parsed
     echo "::error::the pccl build failed; collecting link diagnostics"
     if [ -x "${hgcc_bin}" ]; then
         echo "hgcc --version:"
         "${hgcc_bin}" --version 2>&1 | head -n 3 || true
-        parsed=$("${hgcc_bin}" --version 2>/dev/null | grep version | sed 's/.*version //' | sed 's/\,.*//')
-        echo "version parsed by makefiles/common.mk: '${parsed}'"
     else
         echo "${hgcc_bin} is missing"
     fi
@@ -618,8 +611,8 @@ install_build_dependencies
 
 ensure_which
 
-echo "######################### $(date +%Y%m%d%H%M%S) Ensure a -std=c++14 aware compiler ##########################"
-ensure_cxx14_compiler || exit 1
+echo "######################### $(date +%Y%m%d%H%M%S) Ensure a -std=c++17 aware compiler ##########################"
+ensure_cxx17_compiler || exit 1
 
 echo "######################### $(date +%Y%m%d%H%M%S) Source PPU_SDK ##########################"
 # The plain OS images carry no PPU SDK, so the .run package (~1.2 GB) has to be downloaded and
@@ -707,13 +700,10 @@ esac
 if [ "${cpu_num}" -le 0 ]; then
     cpu_num=$(nproc 2>/dev/null || echo 2)
 fi
-# build.sh defaults --hggcrt_version to 12 and forwards it to make, which stamps the
-# hggcrt_version field of the packaged release.yaml, so this HGGCRT 13 script has to name its
-# runtime explicitly or the package advertises v2.
 set +e
 if [ -n "${package_version}" ]; then
     echo "Building with package version: ${package_version}"
-    bash build.sh --use_sdk --hggcrt_version 13 --package_version ${package_version} --cpu_num ${cpu_num} 2>&1 | tee /tmp/pccl-build.log
+    bash build.sh --use_sdk --package_version ${package_version} --cpu_num ${cpu_num} 2>&1 | tee /tmp/pccl-build.log
 else
     echo "Building without package version (default)"
     VERSION_FILE="${source_home}/pccl/makefiles/version.mk"
@@ -722,7 +712,7 @@ else
     PCCL_PATCH=$(grep "^PCCL_PATCH" ${VERSION_FILE} | sed 's/.*:=\s*//')
     TIMESTAMP=$(date +%Y%m%d%H%M%S)
     GENERATED_VERSION="${PCCL_MAJOR}.${PCCL_MINOR}.${PCCL_PATCH}-${TIMESTAMP}"
-    bash build.sh --use_sdk --hggcrt_version 13 --package_version ${GENERATED_VERSION} --cpu_num ${cpu_num} 2>&1 | tee /tmp/pccl-build.log
+    bash build.sh --use_sdk --package_version ${GENERATED_VERSION} --cpu_num ${cpu_num} 2>&1 | tee /tmp/pccl-build.log
 fi
 build_rc=${PIPESTATUS[0]}
 set -e

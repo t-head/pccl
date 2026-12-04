@@ -14,6 +14,18 @@ HGCC ?= $(PPU_SDK)/bin/hgcc
 PPU_INC ?= $(PPU_SDK)/include
 PPU_LIB ?= $(PPU_SDK)/lib
 
+HGGCRT_MAJOR := $(shell $(HGCC) --version 2>/dev/null | sed -n 's/^Runtime API version v\([0-9][0-9]*\)$$/\1/p')
+ifeq ($(HGGCRT_MAJOR),)
+  # Older SDKs record the runtime version in VERSION.txt next to bin/.
+  HGCC_BINDIR := $(dir $(shell command -v $(HGCC) 2>/dev/null))
+  HGGCRT_MAJOR := $(shell sed -n 's/^hggcrt_version:v\([0-9][0-9]*\)$$/\1/p' "$(HGCC_BINDIR)../VERSION.txt" 2>/dev/null)
+endif
+ifeq ($(shell test "$(HGGCRT_MAJOR)" -ge 3 2>/dev/null && echo 1),1)
+  CXXSTD ?= -std=c++17
+else
+  CXXSTD ?= -std=c++14
+endif
+
 HGGCRT_LDFLAG = -lhggc_wrapper -lhg_wrapper
 
 LIB_NAME = libpccl-ext-kernel.so
@@ -55,7 +67,7 @@ $(info "PPU_ARCHS: $(PPU_ARCHS)")
 # hgcc is only used to compile objects; the final .so is linked by gcc
 # (cross ${PPU_TARGET_ARCH}-linux-gnu-g++ when cross compiling), the same
 # way src/Makefile links libpccl.so.
-HGCC_CFLAGS := -dopt 3 -O3 -g -x hg $(HGGCRT_FLAG) --no-simt \
+HGCC_CFLAGS := $(CXXSTD) -dopt 3 -O3 -g -x hg $(HGGCRT_FLAG) --no-simt \
                -Xcompiler $(INC:%=-I%) $(PPU_INC:%=-I%) \
                $(CROSS_COMPILE_OPTION) $(CXXFLAGS) $(HGFLAGS)
 
