@@ -1,0 +1,23 @@
+{
+  "classification": {
+    "base_ref": "main",
+    "head_sha": "68cab8e9af6e7cf610762dd8d9aeff431b0035f5",
+    "input_fingerprint": "e226cde59e18aaf72fc4049182d3545ebeac3f412ddcdd437b6651ae5dc2c952",
+    "omitted_patches": [],
+    "pr_number": 301,
+    "proposal": {
+      "additional_modules": [],
+      "modules": [
+        "enqueue",
+        "kernels"
+      ],
+      "reason": "- enqueue (primary): src/enqueue.cc introduces the core behavior change\u2014CBD-based collective channel assignment (`ncclComputeCollChannelLayout`, `scheduleCollTasksToPlan`), per-region chunk/proxy planning, skipping zero-count collective tasks, and collective-before-P2P plan ordering\u2014so runtime planning/queueing ownership takes priority.\n- kernels: src/include/devcomm.h adds the new collective work contract (`ncclDevWorkColl` CBD fields, `ncclCollCbdPart`), and device collective implementations (e.g., src/collectives/device/all_reduce.h, all_gather.h, reduce_scatter.h) are substantively rewritten to execute those per-channel CBD ranges/chunks."
+    },
+    "run_number": 264
+  },
+  "pending_run_id": 47295323939,
+  "reviewers": {
+    "enqueue": 341355176,
+    "kernels": 341355176
+  }
+}
