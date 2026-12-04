@@ -1,0 +1,23 @@
+{
+  "classification": {
+    "base_ref": "release/v2.3.0",
+    "head_sha": "bb9037686572f1889979fb19ceb5d9ae8a6839e8",
+    "input_fingerprint": "1830f3ec6e5f6e18ca6e37cc26e9908c7db039c8a551bb1c22caec2ba7d62447",
+    "omitted_patches": [],
+    "pr_number": 294,
+    "proposal": {
+      "additional_modules": [],
+      "modules": [
+        "build",
+        "ci"
+      ],
+      "reason": "- build: makefiles/common.mk introduces runtime-based HGGCRT_MAJOR detection and sets CXXSTD to -std=c++17/-std=c++14, then propagates it into core and example/unit-test flags (also ext-kernel/Makefile, makefiles/examples.mk, tests/unit_test/src/makefiles/common.mk) and src/Makefile now stamps release.yaml from detected runtime; this is the main compiler/build-contract change.\n- ci: .github/workflows/scripts/pccl_hggcrt13_tar_build.sh and pccl_for_test_hggcrt13_ubuntu24_build.sh change CI build orchestration to require a C++17-capable host compiler and remove --hggcrt_version from build.sh invocations, an independent CI execution-policy update."
+    },
+    "run_number": 245
+  },
+  "pending_run_id": 47257570648,
+  "reviewers": {
+    "build": 341349555,
+    "ci": 359605308
+  }
+}
