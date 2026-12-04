@@ -11,6 +11,7 @@
       "reason": "Main functional change is RAS hang diagnostics: new Ring forwarding-boundary attribution, richer channel/peer read-validity capture, updated analyzer summary/report logic, and compatible snapshot/dump wire-format evolution for online/offline diagnosis. Changes in enqueue/comm/init are feature-coupled metadata and state-publication support for this RAS analysis rather than independent runtime, transport, or lifecycle policy changes."
     }
   },
+  "pending_run_id": 47260995258,
   "reviewers": {
     "enqueue": 341349555,
     "ras": 262349997
