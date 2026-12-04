@@ -29,22 +29,26 @@ struct shmHandleInternal {
   int* refcount;
 };
 
-static void shmHandleInit(int fd, char* shmPath, size_t shmSize, size_t realShmSize, char* hptr, void* dptr, bool create, struct shmHandleInternal* handle) {
+static void shmHandleInit(int fd, size_t shmSize, size_t realShmSize, char* hptr, void* dptr,
+                          struct shmHandleInternal* handle) {
   handle->fd = fd;
   handle->shmPtr = hptr;
   handle->devShmPtr = dptr;
   handle->shmSize = shmSize;
   handle->realShmSize = realShmSize;
   handle->refcount = (hptr != NULL) ? (int*)(hptr + shmSize) : NULL;
-  if (create) {
-    int slen = strlen(shmPath);
-    handle->shmPath = (char*)malloc(slen + 1);
-    memcpy(handle->shmPath, shmPath, slen + 1);
-    if (hptr) memset(hptr, 0, shmSize);
-  } else {
-    handle->shmPath = NULL;
+}
+
+static void shmPeerAttached(const char* path, int* remaining) {
+  int count = __atomic_load_n(remaining, __ATOMIC_ACQUIRE);
+  while (count > 1) {
+    if (__atomic_compare_exchange_n(remaining, &count, count - 1, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return;
   }
-  return;
+  // Keep the last attachment pending until the name is gone. A concurrent
+  // owner close must still be able to remove it if this unlink fails.
+  if (count == 1 && ncclShmUnlink(path) == ncclSuccess) {
+    __atomic_store_n(remaining, 0, __ATOMIC_RELEASE);
+  }
 }
 
 ncclResult_t ncclShmOpen(char* shmPath, size_t shmPathSize, size_t shmSize, void** shmPtr, void** devShmPtr, int refcount, ncclShmHandle_t* handle) {
@@ -63,7 +67,7 @@ ncclResult_t ncclShmOpen(char* shmPath, size_t shmPathSize, size_t shmSize, void
     if (shmPath[0] == '\0') {
       snprintf(shmPath, shmPathSize, "/dev/shm/pccl-XXXXXX");
     retry_mkstemp:
-      fd = mkstemp(shmPath);
+      fd = mkostemp(shmPath, O_CLOEXEC);
       if (fd < 0) {
         if (errno == EINTR) {
           INFO(NCCL_ALL, "mkstemp: Failed to create %s, error: %s (%d) - retrying", shmPath, strerror(errno), errno);
@@ -74,7 +78,7 @@ ncclResult_t ncclShmOpen(char* shmPath, size_t shmPathSize, size_t shmSize, void
         goto fail;
       }
     } else {
-      SYSCHECKGOTO(fd = open(shmPath, O_CREAT | O_RDWR, S_IRUSR | S_IWUSR), "open", ret, fail);
+      SYSCHECKGOTO(fd = open(shmPath, O_CREAT | O_RDWR | O_CLOEXEC, S_IRUSR | S_IWUSR), "open", ret, fail);
     }
 
   retry_fallocate:
@@ -89,7 +93,7 @@ ncclResult_t ncclShmOpen(char* shmPath, size_t shmPathSize, size_t shmSize, void
     }
     INFO(NCCL_ALLOC, "Allocated %ld bytes of shared memory in %s", realShmSize, shmPath);
   } else {
-    SYSCHECKGOTO(fd = open(shmPath, O_RDWR, S_IRUSR | S_IWUSR), "open", ret, fail);
+    SYSCHECKGOTO(fd = open(shmPath, O_RDWR | O_CLOEXEC), "open", ret, fail);
   }
 
   hptr = (char*)mmap(NULL, realShmSize, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
@@ -103,13 +107,7 @@ ncclResult_t ncclShmOpen(char* shmPath, size_t shmPathSize, size_t shmSize, void
   if (create) {
     *(int*)(hptr + shmSize) = refcount;
   } else {
-    int remref = ncclAtomicRefCountDecrement((int*)(hptr + shmSize));
-    if (remref == 0) {
-      /* the last peer has completed attachment, it should unlink the shm mem file. */
-      if (unlink(shmPath) != 0) {
-        INFO(NCCL_ALLOC, "unlink shared memory %s failed, error: %s (%d)", shmPath, strerror(errno), errno);
-      }
-    }
+    shmPeerAttached(shmPath, (int*)(hptr + shmSize));
   }
 
   if (devShmPtr) {
@@ -122,7 +120,15 @@ ncclResult_t ncclShmOpen(char* shmPath, size_t shmPathSize, size_t shmSize, void
     if (ret != ncclSuccess) goto fail;
   }
 
-  shmHandleInit(fd, shmPath, shmSize, realShmSize, hptr, dptr, create, tmphandle);
+  if (create) {
+    tmphandle->shmPath = strdup(shmPath);
+    if (tmphandle->shmPath == NULL) {
+      ret = ncclSystemError;
+      goto fail;
+    }
+    memset(hptr, 0, shmSize);
+  }
+  shmHandleInit(fd, shmSize, realShmSize, hptr, dptr, tmphandle);
 exit:
   *shmPtr = hptr;
   if (devShmPtr) *devShmPtr = dptr;
@@ -132,8 +138,8 @@ fail:
   ERROR("Error: while %s shared memory segment %s (size %ld), error: %s (%d)", create ? "creating" : "attaching to",
        shmPath, shmSize, strerror(errno), errno);
   if (tmphandle) {
-    shmHandleInit(fd, shmPath, shmSize, realShmSize, hptr, dptr, create, tmphandle);
-    if (create && hptr == NULL && fd >= 0) (void)unlink(shmPath);
+    shmHandleInit(fd, shmSize, realShmSize, hptr, dptr, tmphandle);
+    if (create && fd >= 0) (void)ncclShmUnlink(shmPath);
     (void)ncclShmClose((ncclShmHandle_t)tmphandle);
     tmphandle = NULL;
   }
@@ -142,18 +148,23 @@ fail:
   goto exit;
 }
 
+ncclResult_t ncclShmUnlinkHandle(ncclShmHandle_t handle) {
+  struct shmHandleInternal* owner = (struct shmHandleInternal*)handle;
+  if (owner == NULL || owner->shmPath == NULL || owner->refcount == NULL) return ncclSuccess;
+  // The last importer removes the name when the attach count reaches zero.
+  if (__atomic_load_n(owner->refcount, __ATOMIC_ACQUIRE) > 0) {
+    NCCLCHECK(ncclShmUnlink(owner->shmPath));
+  }
+  return ncclFree(owner->shmPath);
+}
+
 ncclResult_t ncclShmClose(ncclShmHandle_t handle) {
   ncclResult_t ret = ncclSuccess;
   struct shmHandleInternal* tmphandle = (struct shmHandleInternal*)handle;
   if (tmphandle) {
     if (tmphandle->fd >= 0) {
       close(tmphandle->fd);
-      if (tmphandle->shmPath != NULL && tmphandle->refcount != NULL && *tmphandle->refcount > 0) {
-        if (unlink(tmphandle->shmPath) != 0) {
-          ERROR("unlink shared memory %s failed, error: %s (%d)", tmphandle->shmPath, strerror(errno), errno);
-          ret = ncclSystemError;
-        }
-      }
+      ret = ncclShmUnlinkHandle(handle);
       NCCLCHECK(ncclFree(tmphandle->shmPath));
     }
 

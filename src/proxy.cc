@@ -1288,11 +1288,13 @@ ncclResult_t ncclProxyConnect(ncclComm_t comm, int transport, int send, int prox
   proxyConn->rank = proxyRank;
   if (sharedProxyState->peerSocks == NULL) {
     NCCLCHECK(ncclCalloc(&sharedProxyState->peerSocks, comm->sharedRes->tpNLocalRanks));
+    for (int r=0; r<comm->sharedRes->tpNLocalRanks; r++) {
+      NCCLCHECK(ncclSocketSetFd(-1, &sharedProxyState->peerSocks[r]));
+    }
     NCCLCHECK(ncclCalloc(&sharedProxyState->proxyOps, comm->sharedRes->tpNLocalRanks));
     NCCLCHECK(ncclCalloc(&sharedProxyState->sharedDevMems, comm->sharedRes->tpNLocalRanks));
     NCCLCHECK(ncclCalloc(&sharedProxyState->sharedDevMemModes, comm->sharedRes->tpNLocalRanks));
     for (int r=0; r<comm->sharedRes->tpNLocalRanks; r++) {
-      NCCLCHECK(ncclSocketSetFd(-1, &comm->proxyState->peerSocks[r]));
       sharedProxyState->sharedDevMemModes[r] = MEM_NORMAL;
     }
   }
@@ -1325,7 +1327,8 @@ ncclResult_t ncclProxyConnect(ncclComm_t comm, int transport, int send, int prox
     strncpy(poolPath+sizeof("/dev/shm/pccl-")-1, resp.devShmPath, sizeof("XXXXXX")-1);
     struct ncclProxyOps* proxyOps = sharedProxyState->proxyOps + proxyConn->tpLocalRank;
     if (proxyOps->pool == NULL) {
-      NCCLCHECK(ncclShmOpen(poolPath, sizeof(struct ncclProxyOpsPool), (void**)(&proxyOps->pool), NULL, 0));
+      NCCLCHECK(ncclShmOpen(poolPath, sizeof(poolPath), sizeof(struct ncclProxyOpsPool),
+                            (void**)(&proxyOps->pool), NULL, -1, &proxyOps->handle));
       proxyOps->nextOps = proxyOps->nextOpsEnd = proxyOps->freeOp = -1;
     }
   }
@@ -1609,7 +1612,8 @@ static ncclResult_t proxyProgressInit(struct ncclProxyState* proxyState) {
 
     char shmPath[sizeof("/dev/shm/pccl-XXXXXX")];
     shmPath[0] = '\0';
-    NCCLCHECK(ncclShmOpen(shmPath, size, (void**)&pool, NULL, 1));
+    NCCLCHECK(ncclShmOpen(shmPath, sizeof(shmPath), size, (void**)&pool, NULL,
+                          proxyState->tpLocalnRanks, &state->handle));
 
     // Init pool
     pool->nextOps = -1;
@@ -1638,32 +1642,17 @@ static ncclResult_t proxyProgressInit(struct ncclProxyState* proxyState) {
   return ncclSuccess;
 }
 
-static ncclResult_t proxyOpsPoolUnlink(struct ncclProxyProgressState* state) {
-  if (state->opsPool == NULL) return ncclSuccess;
-
-  char shmPath[] = "/dev/shm/pccl-XXXXXX";
-  memcpy(shmPath+sizeof("/dev/shm/pccl-")-1, state->opsPoolShmSuffix, sizeof("XXXXXX")-1);
-  return ncclShmUnlink(shmPath);
-}
-
 static void proxyOpsFree(struct ncclProxyState* proxyState) {
   struct ncclProxyProgressState* state = &proxyState->progressState;
-  // The ops pool shm is only unlinked at the end of init when cuMem is disabled;
-  // with cuMem or splitShare, late proxy connections may still open it by name,
-  // so it must stay linked while the service is alive. The service has exited at
-  // this point and no new attach can happen: unlink it here so the file does not
-  // leak in /dev/shm. ENOENT (already unlinked at init) is tolerated.
-  if (proxyOpsPoolUnlink(state) != ncclSuccess) {
-    WARN("[Service thread] shm unlink failed");
-  }
-  if (ncclShmClose(state->opsPool, NULL, sizeof(struct ncclProxyOpsPool)) != ncclSuccess) {
+  if (ncclShmClose(state->handle) != ncclSuccess) {
     WARN("[Service thread] shm close failed");
   }
 }
 
 ncclResult_t ncclProxyShmUnlink(ncclComm_t comm) {
   struct ncclProxyProgressState* state = &comm->proxyState->progressState;
-  if (proxyOpsPoolUnlink(state) != ncclSuccess) {
+  if (state->opsPool == NULL) return ncclSuccess;
+  if (ncclShmUnlinkHandle(state->handle) != ncclSuccess) {
     WARN("[Service thread] shm unlink failed");
   }
   return ncclSuccess;
@@ -2250,10 +2239,10 @@ ncclResult_t ncclProxyStop(ncclComm_t comm) {
   if (sharedProxyState->peerSocks) {
     int tplocalRanks = comm->sharedRes->tpNLocalRanks;
     for (int i = 0; i < tplocalRanks; i++) {
-      if (sharedProxyState->peerSocks[i].fd == -1) continue;
-      if (sharedProxyState->proxyOps[i].pool) {
-        NCCLCHECKIGNORE(ncclShmClose(sharedProxyState->proxyOps[i].pool, NULL, sizeof(struct ncclProxyOpsPool)), ret);
+      if (sharedProxyState->proxyOps) {
+        NCCLCHECKIGNORE(ncclShmClose(sharedProxyState->proxyOps[i].handle), ret);
       }
+      if (sharedProxyState->peerSocks[i].fd == -1) continue;
       if (deviceRet == ncclSuccess && sharedProxyState->sharedDevMems[i]) {
         NCCLCHECKIGNORE(proxyCloseSharedDevMem(sharedProxyState, i), ret);
       }
