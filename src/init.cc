@@ -492,6 +492,10 @@ static ncclResult_t commFree(ncclComm_t comm) {
 
   if (hasSharedRes) NCCLCHECK(ncclGinHostFinalize(comm));
 
+  // Tear the RMA proxy down last, after ncclDevrFinalize released the windows it
+  // had registered and after the device GIN path closed its connections.
+  NCCLCHECK(ncclRmaProxyFinalize(comm));
+
   int sharedResRefCount = 0;
   if (comm->sharedRes) {
     sharedResRefCount = ncclAtomicRefCountDecrement(&comm->sharedRes->refCount);
@@ -935,6 +939,7 @@ static ncclResult_t fillInfo(ncclComm_t comm, struct ncclPeerInfo* info, uint64_
   HGCHECK(hgDeviceGetAttribute(&cuMemGdrFlag, HG_DEVICE_ATTRIBUTE_GPU_DIRECT_RDMA_WITH_HGGC_VMM_SUPPORTED, comm->hggcDev));
   info->cuMemGdrSupport = (cuMemGdrFlag == 1);
   info->supportedGinType = comm->sharedRes->ginState.ginType;
+  info->rmaPluginAvailable = (comm->rmaState.rmaProxyState.ncclGin != nullptr);
   info->rmaPlatformSupport = pcclHostRmaPlatformSupported(comm);
   INFO(NCCL_INIT, "Rank %d device %d Host RMA platform support %d (compCap %d icnRmtType %s)",
        comm->rank, comm->hggcDev, info->rmaPlatformSupport, comm->compCap, icnRmtTypeStr[comm->icnRmtType]);
@@ -1277,6 +1282,7 @@ static ncclResult_t initTransportsRank(ncclComm_t comm, ncclComm_t parent, uint6
   int p2pLevel = -1;
   bool globalGinSupport = false;
   bool globalCrossNicSupport = true;
+  bool globalRmaPluginSupport = true;
   bool globalCuMemGdrSupport = true;
   bool globalRmaPlatformSupport = true;
 #if PCCL_HGGC_VERSION >= PCCL_HGGC_DRIVER_VERSION(2, 2, 0)
@@ -1331,6 +1337,7 @@ static ncclResult_t initTransportsRank(ncclComm_t comm, ncclComm_t parent, uint6
     if (!comm->peerInfo[i].cuMemSupport) comm->cuMemSupport = 0;
     globalGinSupport &= (comm->peerInfo[i].supportedGinType == comm->sharedRes->ginState.ginType);
     globalCrossNicSupport &= comm->peerInfo[i].crossNicSupport;
+    globalRmaPluginSupport &= comm->peerInfo[i].rmaPluginAvailable;
     globalCuMemGdrSupport &= comm->peerInfo[i].cuMemGdrSupport;
     globalRmaPlatformSupport &= comm->peerInfo[i].rmaPlatformSupport;
 #if PCCL_HGGC_VERSION >= PCCL_HGGC_DRIVER_VERSION(2, 2, 0)
@@ -1774,9 +1781,10 @@ static ncclResult_t initTransportsRank(ncclComm_t comm, ncclComm_t parent, uint6
   comm->symmetricSupport = ncclParamWinEnable() && ncclCuMemEnable() &&
       (comm->globalGinSupport != NCCL_GIN_CONNECTION_NONE || (comm->localP2pSupport && ncclDevrIsOneLsaTeam(comm)));
 
-  // One-sided RMA capability. Peers are reached through CE, so every rank must
-  // be in a single LSA team.
-  comm->hostRmaSupport = globalRmaPlatformSupport && comm->symmetricSupport && ncclDevrIsOneLsaTeam(comm);
+  comm->globalRmaProxySupport = globalRmaPlatformSupport && globalRmaPluginSupport &&
+      globalCrossNicSupport && globalCuMemGdrSupport;
+  comm->hostRmaSupport = globalRmaPlatformSupport && comm->symmetricSupport &&
+      (ncclDevrIsOneLsaTeam(comm) || comm->globalRmaProxySupport);
   // Automatic AllGather needs the same streams/events and strategy resources as
   // explicit ZERO policy. Keep OKI and P2P DMA on their existing ZERO-only gate.
   INFO(NCCL_INIT, "CE AllGather auto support %d minCompCap %d architecture / ICNS / algorithm eligibility %d",
@@ -2449,6 +2457,7 @@ static ncclResult_t ncclCommInitRankDev(ncclComm_t* newcomm, int nranks, int nId
   }
 
   NCCLCHECKGOTO(ncclCalloc(&comm, 1), res, fail);
+  comm->ginPluginIndex = comm->rmaPluginIndex = -1;
   for (int c = 0; c < MAXCHANNELS; c++) comm->channels[c].id = -1;
   NCCLCHECKGOTO(ncclCalloc(&comm->abortFlag, 1), res, fail);
   NCCLCHECKGOTO(ncclHggcHostCalloc((uint32_t**)&comm->abortFlagDev, 1, &(comm->pinnedMemUsed)), res, fail);
@@ -3086,6 +3095,7 @@ static ncclResult_t ncclCommInitChildComm(ncclComm_t comm, ncclComm_t* newcomm, 
     INFO(NCCL_INIT, "Rank %d has color with PCCL_SPLIT_NOCOLOR, not creating a new communicator", comm->rank);
   } else {
     NCCLCHECKGOTO(ncclCalloc(&childComm, 1), res, fail);
+    childComm->ginPluginIndex = childComm->rmaPluginIndex = -1;
     for (int c = 0; c < MAXCHANNELS; c++) childComm->channels[c].id = -1;
 
     // Set the shareResource field, this is used throughout the init and must be reset every time.
@@ -3392,6 +3402,9 @@ ncclResult_t pcclCommGetAsyncError(ncclComm_t comm, ncclResult_t *asyncError) {
   *asyncError = __atomic_load_n(&comm->asyncResult, __ATOMIC_ACQUIRE);
   if (*asyncError == ncclSuccess && comm->proxyState)
     *asyncError = __atomic_load_n(&comm->proxyState->asyncResult, __ATOMIC_ACQUIRE);
+
+  if (*asyncError == ncclSuccess)
+    *asyncError = __atomic_load_n(&comm->rmaState.rmaProxyState.asyncResult, __ATOMIC_ACQUIRE);
 
   /* Check gin status */
   if (*asyncError == ncclSuccess && comm->sharedRes && comm->sharedRes->ginState.connected) {

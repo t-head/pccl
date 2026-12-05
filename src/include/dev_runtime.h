@@ -12,6 +12,7 @@
 
 #include "pccl_internal.h"
 #include "pccl_device/core.h"
+#include "pccl_device/gin/gin_device_host_common.h" // pcclGinWindow_t
 #include "allocator.h"
 #include "bitops.h"
 #include "utils.h"
@@ -61,6 +62,7 @@ struct ncclDevrState {
 
   size_t granularity;         // hgMemGetAllocationGranularity
   bool ginEnabled;
+  bool rmaProxyEnabled;
   struct ncclDevrMemory* memHead;
   struct ncclDevrWindowSorted* winSorted;
   int winSortedCapacity, winSortedCount;
@@ -106,6 +108,9 @@ void freeDevCommRequirements(struct ncclDevCommRequirements* reqs);
 bool ncclDevrWindowIsMultiSegment(struct ncclDevrWindow* win);
 bool ncclDevrWindowHasSysmemSegment(struct ncclDevrWindow* win);
 bool pcclDevrWindowHasSameLsaOffset(struct ncclDevrWindow* win);
+
+// Get the RMA device window handle for a specific context
+ncclGinWindow_t ncclDevrGetRmaDevWin(struct ncclDevrWindow* winHost, int ctx);
 
 // Get the corresponding pointer in another lsa rank's symmetric memory window
 ncclResult_t ncclDevrGetLsaRankPtr(struct pcclComm* comm, struct ncclDevrWindow* winHost, size_t offset, int lsaRank, void** outPtr);
