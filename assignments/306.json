@@ -1,0 +1,25 @@
+{
+  "classification": {
+    "base_ref": "main",
+    "head_sha": "376ade241e63f49d2338a78c57122623047acb48",
+    "input_fingerprint": "9bf78535ec7db3279bbff345059f5dc593d6848394483415bc6a9a15bb7515f6",
+    "omitted_patches": [],
+    "pr_number": 306,
+    "proposal": {
+      "additional_modules": [
+        "device-api"
+      ],
+      "modules": [
+        "gin",
+        "memory"
+      ],
+      "reason": "- gin: Main functional change is a new host-RMA-over-GIN proxy path, implemented in src/rma/rma_proxy.cc + src/rma/rma_proxy_launch.cc + src/rma/rma_proxy_progress.cc, plus plugin/backend wiring in src/plugin/gin.cc and src/gin/gin_host_proxy.cc (separate RMA plugin/context, proxy progress, backend ctx unwrapping).\n- memory: src/include/alloc.h adds ncclHgMemHostAlloc and src/include/gdrwrap.h changes allocMemCPUAccessible/freeMemCPUAccessible to require HgMem when not using GDRCopy, changing allocation/free ownership and failure policy.\n- device-api: src/dev_runtime.cc and src/include/dev_runtime.h add per-context RMA window registration/handles (rmaHostWins/rmaDevWins, ncclDevrGetRmaDevWin), which changes window-level host/device contract used by RMA tasks."
+    },
+    "run_number": 295
+  },
+  "pending_run_id": 47510307803,
+  "reviewers": {
+    "gin": 333277982,
+    "memory": 341349555
+  }
+}
