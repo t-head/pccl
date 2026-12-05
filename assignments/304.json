@@ -1,0 +1,21 @@
+{
+  "classification": {
+    "base_ref": "main",
+    "head_sha": "1550693868979760d4c8bda59e8ab141cf41cb5a",
+    "input_fingerprint": "08fa8690cf2dcb1bc26b984231ebaa092e68eea06218345bd8fca66e58c43145",
+    "omitted_patches": [],
+    "pr_number": 304,
+    "proposal": {
+      "additional_modules": [],
+      "modules": [
+        "network"
+      ],
+      "reason": "src/net.cc changes ncclNetInit to gate EIC enablement on nccl_u2mm_init(), record dependency errors, fall back to other backends during auto-selection, and retain hard failures for explicit NET/EIC and bootstrap-net paths; this is the core transport/plugin-selection behavior change. src/init.cc only removes the old EIC/u2mm check as a caller-side move, and src/include/bootstrap.h adds a declaration used by this network decision path rather than introducing an independent bootstrap feature change."
+    },
+    "run_number": 288
+  },
+  "pending_run_id": 47504347859,
+  "reviewers": {
+    "network": 341355176
+  }
+}
