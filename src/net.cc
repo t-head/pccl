@@ -10,6 +10,7 @@
 #include "comm.h"
 #include "transport.h"
 #include "param.h"
+#include "u2mm.h"
 // #include "checks.h"
 
 #include <string.h>
@@ -117,6 +118,7 @@ enum {
 };
 
 static int ncclNetStates[3] = { ncclNetStateInit, ncclNetStateInit, ncclNetStateInit };
+static ncclResult_t ncclNetDependencyErrors[3] = { ncclSuccess, ncclSuccess, ncclSuccess };
 
 enum {
   netPluginLoadFailed  = -1,
@@ -145,6 +147,7 @@ static ncclResult_t ncclNetPluginUnload() {
   memset(&ncclNet_v5_as_v6, 0, sizeof(ncclNet_v5_as_v6));
   for (int i = 0; i < 3; i++) {
     ncclNetStates[i] = ncclNetStateInit;
+    ncclNetDependencyErrors[i] = ncclSuccess;
   }
   nccl_use_u2mm_host = nccl_use_u2mm_dev = 0;
   nccl_eic_gpu_offset = 0;
@@ -241,12 +244,26 @@ ncclResult_t ncclNetInit(ncclComm_t comm) {
       ncclNetStates[i] = ncclNetStateDisabled;
       if (ncclNets[i]->init(ncclDebugLogForPlugin) == ncclSuccess &&
           ncclNets[i]->devices(&ndev) == ncclSuccess && ndev > 0) {
-        ncclNetStates[i] = ncclNetStateEnabled;
+        if (ncclEicNet(ncclNets[i])) ncclNetDependencyErrors[i] = nccl_u2mm_init();
+        if (ncclNetDependencyErrors[i] == ncclSuccess) ncclNetStates[i] = ncclNetStateEnabled;
       }
+    }
+    if (ncclNetDependencyErrors[i] != ncclSuccess) {
+      if (netName || ncclParamBootstrapNetEnable()) {
+        WARN("NET/%s: u2mm initialization failed (%d); select an available PCCL_NET on all ranks",
+             ncclNets[i]->name, ncclNetDependencyErrors[i]);
+        ret = ncclNetDependencyErrors[i];
+        goto fail;
+      }
+      WARN("NET/%s: u2mm initialization failed (%d); trying another network. All ranks must use the same backend",
+           ncclNets[i]->name, ncclNetDependencyErrors[i]);
+      continue;
     }
     if (ncclNetStates[i] != ncclNetStateEnabled) continue;
 
     comm->ncclNet = ncclNets[i];
+    comm->useU2mmHost = ncclEicNet(comm->ncclNet) ? nccl_use_u2mm_host : 0;
+    comm->useU2mmDev = ncclEicNet(comm->ncclNet) ? nccl_use_u2mm_dev : 0;
     netPluginRefCount++;
     comm->netPluginRetained = true;
     goto exit;
@@ -254,6 +271,7 @@ ncclResult_t ncclNetInit(ncclComm_t comm) {
 
   WARN("Error: network %s not found.", netName ? netName : "");
   ret = ncclInvalidUsage;
+fail:
   if (netPluginRefCount == 0) NCCLCHECKIGNORE(ncclNetPluginUnload(), ret);
 exit:
   pthread_mutex_unlock(&netPluginLock);
