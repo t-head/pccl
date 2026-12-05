@@ -12,6 +12,8 @@
 #include "pccl_internal.h"
 #include "comm.h"
 
+int64_t ncclParamBootstrapNetEnable();
+
 struct ncclBootstrapHandle {
   uint64_t magic;
   union ncclSocketAddress addr;

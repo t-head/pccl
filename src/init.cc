@@ -649,11 +649,6 @@ static ncclResult_t commAlloc(ncclComm_t comm, ncclComm_t parentComm, int ndev, 
     NCCLCHECKIGNORE(ncclNetFinalize(comm), ret);
     return ret;
   }
-  if (ncclEicNet(comm->ncclNet)) {
-    NCCLCHECK(nccl_u2mm_init());
-    comm->useU2mmHost = nccl_use_u2mm_host;
-    comm->useU2mmDev = nccl_use_u2mm_dev;
-  }
   comm->hostDevComm.comm.stateMonitorLevel = ncclParamStateMonitorLevelFlag;
   // Initialize memory manager
   if (parentComm && parentComm->shareResources && parentComm->memManager) {
