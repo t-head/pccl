@@ -899,6 +899,7 @@ static ncclResult_t fillInfo(ncclComm_t comm, struct ncclPeerInfo* info, uint64_
   info->hostHash=getHostHash()+commHash;
   info->pidHash=getPidHash()+commHash;
   info->cuMemSupport = ncclCuMemEnable();
+  info->cuMemHostSupport = info->cuMemSupport && ncclCuMemHostEnable();
   HGGCCHECK(hggcGetDeviceProperties(&prop, comm->hggcDev));
   info->totalGlobalMem = ROUNDUP(prop.totalGlobalMem, (1L << 32));
   info->strideScale = 1;
@@ -1279,6 +1280,7 @@ static ncclResult_t initTransportsRank(ncclComm_t comm, ncclComm_t parent, uint6
   bool globalCrossNicSupport = true;
   bool globalCuMemGdrSupport = true;
   bool globalRmaPlatformSupport = true;
+  bool cuMemHostEnabled = true;
 #if PCCL_HGGC_VERSION >= PCCL_HGGC_DRIVER_VERSION(2, 2, 0)
   bool globalOkiEnable = false;
 #endif
@@ -1329,6 +1331,7 @@ static ncclResult_t initTransportsRank(ncclComm_t comm, ncclComm_t parent, uint6
     }
     if (comm->peerInfo[i].hostHash != comm->peerInfo[rank].hostHash) nNodes++;
     if (!comm->peerInfo[i].cuMemSupport) comm->cuMemSupport = 0;
+    cuMemHostEnabled &= comm->peerInfo[i].cuMemHostSupport;
     globalGinSupport &= (comm->peerInfo[i].supportedGinType == comm->sharedRes->ginState.ginType);
     globalCrossNicSupport &= comm->peerInfo[i].crossNicSupport;
     globalCuMemGdrSupport &= comm->peerInfo[i].cuMemGdrSupport;
@@ -1343,6 +1346,9 @@ static ncclResult_t initTransportsRank(ncclComm_t comm, ncclComm_t parent, uint6
       goto fail;
     }
   }
+
+  // Child communicators may share the proxy state, so only its owner initializes the agreed mode.
+  if (comm->sharedRes->owner == comm) comm->sharedRes->proxyState->cuMemHostEnabled = cuMemHostEnabled;
 
   // Compute intra ranks and minimum HGGC Compute capabilities of intra-node GPUs and all GPUs
   int intraRank0, intraRank, intraRanks, minCompCap, maxCompCap;
