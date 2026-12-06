@@ -1,0 +1,26 @@
+{
+  "classification": {
+    "base_ref": "main",
+    "head_sha": "ca7711cea7214a00339e0b1105362a85c4586fbc",
+    "input_fingerprint": "e79cc36ed00f08d38aaa32c6f8b513b24e9b6668a9c0a14c16f89378b9950fba",
+    "omitted_patches": [],
+    "pr_number": 307,
+    "proposal": {
+      "additional_modules": [
+        "tuning",
+        "enqueue"
+      ],
+      "modules": [
+        "scheduling",
+        "kernels"
+      ],
+      "reason": "- scheduling: `src/enqueue.cc` changes mixed-plan policy to place collective tasks before P2P and switches collective assignment to `head->nMaxChannels`, which directly changes rank-level channel-budget/ordering behavior and is the PR\u2019s core functional shift.\n- kernels: `src/include/devcomm.h` replaces `ncclDevWorkColl.nThreads` with `uint8_t nWarps` (plus fit assertion), and collective device kernels (`all_reduce.h`, `all_gather.h`, `reduce_scatter.h`, etc.) now derive threads from `nWarps*WARP_SIZE`, a substantive device work-contract/execution change.\n- tuning: `src/enqueue.cc` removes `USE_STATIC_LAUNCH_GRID` gating in `defaultGetAlgoInfo`, so built-in small-message channel/thread downscaling always applies, changing default tuning policy.\n- enqueue: `src/enqueue.cc` adds zero-count collective early return in `taskAppend` and validates/encodes `task->nThreads` into warps in `ncclTasksRegAndEnqueue`, changing host enqueue/dispatch behavior independently of formatting or tests."
+    },
+    "run_number": 296
+  },
+  "pending_run_id": 47660530341,
+  "reviewers": {
+    "kernels": 341349555,
+    "scheduling": 340491409
+  }
+}
