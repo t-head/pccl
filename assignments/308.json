@@ -1,0 +1,21 @@
+{
+  "classification": {
+    "base_ref": "main",
+    "head_sha": "dce795ff945b74128f67a4daa30616958de668b2",
+    "input_fingerprint": "50fa299a0096c32004a6aee0a57a95355866a222390f82dd9c19aaa0ff2a8d6e",
+    "omitted_patches": [],
+    "pr_number": 308,
+    "proposal": {
+      "additional_modules": [],
+      "modules": [
+        "ci"
+      ],
+      "reason": "The only substantive change is in `.github/xtest/requirements.txt`, bumping `filelock` from 4.2.10 to 4.3.0 for the test entry-point environment; this is CI runner/dependency environment maintenance, which falls under the `ci` module rather than library runtime modules."
+    },
+    "run_number": 297
+  },
+  "pending_run_id": 47696360948,
+  "reviewers": {
+    "ci": 333302477
+  }
+}
