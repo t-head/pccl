@@ -1,0 +1,21 @@
+{
+  "classification": {
+    "base_ref": "main",
+    "head_sha": "9154a811ba6bc894c867a877b5260a9035bfec6e",
+    "input_fingerprint": "73169313163c7b942d870abdc1f03a018837f04888141b34deb931dca9413f76",
+    "omitted_patches": [],
+    "pr_number": 311,
+    "proposal": {
+      "additional_modules": [],
+      "modules": [
+        "enqueue"
+      ],
+      "reason": "src/enqueue.cc in ncclLaunchPrepare changes mixed-plan launch sequencing by scheduling scheduleCollTasksToPlan before scheduleP2pTasksToPlan so collective work claims plan budget consistently across ranks with different P2P queues; this is core runtime plan construction/work-batch ordering owned by enqueue, not an independent AlltoAll/P2P channel-mapping policy change."
+    },
+    "run_number": 319
+  },
+  "pending_run_id": 47744721461,
+  "reviewers": {
+    "enqueue": 341355176
+  }
+}
