@@ -1,0 +1,21 @@
+{
+  "classification": {
+    "base_ref": "main",
+    "head_sha": "fc93fa2735ca8f3ba9a2031e74d9554599997cf1",
+    "input_fingerprint": "e6b225899758f632b00b8f4a621adc19cf91c4d41f324c5b496db4958d65fc96",
+    "omitted_patches": [],
+    "pr_number": 309,
+    "proposal": {
+      "additional_modules": [],
+      "modules": [
+        "enqueue"
+      ],
+      "reason": "src/enqueue.cc makes the core behavioral changes in host runtime planning: taskAppend now returns success for zero-count ordinary collectives before conversion/decomposition work, and ncclLaunchPrepare now schedules collective tasks before P2P when mixed queues exist so collective budget/ordering stays consistent across ranks; both are enqueue-owned launch/queue sequencing behavior rather than independent changes to another module\u2019s contract."
+    },
+    "run_number": 301
+  },
+  "pending_run_id": 47737849997,
+  "reviewers": {
+    "enqueue": 341349555
+  }
+}
