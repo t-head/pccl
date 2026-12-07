@@ -2496,7 +2496,9 @@ static ncclResult_t taskAppend(ncclComm_t comm, struct ncclInfo* info) {
 #ifndef KERNEL_LOOPBACK
     if (info->comm->nRanks == 1) {
       struct pcclHgtxInfo hgtxKernelInfo = pcclHgtxInfo(comm->hgtxMessage);
-      NCCLCHECK(ncclLaunchOneRank(info->recvbuff, info->sendbuff, info->count, opDev, info->datatype, info->stream));
+      if (info->count != 0) {
+        NCCLCHECK(ncclLaunchOneRank(info->recvbuff, info->sendbuff, info->count, opDev, info->datatype, info->stream));
+      }
       NCCLCHECK(ncclLaunchReset(info->comm));
       return ncclSuccess;
     }
@@ -2510,6 +2512,8 @@ static ncclResult_t taskAppend(ncclComm_t comm, struct ncclInfo* info) {
     // Capture state is needed before selecting the default kernel/CE path.
     ncclGroupCommJoin(comm, ncclGroupTaskTypeCollective);
     NCCLCHECK(ncclPlannerSetCapturingGraph(comm, info));
+    // Empty ranks still participate in GROUP launch barriers and stream tracking.
+    if (info->count == 0) return ncclSuccess;
     // Prefer explicit ZERO policy, then eligible large AllGather CE tasks.
     ncclSymRegType_t winRegType;
     NCCLCHECK(ncclGetSymRegType(sendWin, recvWin, &winRegType));
