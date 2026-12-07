@@ -1,0 +1,21 @@
+{
+  "classification": {
+    "base_ref": "main",
+    "head_sha": "23af8d17968a13aa216d75b746c8360cdecd5f30",
+    "input_fingerprint": "dfad5ee3f7c192e133d2e05e3ff3e8bc4e79f4d3132ba1a4fbe0f74264870dfc",
+    "omitted_patches": [],
+    "pr_number": 312,
+    "proposal": {
+      "additional_modules": [],
+      "modules": [
+        "workflow"
+      ],
+      "reason": ".github/skills/pccl-review-assignment/modules.json adds a new review-classification entry (`eic`) and rewrites module scope descriptions/exclusions for `network`, `gin`, and `memory`; this is module-catalog and review-routing policy maintenance owned by `workflow`, not a substantive implementation or contract change in runtime networking/memory code."
+    },
+    "run_number": 335
+  },
+  "pending_run_id": 47772202225,
+  "reviewers": {
+    "workflow": 341355176
+  }
+}
