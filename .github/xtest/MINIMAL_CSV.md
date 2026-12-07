@@ -117,7 +117,19 @@ and intentionally remains present when `NCCL_IB_DISABLE=1`.
 - `validation_summary`: command success plus a successful validation summary.
 - `performance`: the above plus a valid performance table and `metrics.csv`.
   There is no baseline, bandwidth, latency or sample-stability gate.
-- A single-node failure does not prevent later Cases from running.
+- Daily grouping caps single-node 810E `postsil_daily` AllToAll Cases at **180 seconds**.
+  Only generated group CSVs containing a capped Case have a trailing
+  `timeout_cap_seconds` column. A blank or absent cap inherits the Suite timeout;
+  a cap can shorten but never extend it. This is the outer process deadline,
+  independent of `run_test.py`'s inner timer. It does not change the benchmark
+  command, PR sanity bundles, Pod grouping or daily/weekly queue budgets.
+- An ordinary single-node failure does not stop later Cases. After a timeout or
+  cancellation, the runner also terminates any live processes in the Case's
+  POSIX session, including a subgroup created by `run_test.py`. Passing Cases
+  do not scan the process table. If local cleanup cannot be confirmed, the
+  runner retains the original failure and marks the rest of the group `NOT_RUN`.
+  This session check is not a cgroup and does not cover a program that starts
+  a separate session with `setsid()`.
 - Multi-node commands run only on the master. After a multi-node Case does not
   pass, the runner cleans its per-execution-group cgroup on every worker. It
   continues only when the Case was not cancelled and every worker confirms
