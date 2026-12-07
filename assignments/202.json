@@ -1,0 +1,21 @@
+{
+  "classification": {
+    "base_ref": "main",
+    "head_sha": "5ffe37c3ee9f084aa3b863f1ade24873819d9ed1",
+    "input_fingerprint": "7e65938831261f28007e854047698ba2e788945ff11dbab5982588ea3fed14e1",
+    "omitted_patches": [],
+    "pr_number": 202,
+    "proposal": {
+      "additional_modules": [],
+      "modules": [
+        "scheduling"
+      ],
+      "reason": "src/enqueue.cc changes P2P host-side partitioning/channel use logic in `getP2pChunkSize` (new threshold/factor gating, per-channel tile rounding, and occupancy check requiring exactly one chunk per available channel) and batch-cap selection in `getP2pSwitchMaxWorkPerBatch`; these are channel-budget/rounding and per-peer parallelism policies owned by scheduling, not independent enqueue-runtime or tuning-contract changes."
+    },
+    "run_number": 363
+  },
+  "pending_run_id": 47825435510,
+  "reviewers": {
+    "scheduling": 341355176
+  }
+}
