@@ -379,21 +379,33 @@ def _stop_group(process, grace=0.5):
 
 
 def _live_session_pids(sid):
-    # ps sees the pod's PID namespace. Zombies cannot run or hold devices.
-    # BSD ps does not expose the numeric session ID.
+    # Linux can report a zombie thread-group leader while a sibling thread
+    # still holds devices. Inspect each thread, but signal each process only once.
     linux = sys.platform.startswith("linux")
-    columns = "pid=,stat=,sid=" if linux else "pid=,stat="
-    output = subprocess.check_output(["/bin/ps", "-A", "-o", columns], text=True, timeout=1)
+    args = ["-A", "-L", "-o", "pid=,state=,sid="] if linux else ["-A", "-o", "pid=,stat="]
+    output = subprocess.check_output(["/bin/ps", *args], text=True, timeout=1)
+    if not output.strip():  # ps itself should be visible.
+        raise ValueError("Empty process snapshot; cannot confirm Case cleanup")
     members = set()
     for line in output.splitlines():
-        pid, state, *session = line.split()
-        if state.startswith("Z"):
+        fields = line.split()
+        if not fields:
+            continue
+        if (len(fields) != (3 if linux else 2) or not fields[0].isdecimal() or int(fields[0]) < 1
+                or not fields[1][0].isalpha()
+                or (linux and (len(fields[1]) != 1 or not fields[2].isdecimal()))):
+            raise ValueError(f"Malformed process snapshot row: {line!r}")
+        pid = int(fields[0])
+        if fields[1].startswith("Z"):
             continue
         try:
-            if (int(session[0]) if linux else os.getsid(int(pid))) == sid:
-                members.add(int(pid))
+            # BSD ps does not expose a numeric session ID. A process can exit
+            # during lookup; other errors leave session membership unknown.
+            member_sid = int(fields[2]) if linux else os.getsid(pid)
         except ProcessLookupError:
             continue
+        if member_sid == sid:
+            members.add(pid)
     return members
 
 
@@ -419,14 +431,22 @@ def _stop_local_session(sid):
     # benchmark running. Its unreaped shell pins the SID throughout recovery.
     start = time.monotonic()
     notified = set()
+    signal_errors = {}
     while members := _live_session_pids(sid):
         elapsed = time.monotonic() - start
         if elapsed >= 3:
-            raise OSError(f"Live processes remain in Case session {sid}: {sorted(members)}")
+            errors = "; ".join(f"PID {pid}: {signal_errors[pid]}" for pid in sorted(members & signal_errors.keys()))
+            raise OSError(f"Live processes remain in Case session {sid}: {sorted(members)}"
+                          + (f" ({errors})" if errors else ""))
         force = elapsed >= 0.5
         for pid in (members if force else members - notified):
-            _signal_session_member(sid, pid, signal.SIGKILL if force else signal.SIGTERM)
-        notified.update(members)
+            try:
+                _signal_session_member(sid, pid, signal.SIGKILL if force else signal.SIGTERM)
+            except OSError as error:
+                signal_errors[pid] = str(error)
+            else:
+                notified.add(pid)
+                signal_errors.pop(pid, None)
         time.sleep(0.05)
 
 
@@ -534,6 +554,7 @@ def run_case(case, runtime, interrupted):
     started = time.monotonic()
     process = None
     return_code = None
+    row = None
     try:
         bindings = {"test_root": str(runtime["test_root"]), "binary_dir": str(runtime["binary_dir"]),
                     "result_dir": str(directory),
@@ -622,15 +643,19 @@ def run_case(case, runtime, interrupted):
         if process is not None:
             try:
                 try:
-                    if suite["nodes"] == 1 and row["status"] in ("TIMEOUT", "CANCELLED"):
+                    if suite["nodes"] == 1 and process.returncode is None and (
+                            row is None or row["status"] in ("TIMEOUT", "CANCELLED")):
                         _stop_local_session(process.pid)
                 finally:
                     residual = _stop_group(process)
-                if residual and row["status"] == "PASSED":
-                    row = _result_row(case, "FAILED", started, return_code=return_code,
-                                      error="Command left residual local processes")
-            except (OSError, ValueError, subprocess.SubprocessError) as error:
-                if suite["nodes"] == 1:
+            except Exception as error:
+                if row is None:
+                    # An unexpected execution error is already unwinding. Report
+                    # secondary cleanup diagnostics without replacing its traceback.
+                    print(f"Case process cleanup also failed: {error}", file=sys.stderr)
+                elif not isinstance(error, (OSError, ValueError, subprocess.SubprocessError)):
+                    raise
+                elif suite["nodes"] == 1:
                     runtime["local_cleanup_error"] = f"Single-node process cleanup not confirmed: {error}"
                     row["error"] = "; ".join(filter(None, [row["error"], runtime["local_cleanup_error"]]))
                     if row["status"] == "PASSED":
@@ -638,8 +663,14 @@ def run_case(case, runtime, interrupted):
                 elif row["status"] == "PASSED":
                     row = _result_row(case, "FAILED", started, return_code=return_code,
                                       error=f"Process cleanup failed: {error}")
-        row["raw_log"] = "raw.log" if log_path.is_file() else ""
-        _write_json(directory / "result.json", row)
+            else:
+                if residual and row is not None and row["status"] == "PASSED":
+                    row = _result_row(case, "FAILED", started, return_code=return_code,
+                                      error="Command left residual local processes")
+    # An unexpected exception propagates past this point: never publish a
+    # placeholder result or hide the original failure with a write error.
+    row["raw_log"] = "raw.log" if log_path.is_file() else ""
+    _write_json(directory / "result.json", row)
     return row
 
 
