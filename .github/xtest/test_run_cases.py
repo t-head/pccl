@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import csv
+import io
 import json
 import os
 from pathlib import Path
@@ -468,6 +469,108 @@ class CsvRunnerTests(unittest.TestCase):
         self.assertIn('Case exceeded', rows[0]['error'])
         self.assertIn('no process snapshot', rows[0]['error'])
         self.assertIn('not confirmed', rows[1]['error'])
+
+    def test_linux_snapshot_counts_live_threads_by_process(self):
+        snapshot = "2 I 0\n\n 41 Z 41\n 41 S 41\n 41 R 41\n 42 Z 41\n 43 S 43\n"
+        with mock.patch.object(sys, 'platform', 'linux'), \
+                mock.patch.object(subprocess, 'check_output', return_value=snapshot) as ps:
+            self.assertEqual(run_cases._live_session_pids(41), {41})
+            ps.assert_called_once_with(['/bin/ps', '-A', '-L', '-o', 'pid=,state=,sid='], text=True, timeout=1)
+            ps.return_value = "41 Z 41\n1 S 1\n"
+            self.assertEqual(run_cases._live_session_pids(41), set())
+            for malformed in ('  ', '41', '41 Z', 'missing S 41', '0 S 41', '41 S -', '41 0 41', '41 Z 41 extra'):
+                ps.return_value = malformed
+                with self.subTest(snapshot=malformed), self.assertRaisesRegex(ValueError, 'process snapshot'):
+                    run_cases._live_session_pids(41)
+
+    def test_bsd_session_lookup_only_ignores_processes_that_disappeared(self):
+        with mock.patch.object(sys, 'platform', 'darwin'), \
+                mock.patch.object(subprocess, 'check_output', return_value='10 Ss\n11 S\n12 Z+\n'), \
+                mock.patch.object(os, 'getsid', side_effect=[ProcessLookupError(), 9]) as getsid:
+            self.assertEqual(run_cases._live_session_pids(9), {11})
+            self.assertEqual(getsid.call_count, 2)
+            getsid.side_effect = PermissionError('membership unknown')
+            with self.assertRaisesRegex(PermissionError, 'membership unknown'):
+                run_cases._live_session_pids(9)
+
+    def test_one_denied_signal_does_not_skip_peers_or_confirm_cleanup(self):
+        def signal_member(sid, pid, sig):
+            if pid == 41:
+                raise PermissionError('signal denied')
+
+        with mock.patch.object(run_cases, '_live_session_pids', return_value={41, 42}) as scan, \
+                mock.patch.object(run_cases, '_signal_session_member', side_effect=signal_member) as send, \
+                mock.patch.object(run_cases.time, 'monotonic', side_effect=[0, 0, 0.1, 0.6, 3]), \
+                mock.patch.object(run_cases.time, 'sleep'):
+            with self.assertRaisesRegex(OSError, 'PID 41: signal denied'):
+                run_cases._stop_local_session(40)
+            self.assertCountEqual(send.call_args_list, [mock.call(40, 41, signal.SIGTERM)] * 2 + [
+                mock.call(40, 42, signal.SIGTERM), mock.call(40, 41, signal.SIGKILL), mock.call(40, 42, signal.SIGKILL)])
+            self.assertEqual(scan.call_count, 4)
+
+        with mock.patch.object(run_cases, '_live_session_pids', side_effect=[{41, 42}, set()]), \
+                mock.patch.object(run_cases, '_signal_session_member', side_effect=signal_member), \
+                mock.patch.object(run_cases.time, 'sleep'):
+            run_cases._stop_local_session(40)  # A fresh snapshot confirmed both exited.
+
+    def test_unexpected_error_before_launch_is_not_replaced_by_a_result(self):
+        failure = KeyError('stage failed')
+        with mock.patch.object(run_cases, '_stage_work', side_effect=failure), self.assertRaises(KeyError) as cm:
+            self.execute(self.inputs([{'cmd': 'true'}]))
+        self.assertIs(cm.exception, failure)
+        self.assertFalse((self.root / 'output-1/plan/suite/case_0/result.json').exists())
+
+    def test_unexpected_wait_error_is_preserved_after_cleanup(self):
+        failure = KeyError('wait failed')
+        for secondary in (None, OSError('reap failed')):
+            with self.subTest(secondary=secondary), mock.patch.object(subprocess, 'Popen') as popen, \
+                    mock.patch.object(run_cases, '_stop_local_session') as session, \
+                    mock.patch.object(run_cases, '_stop_group', side_effect=secondary) as group, \
+                    mock.patch.object(sys, 'stderr', new_callable=io.StringIO) as diagnostics:
+                child = popen.return_value
+                child.pid, child.returncode = 40, None
+                child.wait.side_effect = failure
+                with self.assertRaises(KeyError) as cm:
+                    self.execute(self.inputs([{'cmd': 'true'}]))
+                self.assertIs(cm.exception, failure)
+                session.assert_called_once_with(40)
+                group.assert_called_once_with(child)
+                if secondary:
+                    self.assertIn('reap failed', diagnostics.getvalue())
+                directory = self.root / f'output-{self.output_number}/plan/suite/case_0'
+                self.assertTrue((directory / 'raw.log').exists())
+                self.assertFalse((directory / 'result.json').exists())
+
+    @unittest.skipUnless(sys.platform.startswith('linux'), 'requires Linux thread state in procfs')
+    def test_timed_out_zombie_leader_with_live_worker_releases_lock(self):
+        lock = self.root / 'worker.lock'
+        (self.runner / 'run_test.py').write_text(
+            'import ctypes, fcntl, os, signal, sys, threading, time\n'
+            f'path = {str(lock)!r}\n'
+            'if "--check" in sys.argv:\n'
+            '    fcntl.flock(open(path, "a"), fcntl.LOCK_EX | fcntl.LOCK_NB)\n'
+            '    sys.exit(0)\n'
+            'os.setpgrp()\n'
+            'signal.signal(signal.SIGTERM, signal.SIG_IGN)\n'
+            'def worker():\n'
+            '    with open(path, "a") as f:\n'
+            '        fcntl.flock(f, fcntl.LOCK_EX)\n'
+            '        for _ in range(200):\n'
+            '            with open("/proc/self/stat") as stat:\n'
+            '                if stat.read().rsplit(") ", 1)[1].startswith("Z "):\n'
+            '                    print("zombie leader; worker holds lock", flush=True)\n'
+            '                    break\n'
+            '            time.sleep(0.01)\n'
+            '        time.sleep(10)\n'
+            '    os._exit(1)\n'
+            'threading.Thread(target=worker).start()\n'
+            'ctypes.CDLL(None).pthread_exit(None)\n')
+        rows = self.execute(self.inputs([{'cmd': 'python3 run_test.py; :', 'timeout_cap_seconds': 3},
+                                         {'cmd': 'python3 run_test.py --check'}]))
+        self.assertIn('zombie leader; worker holds lock',
+                      (self.root / 'output-1/plan/suite/case_0/raw.log').read_text())
+        self.assertEqual([row['status'] for row in rows], ['TIMEOUT', 'PASSED'])
+        self.assertEqual(rows[0]['error'], 'Case exceeded 3 seconds')
 
     def test_passing_case_does_not_scan_sessions(self):
         with mock.patch.object(run_cases, '_live_session_pids') as scan:
