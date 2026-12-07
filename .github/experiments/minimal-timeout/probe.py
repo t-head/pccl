@@ -12,6 +12,7 @@ from pathlib import Path
 import re
 import shutil
 import signal
+import subprocess
 import sys
 import time
 
@@ -116,53 +117,194 @@ def allocation():
     return indices
 
 
-def hold(root):
-    indices = allocation()
-    os.setpgrp()
-    signal.signal(signal.SIGTERM, signal.SIG_IGN)
-    pid = os.getpid()
-    require(os.getpgrp() == pid != os.getsid(0), "Did not enter a separate subgroup")
+def pci(value):
+    m = re.fullmatch(
+        r"([a-f0-9]{4,8}):([a-f0-9]{2}):([a-f0-9]{2})\.([0-7])", value.strip().lower()
+    )
+    require(m, f"Invalid PCI address: {value!r}")
+    domain, bus, device, function = (int(x, 16) for x in m.groups())
+    return f"{domain:04x}:{bus:02x}:{device:02x}.{function:x}"
+
+
+def ctypes_check(buses):
+    # Same library and runtime entry points as the original 999, in a separate process.
     lib = C.CDLL("libhggc_wrapper.so")
-    size = 65536
 
     def call(name, *args):
         rc = getattr(lib, name)(*args)
         require(rc == 0, f"{name} returned {rc}")
 
-    refs = []
-    buses = []
     n = C.c_int()
     call("hggcGetDeviceCount", C.byref(n))
-    require(n.value == 2, "HGGC device count is not two")
+    require(n.value == 2, "ctypes count != 2")
+    for i, expected in enumerate(buses):
+        name = C.create_string_buffer(64)
+        call("hggcDeviceGetPCIBusId", name, C.c_int(64), C.c_int(i))
+        require(
+            pci(name.value.decode("ascii")) == expected,
+            "ctypes mapping differs from SMI",
+        )
+        call("hggcSetDevice", C.c_int(i))
+        ptr = C.c_void_p()
+        call("hggcMalloc", C.byref(ptr), C.c_size_t(65536))
+        call("hggcMemset", ptr, C.c_int(7), C.c_size_t(65536))
+        call("hggcDeviceSynchronize")
+        call("hggcFree", ptr)
+    print("CTYPES_READY", flush=True)
+
+
+def preflight(root):
+    env = run_cases._expand_environment(
+        run_cases._environment_file(TOOLS / "test_lists/envs/op_perf.env"),
+        dict(os.environ),
+        {
+            "test_root": os.environ["PROBE_TEST_ROOT"],
+            "binary_dir": str(Path(os.environ["PROBE_BINARY"]).parent),
+        },
+    )
+    indices = run_cases._allocated_devices(env)
+    require(len(indices) == 2, "Expected a two-device allocation")
+    env["HGGC_VISIBLE_DEVICES"] = ",".join(map(str, indices))
+    env["LD_LIBRARY_PATH"] = (
+        os.environ["PROBE_TEST_ROOT"] + "/lib:" + env.get("LD_LIBRARY_PATH", "")
+    )
+    report = {
+        "allocated": indices,
+        "smi": "not_run",
+        "native": "not_run",
+        "ctypes": "not_run",
+    }
+
+    def run(stage, cmd):
+        try:
+            cp = subprocess.run(
+                cmd, env=env, text=True, capture_output=True, timeout=25
+            )
+            (root / (stage + ".log")).write_text(cp.stdout + cp.stderr)
+            require(
+                cp.returncode == 0,
+                f"{stage} rc={cp.returncode}: {(cp.stdout + cp.stderr)[-420:]}",
+            )
+            return cp.stdout
+        except Exception as e:
+            report[stage] = "failed"
+            report[stage + "_error"] = str(e)
+            raise
+
+    # Keep diagnostics on the private run mount; do not dump the worker environment.
+    with (root / "runtime-libraries.log").open("w") as logfile:
+        for binary in (os.environ["PROBE_NATIVE"], os.environ["PROBE_BINARY"]):
+            try:
+                details = subprocess.run(
+                    ["ldd", binary], env=env, text=True, capture_output=True, timeout=8
+                )
+                print(Path(binary).name, file=logfile)
+                for line in details.stdout.splitlines():
+                    if any(
+                        word in line
+                        for word in ("libhgg", "libhg_", "libpccl", "not found")
+                    ):
+                        print(line.strip(), file=logfile)
+            except (OSError, subprocess.TimeoutExpired) as e:
+                print(type(e).__name__, file=logfile)
+    try:
+        text = run(
+            "smi",
+            [
+                "ppu-smi",
+                "--query-ppu=index,pci.bus_id,name,driver_version",
+                "--format=csv,noheader",
+            ],
+        )
+        entries = {
+            int(i.strip()): (pci(b), name.strip(), driver.strip())
+            for i, b, name, driver in csv.reader(text.splitlines())
+        }
+        buses = [entries[i][0] for i in indices]
+        require(
+            len(set(buses)) == 2 and all("810E" in entries[i][1] for i in indices),
+            "SMI disagrees with 810E allocation",
+        )
+        report.update(smi="passed", bdf=buses, driver=[entries[i][2] for i in indices])
+        try:
+            native = run("native", [os.environ["PROBE_NATIVE"], "probe", *buses])
+            require(
+                "PROBE_READY " in native, "Native probe did not allocate on both PPUs"
+            )
+            report["native"] = "passed"
+        except (OSError, RuntimeError, subprocess.TimeoutExpired) as e:
+            report.update(native="failed", native_error=str(e))
+        try:
+            output = run("ctypes", [sys.executable, __file__, "ctypes", *buses])
+            require("CTYPES_READY" in output, "ctypes probe did not finish")
+            report["ctypes"] = "passed"
+        except (OSError, RuntimeError, subprocess.TimeoutExpired) as e:
+            report.update(ctypes="failed", ctypes_error=str(e))
+        # ctypes is a diagnostic comparator; the 180-second Case owns the SDK-linked native child.
+        require(
+            report["native"] == "passed",
+            "SDK-linked device access failed; no timeout or collective test will be started",
+        )
+    except Exception as e:
+        if report["smi"] == "not_run":
+            report["smi"] = "failed"
+        report["preflight_error"] = str(e)
+        raise
+    finally:
+        (root / "preflight.json").write_text(json.dumps(report, indent=2) + "\n")
+        print(
+            "Device preflight:",
+            report["smi"],
+            report["native"],
+            report["ctypes"],
+            flush=True,
+        )
+
+
+def hold(root):
+    indices = allocation()
+    pre = json.loads((root / "preflight.json").read_text())
+    require(
+        pre["native"] == "passed" and indices == pre["allocated"], "Invalid preflight"
+    )
+    buses = pre["bdf"]
+    os.setpgrp()
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    pid = os.getpid()
+    require(os.getpgrp() == pid != os.getsid(0), "Missing separate subgroup")
     with (root / "holder.lock").open("x") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        for i in range(2):
-            call("hggcSetDevice", C.c_int(i))
-            address = C.c_void_p()
-            call("hggcMalloc", C.byref(address), C.c_size_t(size))
-            require(bool(address.value), "Null device allocation")
-            refs.append(address)
-            call("hggcMemset", address, C.c_int(7), C.c_size_t(size))
-            call("hggcDeviceSynchronize")
-            name = C.create_string_buffer(64)
-            call("hggcDeviceGetPCIBusId", name, C.c_int(64), C.c_int(i))
-            buses.append(name.value.decode("ascii").lower())
-        require(len(set(buses)) == 2, "Duplicate PCI bus ID")
-        state, start = proc_identity(pid)
+        child = subprocess.Popen(
+            [os.environ["PROBE_NATIVE"], "hold", *buses],
+            stdout=subprocess.PIPE,
+            text=True,
+        )
+        require(os.getpgid(child.pid) == pid, "Native holder in unexpected group")
+        native_start = proc_identity(child.pid)[1]
+        for line in child.stdout:
+            if line.startswith("PROBE_READY "):
+                break
+        else:
+            raise RuntimeError("Native holder did not reach device allocation")
+        require(
+            [pci(b) for b in line.split()[1:]] == buses, "Native holder mapping changed"
+        )
         proof = {
             "pid": pid,
-            "start": start,
+            "start": proc_identity(pid)[1],
             "pgid": os.getpgrp(),
             "sid": os.getsid(0),
             "devices": indices,
             "bdf": buses,
-            "bytes_per_device": size,
+            "native_pid": child.pid,
+            "native_start": native_start,
+            "bytes_per_device": 65536,
             "ready_at": time.monotonic(),
         }
         (root / "holder.json").write_text(json.dumps(proof))
-        print("Holder ready on two devices", flush=True)
-        time.sleep(230)  # finite backstop even if the candidate were broken
-        raise RuntimeError("Holder survived the 180-second cap")
+        print("Native contexts and allocations ready on both PPUs", flush=True)
+        child.wait()
+        raise RuntimeError("Holder finished without outer cleanup")
 
 
 def guard(root):
@@ -170,6 +312,11 @@ def guard(root):
     require(h["devices"] == allocation(), "Allocation changed")
     state, tick = proc_identity(h["pid"])
     require(tick != h["start"] or state in ("Z", "X"), "Original holder is still live")
+    native_state, native_tick = proc_identity(h["native_pid"])
+    require(
+        native_tick != h["native_start"] or native_state in ("Z", "X"),
+        "Native allocation owner is still live",
+    )
     with (root / "holder.lock").open("r") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         binary = Path(os.environ["PROBE_BINARY"]).resolve()
@@ -182,6 +329,7 @@ def guard(root):
             json.dumps(
                 {
                     "old_pid_state": state,
+                    "native_pid_no_longer_live": True,
                     "old_start_tick": tick,
                     "checked_at": time.monotonic(),
                     "lock_reacquired": True,
@@ -209,6 +357,7 @@ def gate(root):
     g = json.loads((root / "guard.json").read_text())
     require(
         g["lock_reacquired"]
+        and g["native_pid_no_longer_live"]
         and g["checked_at"] > h["ready_at"]
         and h["pgid"] == h["pid"] != h["sid"],
         "Missing recovery evidence",
@@ -238,6 +387,8 @@ def gate(root):
     )
     report = {
         "result": "PASS",
+        "native_pid_no_longer_live": g["native_pid_no_longer_live"],
+        "ctypes_preflight": json.loads((root / "preflight.json").read_text())["ctypes"],
         "executor_revision": os.environ["PROBE_HEAD"],
         "binary_archive_sha256": os.environ["ARCHIVE_SHA"],
         "holder_deadline_seconds": 180,
@@ -257,7 +408,9 @@ if __name__ == "__main__":
     mode = sys.argv[1]
     if mode == "prepare":
         prepare(Path(sys.argv[2]))
+    elif mode == "ctypes":
+        ctypes_check(sys.argv[2:])
     else:
-        {"hold": hold, "guard": guard, "gate": gate}[mode](
+        {"hold": hold, "guard": guard, "gate": gate, "preflight": preflight}[mode](
             Path(os.environ["PROBE_EVIDENCE"])
         )

@@ -37,6 +37,12 @@ jobs:
           node_selector: board-type=OAM-810E,nic-type=eic
           timeout_minutes: 1440
           cleanup_policy: always
+          # Match the production single-node daily worker, not the CPU controller.
+          container_options: |
+            privileged: true
+            host_network: true
+            dns_policy: ClusterFirstWithHostNet
+          host_volumes: /dev/infiniband:/dev/infiniband
           command: |
             set -euo pipefail
             timeout -k 15s 10m bash /workspace/source/pccl/.github/experiments/minimal-timeout/worker.sh '${{ github.sha }}' '${{ github.run_id }}' '${{ github.run_attempt }}'

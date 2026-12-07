@@ -24,12 +24,26 @@ export PROBE_BINARY="$scratch/build/pccl_build/multi_process/alltoall_perf"
 test -x "$PROBE_BINARY"
 # shellcheck disable=SC1091
 source /usr/local/PPU_SDK/envsetup.sh
+export HPN_SDK_URL=https://zone-ci.oss-cn-hangzhou.aliyuncs.com/hpn-sdk/2.1.3/hpnsdk2.1.3-ubuntu2404-202611121836-x86_64.bin
+bash pccl/.github/workflows/scripts/install_hpn_sdk.sh > "$PROBE_EVIDENCE/hpn.log" 2>&1
+ulimit -l unlimited
+ulimit -s 65536
 unset PCCL_PATH
 iface=$(awk '$2 == "00000000" {print $1; exit}' /proc/net/route)
 test -n "$iface"
 export NCCL_SOCKET_IFNAME="$iface" OMPI_MCA_oob_tcp_if_include="$iface" OMPI_MCA_btl_tcp_if_include="$iface"
 export PCCL_ALGO=Ring PCCL_PROTO=Simple HWLOC_COMPONENTS=-gl OMPI_MCA_orte_keep_fqdn_hostnames=1
 sha256sum --check candidate.sha256
+export PROBE_NATIVE="$scratch/native-probe" PROBE_TEST_ROOT="$scratch/build"
+# The release image exposes HGGC headers and wrappers in the SDK root used by PCCL builds.
+for sdk in "${PPU_SDK:-}" "${PPU_HOME:-}/PPU_SDK" /usr/local/PPU_SDK/PPU_SDK /usr/local/PPU_SDK; do
+  if [[ -f "$sdk/include/hggc_runtime.h" && -f "$sdk/lib/libhggc_wrapper.so" ]]; then break; fi
+done
+test -f "$sdk/include/hggc_runtime.h" && test -f "$sdk/lib/libhggc_wrapper.so" || { echo 'HGGC headers or wrapper missing'; exit 1; }
+c++ -std=c++17 -O1 -I"$sdk/include" pccl/.github/experiments/minimal-timeout/device_probe.cc \
+  -L"$sdk/lib" -Wl,-rpath,"$sdk/lib" -lhggc_wrapper -lhg_wrapper -pthread -o "$PROBE_NATIVE" \
+  > "$PROBE_EVIDENCE/compile.log" 2>&1 || { head -40 "$PROBE_EVIDENCE/compile.log"; exit 1; }
+python3 -B "$PROBE_SCRIPT" preflight
 rc=0
 python3 -B "$xtest/run_cases.py" --input prepared/groups/g001 --profile standard --map-nvidia-devices \
   --test-root "$scratch/build" --binary-dir "$(dirname "$PROBE_BINARY")" --build-record "$scratch/archive/output_standard.build.json" \
