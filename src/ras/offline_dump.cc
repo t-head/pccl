@@ -273,7 +273,7 @@ static bool parseCommDumpFile(FILE* f, offlineRank* out, uint64_t* commHash, int
     }
 
     // Peer-connect lines (and kernel work lines) start with a digit; the
-    // kernel work lines ("0: work nThreads:...") match nothing below.  A
+    // kernel work lines ("0: work nWarps:...") match nothing below.  A
     // numeric line that parses as neither invalidates curPeer so a later
     // stray step line cannot attach to the previous peer.
     if (*p >= '0' && *p <= '9') {

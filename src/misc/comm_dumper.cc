@@ -94,7 +94,7 @@ ncclResult_t dumpCollWorkToFile(FILE* file, struct ncclDevWorkColl* work, uint16
 
   const char* indentStr = getIndentStr(indentLevel);
   fprintf(file, "%s%d: ", indentStr, index);
-  fprintf(file, "work nThreads:%d ", work->nThreads);
+  fprintf(file, "work nWarps:%d ", work->nWarps);
   fprintf(file, "sendRegUsed:%d, recvRegUsed:%d sendbuff %p recvbuff %p ",
     work->sendRegUsed, work->recvRegUsed, work->sendbuff, work->recvbuff);
   fprintf(file, "coll, count:%ld, lastChunkSize:%ld, root:%d, startChannelId:%d, nChannels:%d, commNChannels:%d, ",
@@ -500,8 +500,8 @@ ncclResult_t dumpRawComm(ncclComm_t comm, char* commDumpRawFile, pcclCommDumpMas
   char* recvbuffDump = NULL;
   struct ncclKernelComm devCommDump;
   constexpr int dumpProtoNum = 3;
-  // Revision 2: removing collTree changes channel field offsets despite the fixed 512-byte size.
-  const uint64_t commDumpVersion = (static_cast<uint64_t>(PCCL_VERSION_CODE) << 32) | 0x00000002;
+  // Revision 3: collective work stores an 8-bit warp count in place of the 16-bit thread count.
+  const uint64_t commDumpVersion = (static_cast<uint64_t>(PCCL_VERSION_CODE) << 32) | 0x00000003;
 
   hggcEitInterface& hggcEit = hggcEitInterface::getInstance();
 
