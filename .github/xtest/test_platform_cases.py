@@ -196,6 +196,31 @@ class PlatformCasesTests(unittest.TestCase):
             self.assertEqual(selectors["oam810e_eic"], "board-type=OAM-810E,nic-type=eic")
             self.assertEqual(selectors["m890p"], "board-type=ZW-M890P,nic-type=cx8")
 
+    def test_daily_810e_alltoall_cap_survives_grouping_without_changing_case_keys_or_suites(self):
+        raw = self.bundle("postsil_daily_shm")
+        eic = platform_cases.apply_platform(raw, platform_cases.load_platform("oam810e_eic"))
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            bundle = generate_cases.combine_bundles([raw, eic])
+            generate_cases.write_bundle(bundle, root / "input", DEFINITIONS / "envs")
+            plan = group_cases.build_plan(root / "input", 500, allowed_nodes=(1,))
+            group_cases.write_plan(plan, root / "groups", root / "input")
+            caps = []
+            for group in plan["groups"]:
+                path = root / "groups" / group["id"]
+                rows = run_cases.load_inputs(path, group["profile"])["cases"]
+                self.assertEqual([r["name"] for r in rows], [r["name"] for r in group["cases"]])
+                for row in rows:
+                    # Independently select by the benchmark operation, not the Case name.
+                    args = shlex.split(row["cmd"])
+                    is_target = (group["platform"] == "oam810e_eic" and "--op" in args
+                                 and args[args.index("--op") + 1] == "alltoall_perf")
+                    self.assertEqual(row.get("timeout_cap_seconds"), 180 if is_target else None)
+                    self.assertEqual(row["suite_spec"]["timeout"], 3600)
+                    if is_target:
+                        caps.append(row["name"])
+            self.assertEqual(len(set(caps)), 60)
+
     def test_exclusions_retain_each_platform(self):
         raw = [self.bundle("op_perf_shm", "smoke")]
         converted = platform_cases.apply_platforms(

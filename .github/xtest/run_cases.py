@@ -147,6 +147,7 @@ SAFE_BINDING = re.compile(r"[A-Za-z0-9_./:+%@^,=-]+\Z")
 SUMMARY = re.compile(r"^#\s*Out of bounds values\s*:\s*0\s+OK\s*$", re.M)
 SUITE_FIELDS = ["plan", "suite", "nodes", "cards_per_node", "timeout", "env"]
 CASE_FIELDS = ["plan", "suite", "name", "check", "cmd"]
+CAPPED_CASE_FIELDS = [*CASE_FIELDS, "timeout_cap_seconds"]
 CHECKS = {"exit_code", "validation_summary", "performance"}
 RESULT_FIELDS = ["plan", "suite", "name", "check", "status", "return_code",
                  "duration_seconds", "error", "raw_log"]
@@ -154,10 +155,10 @@ METRIC_FIELDS = ["size", "count", "type", "redop", "root", "placement", "time_ki
                  "time", "algbw", "busbw", "wrong", "source_line"]
 
 
-def _read_csv(path, fields):
+def _read_csv(path, fields, *alternative_headers):
     with Path(path).open(newline="", encoding="utf-8") as stream:
         reader = csv.DictReader(stream)
-        if reader.fieldnames != fields:
+        if reader.fieldnames not in (fields, *alternative_headers):
             raise ValueError(f"Unexpected CSV header in {path.name}: {reader.fieldnames}")
         rows = list(reader)
     for row in rows:
@@ -190,7 +191,7 @@ def load_inputs(directory, profile, nodes=None, suite=None):
         raise ValueError("Profile must be standard or notsm")
     metadata = _read_metadata(directory / "export.json")
     suite_rows = _read_csv(directory / "suites.csv", SUITE_FIELDS)
-    case_rows = _read_csv(directory / f"{profile}.csv", CASE_FIELDS)
+    case_rows = _read_csv(directory / f"{profile}.csv", CASE_FIELDS, CAPPED_CASE_FIELDS)
     suites = {}
     for row in suite_rows:
         key = (row["plan"], row["suite"])
@@ -228,6 +229,11 @@ def load_inputs(directory, profile, nodes=None, suite=None):
             raise ValueError("Unknown Case check")
         if not row["cmd"].strip():
             raise ValueError("Case command must not be empty")
+        cap = row.pop("timeout_cap_seconds", "")
+        if cap:
+            if not re.fullmatch(r"[1-9][0-9]*", cap):
+                raise ValueError("Case timeout cap must be a positive integer in seconds")
+            row["timeout_cap_seconds"] = int(cap)
         cases.append({**row, "suite_spec": suites[suite_key]})
     if nodes is not None:
         if type(nodes) is not int or nodes <= 0:
@@ -372,6 +378,58 @@ def _stop_group(process, grace=0.5):
     return existed
 
 
+def _live_session_pids(sid):
+    # ps sees the pod's PID namespace. Zombies cannot run or hold devices.
+    # BSD ps does not expose the numeric session ID.
+    linux = sys.platform.startswith("linux")
+    columns = "pid=,stat=,sid=" if linux else "pid=,stat="
+    output = subprocess.check_output(["/bin/ps", "-A", "-o", columns], text=True, timeout=1)
+    members = set()
+    for line in output.splitlines():
+        pid, state, *session = line.split()
+        if state.startswith("Z"):
+            continue
+        try:
+            if (int(session[0]) if linux else os.getsid(int(pid))) == sid:
+                members.add(int(pid))
+        except ProcessLookupError:
+            continue
+    return members
+
+
+def _signal_session_member(sid, pid, sig):
+    # A member can disappear between the snapshot and the signal. Pin its
+    # identity on Linux, then recheck membership before signalling it.
+    try:
+        if hasattr(os, "pidfd_open") and hasattr(signal, "pidfd_send_signal"):
+            fd = os.pidfd_open(pid)
+            try:
+                if os.getsid(pid) == sid:
+                    signal.pidfd_send_signal(fd, sig)
+            finally:
+                os.close(fd)
+        elif os.getsid(pid) == sid:
+            os.kill(pid, sig)
+    except ProcessLookupError:
+        pass
+
+
+def _stop_local_session(sid):
+    # run_test.py uses setpgrp(): killing just the shell group can leave the
+    # benchmark running. Its unreaped shell pins the SID throughout recovery.
+    start = time.monotonic()
+    notified = set()
+    while members := _live_session_pids(sid):
+        elapsed = time.monotonic() - start
+        if elapsed >= 3:
+            raise OSError(f"Live processes remain in Case session {sid}: {sorted(members)}")
+        force = elapsed >= 0.5
+        for pid in (members if force else members - notified):
+            _signal_session_member(sid, pid, signal.SIGKILL if force else signal.SIGTERM)
+        notified.update(members)
+        time.sleep(0.05)
+
+
 def _number(value):
     try:
         result = Decimal(value)
@@ -468,6 +526,7 @@ def _result_row(case, status, started, **values):
 
 def run_case(case, runtime, interrupted):
     suite = case["suite_spec"]
+    timeout = min(suite["timeout"], case.get("timeout_cap_seconds", suite["timeout"]))
     directory = runtime["output"] / case["plan"] / case["suite"] / case["name"]
     work = directory / "work"
     directory.mkdir(parents=True, exist_ok=False)
@@ -532,13 +591,13 @@ def run_case(case, runtime, interrupted):
         with log_path.open("wb") as output:
             process = subprocess.Popen(popen_command, cwd=work, env=environment,
                                        stdout=output, stderr=subprocess.STDOUT, start_new_session=True)
-            deadline = time.monotonic() + suite["timeout"]
+            deadline = time.monotonic() + timeout
             while True:
                 if interrupted[0] is not None:
                     raise RuntimeError(f"Cancelled by signal {interrupted[0]}")
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
-                    raise subprocess.TimeoutExpired(command, suite["timeout"])
+                    raise subprocess.TimeoutExpired(command, timeout)
                 try:
                     return_code = process.wait(timeout=min(remaining, 0.1))
                     break
@@ -553,7 +612,7 @@ def run_case(case, runtime, interrupted):
         row = _result_row(case, "PASSED", started, return_code=return_code)
     except subprocess.TimeoutExpired:
         row = _result_row(case, "TIMEOUT", started, return_code=return_code,
-                          error=f"Case exceeded {suite['timeout']} seconds")
+                          error=f"Case exceeded {timeout} seconds")
     except RuntimeError as error:
         row = _result_row(case, "CANCELLED" if interrupted[0] else "FAILED", started,
                           return_code=return_code, error=str(error))
@@ -562,12 +621,21 @@ def run_case(case, runtime, interrupted):
     finally:
         if process is not None:
             try:
-                residual = _stop_group(process)
+                try:
+                    if suite["nodes"] == 1 and row["status"] in ("TIMEOUT", "CANCELLED"):
+                        _stop_local_session(process.pid)
+                finally:
+                    residual = _stop_group(process)
                 if residual and row["status"] == "PASSED":
                     row = _result_row(case, "FAILED", started, return_code=return_code,
                                       error="Command left residual local processes")
-            except OSError as error:
-                if row["status"] == "PASSED":
+            except (OSError, ValueError, subprocess.SubprocessError) as error:
+                if suite["nodes"] == 1:
+                    runtime["local_cleanup_error"] = f"Single-node process cleanup not confirmed: {error}"
+                    row["error"] = "; ".join(filter(None, [row["error"], runtime["local_cleanup_error"]]))
+                    if row["status"] == "PASSED":
+                        row["status"] = "FAILED"
+                elif row["status"] == "PASSED":
                     row = _result_row(case, "FAILED", started, return_code=return_code,
                                       error=f"Process cleanup failed: {error}")
         row["raw_log"] = "raw.log" if log_path.is_file() else ""
@@ -737,6 +805,10 @@ def run_all(inputs, test_root, binary_dir, output, hostfile=None, base_environme
                 if case["suite_spec"]["nodes"] > 1:
                     recovered = _recover_multinode(case, runtime, row)
                 _capture_dmesg(case, runtime)
+                if runtime.get("local_cleanup_error"):
+                    rows.extend(_not_run(remaining, runtime["local_cleanup_error"])
+                                for _, remaining in ordered[len(rows):])
+                    break
                 if case["suite_spec"]["nodes"] > 1 and (not recovered or row["status"] == "CANCELLED"):
                     reason = "Stopped after multi-node recovery failure; remote process cleanup is not confirmed"
                     rows.extend(_not_run(remaining, reason) for _, remaining in ordered[len(rows):])

@@ -1,0 +1,38 @@
+#!/bin/bash
+# SPDX-License-Identifier: Apache-2.0
+set -euo pipefail
+umask 022
+cd /workspace/source
+export PROBE_HEAD=$1
+run=$2; attempt=$3
+[[ $run =~ ^[0-9]+$ && $attempt =~ ^[0-9]+$ && $PROBE_HEAD =~ ^[0-9a-f]{40}$ ]]
+export PROBE_EVIDENCE=/mnt/wl_nas/devops/pccl-810e-timeout-smoke-$run-$attempt
+mkdir "$PROBE_EVIDENCE"
+scratch=$(mktemp -d /tmp/pccl-timeout-smoke.XXXXXX)
+# Scratch is local to this disposable Pod; evidence is on the run-owned mount.
+export ARCHIVE_SHA=3f5791e10a3e1f3476fe4564fc37ad572e5dcb8e18407692fe1b220e9d1ab748
+export LIB_SHA=664b7768a08520eee8039885a6333719e73f7d5d
+export BENCH_SHA=8ddfe9454aced6b5c8cbd0c485b895e66726f826
+cache=/mnt/wl_nas/devops/pccl-artifact-cache-47654969418/cache/standard/$ARCHIVE_SHA
+mkdir "$scratch/archive"
+cp "$cache"/output_standard.{tar.gz,build.json,tar.gz.sha256} "$scratch/archive/"
+xtest=/workspace/source/pccl/.github/xtest
+export PROBE_SCRIPT=/workspace/source/pccl/.github/experiments/minimal-timeout/probe.py
+python3 -SB "$xtest/artifact_cache.py" validate --directory "$scratch/archive" --profile standard --pccl-revision "$LIB_SHA" --pccl-tests-revision "$BENCH_SHA" --expected-sha256 "$ARCHIVE_SHA"
+bash pccl/.github/workflows/scripts/stage_for_test_bundle.sh "$scratch/archive" "$scratch/build"
+export PROBE_BINARY="$scratch/build/pccl_build/multi_process/alltoall_perf"
+test -x "$PROBE_BINARY"
+# shellcheck disable=SC1091
+source /usr/local/PPU_SDK/envsetup.sh
+unset PCCL_PATH
+iface=$(awk '$2 == "00000000" {print $1; exit}' /proc/net/route)
+test -n "$iface"
+export NCCL_SOCKET_IFNAME="$iface" OMPI_MCA_oob_tcp_if_include="$iface" OMPI_MCA_btl_tcp_if_include="$iface"
+export PCCL_ALGO=Ring PCCL_PROTO=Simple HWLOC_COMPONENTS=-gl OMPI_MCA_orte_keep_fqdn_hostnames=1
+sha256sum --check candidate.sha256
+rc=0
+python3 -B "$xtest/run_cases.py" --input prepared/groups/g001 --profile standard --map-nvidia-devices \
+  --test-root "$scratch/build" --binary-dir "$(dirname "$PROBE_BINARY")" --build-record "$scratch/archive/output_standard.build.json" \
+  --pccl-revision "$LIB_SHA" --pccl-tests-revision "$BENCH_SHA" --expected-sha256 "$ARCHIVE_SHA" --output "$PROBE_EVIDENCE/results" || rc=$?
+[[ $rc == 1 ]] || { echo "Expected executor status 1 for the intentional timeout; got $rc"; exit 1; }
+python3 -B "$PROBE_SCRIPT" gate
