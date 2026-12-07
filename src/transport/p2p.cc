@@ -670,7 +670,7 @@ static ncclResult_t p2pSendProxySetup(struct ncclProxyConnection* connection, st
     NCCLCHECK(ncclHggcCalloc(&proxyInfo->ceDevBuff, proxyState->buffSizes[NCCL_PROTO_SIMPLE], proxyState->pDevMemUsed, proxyState->memManager));
 
     shmSize = sizeof(struct ncclSendMem) + sizeof(struct ncclRecvMem);
-    NCCLCHECK(ncclShmAllocateShareableBuffer(shmSize, false, &proxyInfo->desc, (void**)&proxyInfo->shm, (void**)&proxyInfo->devShm));
+    NCCLCHECK(ncclShmAllocateShareableBuffer(shmSize, !proxyState->cuMemHostEnabled, &proxyInfo->desc, (void**)&proxyInfo->shm, (void**)&proxyInfo->devShm, proxyState->pPinnedMemUsed));
 
     NCCLCHECK(ncclHggcHostCalloc(&proxyInfo->ceRecvMem, 1, proxyState->pPinnedMemUsed));
 
