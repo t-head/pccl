@@ -1,0 +1,25 @@
+{
+  "classification": {
+    "base_ref": "main",
+    "head_sha": "2d4434620ab0c29c896944d8fd69be18e46c1efe",
+    "input_fingerprint": "47f59249be8e903cf5f6679d0f9e4249e46f9ae3f19c6c0b44bc468bd171a790",
+    "omitted_patches": [],
+    "pr_number": 316,
+    "proposal": {
+      "additional_modules": [
+        "ras"
+      ],
+      "modules": [
+        "enqueue",
+        "kernels"
+      ],
+      "reason": "- enqueue: src/enqueue.cc implements the core behavior change (continuous-byte distribution across contiguous channels) via ncclComputeCollChannelLayout, channelLo/channelHi assignment, per-region chunk sizing, and proxy step/chunk recalculation; this host planner logic defines how collective traffic is actually split, so it is primary over downstream consumers.\n- kernels: src/include/devcomm.h changes the device work contract (CBD counts/chunk grains and ncclCollCbdPart), and src/collectives/device/{all_reduce,all_gather,reduce,reduce_scatter,broadcast}.h rewrites loops to execute per assigned channel region/chunk.\n- ras: src/misc/comm_dumper.cc updates collective dump fields and bumps raw dump layout revision to 4, changing diagnostics dump schema for offline analysis."
+    },
+    "run_number": 364
+  },
+  "pending_run_id": 47828495348,
+  "reviewers": {
+    "enqueue": 341355176,
+    "kernels": 341371372
+  }
+}
