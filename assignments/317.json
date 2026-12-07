@@ -1,0 +1,21 @@
+{
+  "classification": {
+    "base_ref": "main",
+    "head_sha": "b5f7632478e10aae221eab895bcd856b6e8badd0",
+    "input_fingerprint": "d677330ed3cca70b853306829d7c0bac5dc4545351af4be023d612af908bf97c",
+    "omitted_patches": [],
+    "pr_number": 317,
+    "proposal": {
+      "additional_modules": [],
+      "modules": [
+        "ci"
+      ],
+      "reason": "The main functional change is CI execution policy in `.github/xtest/run_cases.py` and `.github/xtest/group_cases.py`: it adds a daily single-node 810E AllToAll timeout cap (`timeout_cap_seconds`) and enforces post-timeout/cancel POSIX-session cleanup that can fail closed by marking remaining cases `NOT_RUN`, which is CI runner behavior rather than library-module logic."
+    },
+    "run_number": 365
+  },
+  "pending_run_id": 47834702493,
+  "reviewers": {
+    "ci": 359605308
+  }
+}
