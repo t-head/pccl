@@ -1,24 +1,25 @@
 {
   "classification": {
     "base_ref": "main",
-    "head_sha": "ca7711cea7214a00339e0b1105362a85c4586fbc",
-    "input_fingerprint": "e79cc36ed00f08d38aaa32c6f8b513b24e9b6668a9c0a14c16f89378b9950fba",
+    "head_sha": "926c484ba6f9fa8e2be57b9efdb1eec3fa1c2bc2",
+    "input_fingerprint": "d3297a8786541a0d70125b6233a4e40442f4ec9e79fbe75850eb6be67d96ff0b",
     "omitted_patches": [],
     "pr_number": 307,
     "proposal": {
       "additional_modules": [
-        "tuning",
-        "enqueue"
+        "ras"
       ],
       "modules": [
-        "scheduling",
+        "enqueue",
         "kernels"
       ],
-      "reason": "- scheduling: `src/enqueue.cc` changes mixed-plan policy to place collective tasks before P2P and switches collective assignment to `head->nMaxChannels`, which directly changes rank-level channel-budget/ordering behavior and is the PR\u2019s core functional shift.\n- kernels: `src/include/devcomm.h` replaces `ncclDevWorkColl.nThreads` with `uint8_t nWarps` (plus fit assertion), and collective device kernels (`all_reduce.h`, `all_gather.h`, `reduce_scatter.h`, etc.) now derive threads from `nWarps*WARP_SIZE`, a substantive device work-contract/execution change.\n- tuning: `src/enqueue.cc` removes `USE_STATIC_LAUNCH_GRID` gating in `defaultGetAlgoInfo`, so built-in small-message channel/thread downscaling always applies, changing default tuning policy.\n- enqueue: `src/enqueue.cc` adds zero-count collective early return in `taskAppend` and validates/encodes `task->nThreads` into warps in `ncclTasksRegAndEnqueue`, changing host enqueue/dispatch behavior independently of formatting or tests."
+      "reason": "- enqueue: `src/enqueue.cc` introduces `tuneCollTask` validation (`nThreads` must map to 1\u2013255 whole warps), writes `devWork.nWarps`, and adjusts single-rank loopback defaults, so the main behavioral change (how collective work descriptors are encoded/prepared) is owned here.\n- kernels: `src/include/devcomm.h` changes `ncclDevWorkColl` from `nThreads` to `uint8_t nWarps`, and device collective kernels (`src/collectives/device/{all_reduce,all_gather,broadcast,reduce,reduce_scatter,common}.h`) now derive thread counts from `nWarps*WARP_SIZE`, requiring kernel-side contract/execution review.\n- ras: `src/misc/comm_dumper.cc` bumps raw dump layout revision to 3 and emits `nWarps` in dump output, which is an independent diagnostics/dump-format contract change for offline tooling."
     },
-    "run_number": 296
+    "run_number": 331
   },
+  "pending_run_id": 47763257818,
   "reviewers": {
+    "enqueue": 341349555,
     "kernels": 341349555,
     "scheduling": 340491409
   }
