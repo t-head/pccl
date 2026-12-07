@@ -1,0 +1,21 @@
+{
+  "classification": {
+    "base_ref": "main",
+    "head_sha": "43c1efd3fd22d160134fc6cac405ff4660c6df20",
+    "input_fingerprint": "a928e1fb8baa84a95f03d13324b99c8362ba148feef68ecb1877d4fa00ec3031",
+    "omitted_patches": [],
+    "pr_number": 310,
+    "proposal": {
+      "additional_modules": [],
+      "modules": [
+        "tuning"
+      ],
+      "reason": "src/enqueue.cc changes defaultGetAlgoInfo by deleting PCCL_PARAM(UseStaticLaunchGrid) and the useStaticLaunchGrid==1 bypass, so channel/thread reduction now always follows threadThreshold message-size logic; this is a substantive built-in tuning policy/selection change, and no separate module shows an independent contract or ownership change."
+    },
+    "run_number": 315
+  },
+  "pending_run_id": 47740989275,
+  "reviewers": {
+    "tuning": 341751581
+  }
+}
