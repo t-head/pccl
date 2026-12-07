@@ -21,6 +21,21 @@
 
 struct ncclDevrMemory;
 
+enum ncclDevrRegisterCapability {
+  ncclDevrRegisterGin = 1 << 0,
+  ncclDevrRegisterLsa = 1 << 1,
+  ncclDevrRegisterRma = 1 << 3,
+  ncclDevrRegisterAll = ncclDevrRegisterGin | ncclDevrRegisterLsa | ncclDevrRegisterRma,
+};
+
+inline int ncclDevrRegisterMaskFromWinFlags(int flags) {
+  return (flags & NCCL_WIN_GIN_ONLY) ? ncclDevrRegisterGin : ncclDevrRegisterAll;
+}
+
+inline bool ncclDevrWinRegEnabled(int flags, ncclDevrRegisterCapability capability) {
+  return (ncclDevrRegisterMaskFromWinFlags(flags) & capability) != 0;
+}
+
 struct ncclDevrWindow {
   struct ncclDevrMemory* memory;
   void* userPtr;
@@ -61,6 +76,7 @@ struct ncclDevrState {
 
   size_t granularity;         // hgMemGetAllocationGranularity
   bool ginEnabled;
+  uint64_t nextRegistryId;
   struct ncclDevrMemory* memHead;
   struct ncclDevrWindowSorted* winSorted;
   int winSortedCapacity, winSortedCount;
