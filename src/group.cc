@@ -215,15 +215,24 @@ ncclResult_t ncclCommGroupRegisterSymmetric(struct ncclAsyncJob* job_) {
   ncclResult_t ret = ncclSuccess;
 
   int savedDev;
-  bool hasSymmetricTasks = !ncclIntruQueueEmpty(&comm->devrState.regTaskQueue) ||
-                           !ncclIntruQueueEmpty(&comm->devrState.commCreateTaskQueue);
+  bool needsP2pDma = !ncclIntruQueueEmpty(&comm->devrState.commCreateTaskQueue);
   HGGCCHECK(hggcGetDevice(&savedDev));
   HGGCCHECKGOTO(hggcSetDevice(comm->hggcDev), ret, fail);
 
   while (!ncclIntruQueueEmpty(&comm->devrState.regTaskQueue)) {
     struct ncclDevrRegTask* task = ncclIntruQueueDequeue(&comm->devrState.regTaskQueue);
-    NCCLCHECKGOTO(ncclDevrWindowRegisterInGroup(comm, task->userPtr, task->userSize, task->winFlags, task->outWinDev), ret, fail);
+    needsP2pDma |= ncclDevrWinRegEnabled(task->winFlags, ncclDevrRegisterLsa);
+    ret = ncclDevrWindowRegisterInGroup(comm, task->userPtr, task->userSize, task->winFlags, task->outWinDev);
     ncclFree(task);
+    if (ret != ncclSuccess) {
+      // A rejected collective registration can have queued CE init on only
+      // the ranks requesting RMA. Do not run that collective on a later retry.
+      while (!ncclIntruQueueEmpty(&comm->rmaCeInitTaskQueue)) {
+        auto* ceTask = ncclIntruQueueDequeue(&comm->rmaCeInitTaskQueue);
+        ncclFree(ceTask);
+      }
+      goto fail;
+    }
   }
 
   // Lazily allocate the p2p-DMA mailbox window the first time this comm
@@ -231,7 +240,7 @@ ncclResult_t ncclCommGroupRegisterSymmetric(struct ncclAsyncJob* job_) {
   // (asyncJobLaunch), so the bootstrap exchange inside pcclP2pDmaInitOnce is
   // safe here -- it would deadlock if done later at launch time, where
   // doLaunches walks comms sequentially on a single thread.
-  if (hasSymmetricTasks && pcclP2pDmaEnabled(comm)) {
+  if (needsP2pDma && pcclP2pDmaEnabled(comm)) {
     NCCLCHECKGOTO(pcclP2pDmaInitOnce(comm), ret, fail);
   }
 
