@@ -25,6 +25,23 @@ CROSS_RACK_SUITES = {
     ("pccl_shm_op_perf_2_rack_icn64_plan", "op_perf_shm_2_rack_icn64_suite"): 16,
 }
 
+# The postsil generator keys its families as <operation>_algo_<parameters>.
+# Budgets are scheduling policy for daily only, not new Suites or shard keys.
+DAILY_FAMILY_TIMEOUT_CAPS = {
+    ("oam810e_eic", "pccl_810e_postsil_daily_single_node1_plan",
+     "postsil_daily_810e_single_node_suite", 1, "alltoall"): 180,
+}
+
+
+def _apply_daily_timeout_cap(case, platform):
+    operation, separator, _ = case["name"].partition("_algo_")
+    if separator:
+        key = (platform, case["plan"], case["suite"], case["suite_spec"]["nodes"], operation)
+        cap = DAILY_FAMILY_TIMEOUT_CAPS.get(key)
+        if cap is not None:
+            return {**case, "timeout_cap_seconds": min(cap, case.get("timeout_cap_seconds", cap))}
+    return case
+
 
 def _rack_policy(case, platforms=None):
     key = (case["plan"], case["suite"])
@@ -87,7 +104,7 @@ def build_plan(directory, max_cases, nodes=None, suite=None, allowed_nodes=None,
             cards = platform_cases.allocation_cards_per_node(case, platform, platforms)
             key = (platform, profile, spec["nodes"], cards, spec["env"],
                    rack_policy, rack_count)
-            grouped.setdefault(key, []).append(case)
+            grouped.setdefault(key, []).append(_apply_daily_timeout_cap(case, platform))
     if metadata is None:
         raise ValueError("No Cases match the requested selection")
     if not grouped:
@@ -181,8 +198,10 @@ def write_groups(groups, output, input_directory, coverage=None):
                        [suite_rows[key] for key in sorted(suite_rows)])
             for profile in ("standard", "notsm"):
                 rows = [case for case in group["cases"] if profile == group["profile"]]
-                _write_csv(directory / f"{profile}.csv", run_cases.CASE_FIELDS,
-                           [{key: case[key] for key in run_cases.CASE_FIELDS} for case in rows])
+                fields = (run_cases.CAPPED_CASE_FIELDS if any("timeout_cap_seconds" in case for case in rows)
+                          else run_cases.CASE_FIELDS)
+                _write_csv(directory / f"{profile}.csv", fields,
+                           [{key: case[key] for key in fields if key in case} for case in rows])
             shutil.copyfile(Path(input_directory) / "envs" / group["env"],
                             directory / "envs" / group["env"])
             manifest.append({

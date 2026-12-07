@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import shlex
+import signal
 import subprocess
 import sys
 import tempfile
@@ -76,7 +77,10 @@ class CsvRunnerTests(unittest.TestCase):
         for index, case in enumerate(cases):
             rows.append({'plan': 'plan', 'suite': 'suite', 'name': case.get('name', f'case_{index}'),
                          'check': case.get('check', 'exit_code'), 'cmd': case['cmd']})
-        self.write_csv(f'{profile}.csv', run_cases.CASE_FIELDS, rows)
+            if 'timeout_cap_seconds' in case:
+                rows[-1]['timeout_cap_seconds'] = case['timeout_cap_seconds']
+        fields = run_cases.CAPPED_CASE_FIELDS if any('timeout_cap_seconds' in r for r in rows) else run_cases.CASE_FIELDS
+        self.write_csv(f'{profile}.csv', fields, rows)
         return run_cases.load_inputs(self.input, profile)
 
     def execute(self, inputs, hostfile=None, mpi_interface=None, build_identity=None,
@@ -410,6 +414,66 @@ class CsvRunnerTests(unittest.TestCase):
         self.assertEqual(rows[0]['status'], 'TIMEOUT')
         self.assertLess(rows[0]['duration_seconds'], 5)
         self.assertIn('before timeout', (self.root / 'output-1/plan/suite/case_0/raw.log').read_text())
+
+    def test_capped_timeout_reaps_runner_subgroup_before_next_case(self):
+        # A real subgroup owns a resource and ignores TERM. The following
+        # Case must be able to acquire it immediately, not after a grace sleep.
+        lock = self.root / 'device.lock'
+        (self.runner / 'run_test.py').write_text(
+            'import fcntl, os, signal, sys, time\n'
+            f'f = open({str(lock)!r}, "a")\n'
+            'if "--check-lock" in sys.argv:\n'
+            '    fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)\n'
+            '    sys.exit(0)\n'
+            'os.setpgrp()\n'
+            'signal.signal(signal.SIGTERM, signal.SIG_IGN)\n'
+            'fcntl.flock(f, fcntl.LOCK_EX)\n'
+            'print("isolated runner started", flush=True)\n'
+            'time.sleep(8)\n')
+        rows = self.execute(self.inputs([
+            {'cmd': 'python3 run_test.py; :', 'timeout_cap_seconds': 3},
+            {'cmd': 'python3 run_test.py --check-lock'},
+        ], timeout=10))
+        self.assertIn('isolated runner started',
+                      (self.root / 'output-1/plan/suite/case_0/raw.log').read_text())
+        self.assertEqual([row['status'] for row in rows], ['TIMEOUT', 'PASSED'])
+        self.assertEqual(rows[0]['error'], 'Case exceeded 3 seconds')
+
+    def test_optional_cap_can_never_extend_the_suite_deadline(self):
+        inputs = self.inputs([{'cmd': 'sleep 2', 'timeout_cap_seconds': 180}, {'cmd': 'true'}], timeout=1)
+        self.assertNotIn('timeout_cap_seconds', inputs['cases'][1])
+        rows = self.execute(inputs)
+        self.assertEqual([row['status'] for row in rows], ['TIMEOUT', 'PASSED'])
+        self.assertEqual(rows[0]['error'], 'Case exceeded 1 seconds')
+
+    def test_invalid_case_timeout_caps_are_rejected_during_prepare(self):
+        for value in ('0', '-1', '+1', '01', '1.5', ' 2', 'true'):
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, 'Case timeout cap'):
+                self.inputs([{'cmd': 'true', 'timeout_cap_seconds': value}])
+
+    def test_cleanup_does_not_signal_a_process_from_another_session(self):
+        other = subprocess.Popen(['sleep', '30'], start_new_session=True)
+        try:
+            run_cases._signal_session_member(os.getsid(0), other.pid, signal.SIGKILL)
+            with self.assertRaises(subprocess.TimeoutExpired):
+                other.wait(timeout=0.15)
+        finally:
+            other.kill()
+            other.wait()
+
+    def test_unconfirmed_session_cleanup_stops_the_next_case(self):
+        with mock.patch.object(run_cases, '_live_session_pids', side_effect=OSError('no process snapshot')):
+            rows = self.execute(self.inputs([{'cmd': 'sleep 5', 'timeout_cap_seconds': 1}, {'cmd': 'true'}], timeout=10))
+        self.assertEqual([row['status'] for row in rows], ['TIMEOUT', 'NOT_RUN'])
+        self.assertIn('Case exceeded', rows[0]['error'])
+        self.assertIn('no process snapshot', rows[0]['error'])
+        self.assertIn('not confirmed', rows[1]['error'])
+
+    def test_passing_case_does_not_scan_sessions(self):
+        with mock.patch.object(run_cases, '_live_session_pids') as scan:
+            rows = self.execute(self.inputs([{'cmd': 'true'}]))
+        self.assertEqual(rows[0]['status'], 'PASSED')
+        scan.assert_not_called()
 
     def test_multinode_binds_real_hostfile_and_runs_on_controller(self):
         hostfile = self.root / 'allocated-hosts.cfg'
