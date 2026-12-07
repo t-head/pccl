@@ -77,7 +77,7 @@
     },
     "memory": {
       "name": "Memory management",
-      "description": "General host/device allocation, registration, mapping, import/export, pools, reference ownership and release. Device communicator/window/LSA API semantics belong to device-api.",
+      "description": "General host/device allocation, registration, mapping, import/export, pools, reference ownership and release. Device communicator/window/LSA API semantics belong to device-api; EIC-specific u2mm memory integration belongs to eic.",
       "key_files": ["src/allocator.cc", "src/mem_manager.cc", "src/register/register.cc"],
       "maintainer": {"login": "honglei-lu", "id": 340104201},
       "reviewers": [
@@ -109,12 +109,22 @@
     },
     "network": {
       "name": "Network transport, plugin and proxy",
-      "description": "Collective/P2P network data transport, network backends, net-plugin ABI/loading, connection resources and network proxy progress. Bootstrap rendezvous belongs to bootstrap; GIN-specific networking belongs to gin.",
+      "description": "Collective/P2P network data transport, network backends, net-plugin ABI/loading, connection resources and network proxy progress. Bootstrap rendezvous belongs to bootstrap; GIN-specific networking belongs to gin; EIC/eRDMA-specific networking, fallback and u2mm integration belong to eic.",
       "key_files": ["src/net.cc", "src/transport/net.cc", "src/proxy.cc"],
       "maintainer": {"login": "snowdrift-zw", "id": 341341178},
       "reviewers": [
         {"login": "xiangzhixyc", "id": 341355176},
         {"login": "wagmy-xy", "id": 341353320}
+      ]
+    },
+    "eic": {
+      "name": "EIC and eRDMA networking",
+      "description": "EIC/eRDMA-specific networking, plugin initialization and fallback, u2mm host/device memory integration, EIC/eRDMA NIC/PCI identification, and EIC/FIC2 GIN backends (including EIC-specific logic in shared net/init files). Generic net-plugin ABI, proxy progress, Socket and non-EIC IB/RoCE/TRoCE backends belong to network; generic GIN APIs, plugin loading and non-EIC GIN backends (such as TRoCE or GDAKI) belong to gin; general memory pools and registration belong to memory; EIC CI test matrices and platform configs belong to ci.",
+      "key_files": ["src/u2mm.cc", "src/include/u2mm.h", "src/misc/u2mmwrap.cc"],
+      "maintainer": {"login": "snowdrift-zw", "id": 341341178},
+      "reviewers": [
+        {"login": "wagmy-xy", "id": 341353320},
+        {"login": "ziannchen", "id": 56992129}
       ]
     },
     "kernels": {
@@ -213,7 +223,7 @@
     },
     "gin": {
       "name": "GIN",
-      "description": "Device-initiated networking APIs, GIN connections/progress, registration, plugins and GIN-specific RDMA backends, including host RMA proxies over GIN. Shared host-driven network transport belongs to network; generic device communicator/window/LSA semantics belong to device-api.",
+      "description": "Device-initiated networking APIs, GIN connections/progress, registration, plugins and GIN-specific RDMA backends, including host RMA proxies over GIN. Shared host-driven network transport belongs to network; generic device communicator/window/LSA semantics belong to device-api; EIC/FIC2-specific GIN backends belong to eic.",
       "key_files": ["src/gin/gin_host.cc", "src/plugin/gin.cc", "src/include/pccl_device/gin.h"],
       "maintainer": {"login": "snowdrift-zw", "id": 341341178},
       "reviewers": [
