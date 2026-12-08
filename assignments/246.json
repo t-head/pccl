@@ -1,0 +1,25 @@
+{
+  "classification": {
+    "base_ref": "main",
+    "head_sha": "17f9c64c20c21eebc27611b28c69f856d18a4232",
+    "input_fingerprint": "44655dcb911a8083e17f127d5ac6be55c8cd9b3ec08fdf043b43ff9f4b6176c8",
+    "omitted_patches": [],
+    "pr_number": 246,
+    "proposal": {
+      "additional_modules": [
+        "memory"
+      ],
+      "modules": [
+        "symmetric",
+        "enqueue"
+      ],
+      "reason": "- symmetric: core behavior change is in `src/scheduler/symmetric_sched.cc`, `src/sym_kernels.cc`, and `src/collectives/device/symmetric/{primitives,all_reduce,all_gather,reduce_scatter}.cuh`, switching Symk to unified 4KiB work-args, multi-work/channel-range decoding, and updated LL/LD/ST kernel execution and availability rules.\n- enqueue: `src/enqueue.cc` and `src/group.cc` add substantive runtime plan lifecycle/error-path handling (Symk arg-pool reclamation, zero-work Symk plan disposal, callback-owned plan protection, async job launch failure handling), which changes shared enqueue/group correctness beyond pure kernel code.\n- memory: `src/group.cc` plus `src/include/dev_runtime.h` introduce deferred publication of registered windows and rollback/deregister-on-failure ownership (`registeredWin`), affecting registration/release semantics that may warrant memory-module review."
+    },
+    "run_number": 376
+  },
+  "pending_run_id": 48008583055,
+  "reviewers": {
+    "enqueue": 341349555,
+    "symmetric": 341349555
+  }
+}
