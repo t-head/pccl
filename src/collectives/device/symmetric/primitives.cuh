@@ -116,15 +116,15 @@ struct ncclSymkArgsHandler {
   }
 
   template<typename T, bool directSingleton=false, bool localOffsets=false, typename Fn>
-  __device__ void forEachWork(Fn const& fn) {
-    if (directSingleton && wholeWork) {
+  __device__ void forEachWork(Fn const& fn, bool preferDirect = true) {
+    if (directSingleton && preferDirect && wholeWork) {
       auto const& dw = devWork[0];
       currentWork = &dw;
       fn(int(blockIdx.x), int(dw.nChannels), dw.nElts, dw.nElts,
          ncclSymPtr<T>(localOffsets ? nullptr : dw.inputWin, dw.inputOff), ncclSymPtr<T>(localOffsets ? nullptr : dw.outputWin, dw.outputOff));
       return;
     }
-    const bool full = !directSingleton && wholeWork;
+    const bool full = (!directSingleton || !preferDirect) && wholeWork;
     constexpr int EltPerCell = NCCL_SYM_KERNEL_CELL_SIZE / sizeof(T);
     uint16_t workLo=0, workHi=0;
     uint32_t fracLo=0, fracHi=0;

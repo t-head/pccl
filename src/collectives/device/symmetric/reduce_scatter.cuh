@@ -265,7 +265,7 @@ __device__ __forceinline__ void pccl_symRun_ReduceScatter_LD(pcclSymkDevWorkArgs
     }
 
     waitNeeded = false;
-  });
+  }, /*preferDirect=*/sizeof(T) > 1 || handler.comm.nRanks == 2);
   rendezvous.barrierArrive(ncclCoopCta(), /*release=*/false);
   rendezvous.barrierWait(ncclCoopCta(), /*acquire=*/false);
 }
