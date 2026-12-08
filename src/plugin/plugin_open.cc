@@ -33,17 +33,16 @@ static void* tryOpenLib(char* name, int* err, char* errStr) {
     return nullptr;
   }
 
-  if (strncasecmp(name, "STATIC_PLUGIN", strlen(name)) == 0) {
+  if (strcasecmp(name, "STATIC_PLUGIN") == 0) {
     name = nullptr;
   }
 
   void *handle = dlopen(name, RTLD_NOW | RTLD_LOCAL);
   if (nullptr == handle) {
-    strncpy(errStr, dlerror(), MAX_STR_LEN);
+    const char* error = dlerror();
+    strncpy(errStr, error ? error : "", MAX_STR_LEN);
     errStr[MAX_STR_LEN] = '\0';
-    // "handle" and "name" won't be NULL at the same time.
-    // coverity[var_deref_model]
-    if (strstr(errStr, name) && strstr(errStr, "No such file or directory")) {
+    if (name && strstr(errStr, name) && strstr(errStr, "No such file or directory")) {
       *err = ENOENT;
     }
   }
@@ -51,8 +50,9 @@ static void* tryOpenLib(char* name, int* err, char* errStr) {
 }
 
 static void appendNameToList(char* nameList, int *leftChars, char* name) {
-  snprintf(nameList + PATH_MAX - *leftChars, *leftChars, " %s", name);
-  *leftChars -= strlen(name) + 1;
+  if (*leftChars <= 1) return;
+  int n = snprintf(nameList + PATH_MAX - *leftChars, *leftChars, " %s", name);
+  *leftChars = (n < 0 || n >= *leftChars) ? 0 : *leftChars - n;
 }
 
 static char* getLibPath(void* handle) {
@@ -65,12 +65,12 @@ static char* getLibPath(void* handle) {
 
 static void* openPluginLib(enum ncclPluginType type, const char* libName) {
   int openErr, len = PATH_MAX;
-  char libName_[MAX_STR_LEN] = { 0 };
+  char libName_[PATH_MAX] = { 0 };
   char openErrStr[MAX_STR_LEN + 1] = { 0 };
   char eNoEntNameList[PATH_MAX] = { 0 };
 
   if (libName && strlen(libName)) {
-    snprintf(libName_, MAX_STR_LEN, "%s", libName);
+    if (snprintf(libName_, sizeof(libName_), "%s", libName) >= (int)sizeof(libName_)) return nullptr;
   } else {
     snprintf(libName_, MAX_STR_LEN, "%s.so", pluginPrefix[type]);
   }
@@ -91,7 +91,8 @@ static void* openPluginLib(enum ncclPluginType type, const char* libName) {
   if (libName && strlen(libName) && strchr(libName, '/') == nullptr &&
       (strncmp(libName, "lib", strlen("lib")) || strlen(libName) < strlen(".so") ||
        strncmp(libName + strlen(libName) - strlen(".so"), ".so", strlen(".so")))) {
-    snprintf(libName_, MAX_STR_LEN, "%s-%s.so", pluginPrefix[type], libName);
+    if (snprintf(libName_, sizeof(libName_), "%s-%s.so", pluginPrefix[type], libName) >= (int)sizeof(libName_))
+      return nullptr;
 
     libHandles[type] = tryOpenLib(libName_, &openErr, openErrStr);
     if (libHandles[type]) {

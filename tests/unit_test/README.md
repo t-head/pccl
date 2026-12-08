@@ -32,6 +32,29 @@ cd pccl/tests/unit_test && ./build.sh
 - `--use_mpi` Enable multi-process MPI support for distributed testing (optional)
 - `--build_type dbg` Compile debug version with detailed logging (optional)
 
+## Environment plugin host regression
+
+Run from the repository root in a Linux SDK environment with a C11 compiler,
+a C++14 compiler and GNU coreutils. For a source build targeting `ppu_15`:
+
+```bash
+source "${PPU_SDK:-/usr/local/PPU_SDK}/envsetup.sh"
+bash build.sh --cpu_num 32 --ppu_archs ppu_15
+make -C tests/unit_test env_plugin_test PCCL_HOME="$PWD/build"
+```
+
+If Daily already builds PCCL, run only the final command after SDK setup.
+For a separate build, set `PCCL_HOME` to its absolute path containing
+`include/pccl.h` and `lib/libpccl.so`. Keep the matching source checkout for
+the example ABI headers. The target compiles temporary plugins and a probe,
+then runs each case in a fresh process. It does not run collective benchmarks
+or require MPI. Neither the default unit test build nor `--enable_tests`
+runs this suite automatically.
+
+Require exit code zero and `ENV_PLUGIN_HOST_TESTS_OK` in the output.
+The bootstrap retry case intentionally logs two invalid `PCCL_COMM_ID`
+errors. Each probe has a 15-second timeout.
+
 ## Usage
 
 ### Single Process PCCL Collective Kernel Test

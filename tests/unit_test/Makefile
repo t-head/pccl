@@ -19,3 +19,8 @@ clean: ${TARGETS:%=%.clean}
 
 %.clean:
 	${MAKE} -C $* clean
+
+# Build and run the host probes explicitly, against an already built PCCL.
+.PHONY: env_plugin_test
+env_plugin_test:
+	bash env_plugin/check.sh
