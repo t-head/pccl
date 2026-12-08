@@ -61,6 +61,12 @@ plugins.profiler.clean:
 	${MAKE} -C plugins/profiler/example clean BUILDDIR=${ABSBUILDDIR}/lib/
 	${MAKE} -C plugins/profiler/inspector clean BUILDDIR=${ABSBUILDDIR}/lib/
 
+plugins.profiler.comma.build: | src.build
+	${MAKE} -C plugins/profiler/google-CoMMA build BUILDDIR=${ABSBUILDDIR}/lib/
+
+plugins.profiler.comma.clean:
+	${MAKE} -C plugins/profiler/google-CoMMA clean BUILDDIR=${ABSBUILDDIR}/lib/
+
 plugins.gin.build: | src.build
 	${MAKE} -C plugins/gin build BUILDDIR=${ABSBUILDDIR}
 

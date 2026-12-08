@@ -26,6 +26,7 @@ tags
 *__pycache__
 compile_commands.json
 plugins/profiler/inspector/version.cc
+plugins/profiler/google-CoMMA/CoMMA/
 
 # Example build artifacts
 *.o
