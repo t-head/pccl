@@ -235,27 +235,29 @@ print(cache.stat().st_ino)
                 process.communicate(timeout=10)
 
     def test_cleanup_preserves_results_and_other_runs(self):
-        root = self.root / "devops" / "pccl-artifact-cache-12345"
+        root = self.root / "devops" / "12345-1"
         for name in ("staging", "cache", "shared-standard", "results"):
             (root / name).mkdir(parents=True)
             (root / name / "keep-or-delete").write_text(name)
-        other = self.root / "devops" / "pccl-artifact-cache-99999" / "cache"
+        other = self.root / "devops" / "99999-1" / "cache"
         other.mkdir(parents=True)
-        artifact_cache.cleanup(root, "12345")
+        artifact_cache.cleanup(root, "12345", "1")
         for name in ("staging", "cache", "shared-standard"):
             self.assertFalse((root / name).exists())
         self.assertTrue((root / "results" / "keep-or-delete").is_file())
         self.assertTrue(other.is_dir())
-        with self.assertRaisesRegex(ValueError, "run-scoped"):
-            artifact_cache.cleanup(root, "99999")
+        with self.assertRaisesRegex(ValueError, "run-attempt-scoped"):
+            artifact_cache.cleanup(root, "99999", "1")
+        with self.assertRaisesRegex(ValueError, "run-attempt-scoped"):
+            artifact_cache.cleanup(root, "12345", "2")
 
-    def test_cleanup_can_preserve_the_formal_cache_for_failed_retries(self):
-        root = self.root / "devops" / "pccl-artifact-cache-12345"
+    def test_cleanup_can_preserve_the_formal_cache_for_diagnostics(self):
+        root = self.root / "devops" / "12345-1"
         for name in ("staging", "cache", "shared-standard", "results"):
             (root / name).mkdir(parents=True)
             (root / name / "keep-or-delete").write_text(name)
 
-        artifact_cache.cleanup(root, "12345", preserve_cache=True)
+        artifact_cache.cleanup(root, "12345", "1", preserve_cache=True)
 
         self.assertTrue((root / "cache" / "keep-or-delete").is_file())
         self.assertFalse((root / "staging").exists())

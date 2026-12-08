@@ -319,14 +319,25 @@ class WorkflowContractTests(unittest.TestCase):
         self.assertEqual(scripts[0], scripts[1])
 
     def test_shared_build_is_cleaned_only_by_master_and_results_are_separate(self):
-        self.assertIn('SHARED_ROOT=/mnt/wl_nas/devops/pccl-artifact-cache-${{ github.run_id }}/shared-standard/', self.text)
-        self.assertIn('RESULT_ROOT=/mnt/wl_nas/devops/pccl-artifact-cache-${{ github.run_id }}/results/', self.text)
+        self.assertIn('SHARED_ROOT=/mnt/wl_nas/devops/${{ github.run_id }}-${{ github.run_attempt }}/shared-standard/', self.text)
+        self.assertIn('RESULT_ROOT=/mnt/wl_nas/devops/${{ github.run_id }}-${{ github.run_attempt }}/results/', self.text)
         start = self.text.index('cleanup_shared_build()')
         end = self.text.index('trap cleanup_shared_build EXIT', start)
         cleanup = self.text[start:end]
         self.assertNotIn('rm -rf "$SHARED_ROOT"', cleanup)
         self.assertIn('rm -rf "$(dirname "$SHARED_ROOT")"', cleanup)
         self.assertNotIn('rm -rf "$RESULT_ROOT"', cleanup)
+
+    def test_all_nas_paths_are_scoped_to_the_run_attempt(self):
+        workflows = (self.text, (ROOT / '.github/workflows/pccl-daily-full.yml').read_text(encoding='utf-8'))
+        for text in workflows:
+            self.assertNotIn('pccl-artifact-cache-', text)
+            for line in text.splitlines():
+                if '/wl_nas/devops/' in line:
+                    self.assertIn('${{ github.run_id }}-${{ github.run_attempt }}', line)
+                if 'artifact_cache.py cleanup' in line:
+                    cleanup = line + text.split(line, 1)[1].split('          fi', 1)[0]
+                    self.assertIn("--run-attempt '${{ github.run_attempt }}'", cleanup)
 
     def test_sanity_hardware_uses_the_validated_host_network_rdma_runtime(self):
         single = self.text[self.text.index('  single-node:'):self.text.index('  two-node:')]

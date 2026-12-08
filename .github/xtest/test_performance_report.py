@@ -886,7 +886,7 @@ class PerformanceReportTests(unittest.TestCase):
         self.assertIn("performance_report.py report", workflow)
         self.assertIn('--image "$VALIDATION_IMAGE"', workflow)
         self.assertIn('--hpn-sdk-url "$HPN_SDK_URL"', workflow)
-        self.assertIn("--results-root /wl_nas/devops/pccl-artifact-cache-", workflow)
+        self.assertIn("--results-root /wl_nas/devops/${{ github.run_id }}-${{ github.run_attempt }}/", workflow)
         self.assertIn("--reconciliation-root public-results", workflow)
         self.assertIn("name: pccl-daily-performance-report", workflow)
         self.assertIn('--platform "$platform"', workflow)
