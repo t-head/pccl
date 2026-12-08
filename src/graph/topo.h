@@ -11,6 +11,7 @@
 
 #include "graph.h"
 #include "core.h"
+#include "plugin/pccl_gin.h"
 #include <sched.h>
 
 #define LOC_WIDTH 5000.0
@@ -181,6 +182,22 @@ ncclResult_t ncclTopoGetIntermediateRank(struct ncclTopoSystem* system, int rank
 
 ncclResult_t ncclTopoGetLocalNet(struct ncclTopoSystem* system, int rank, int64_t* id, int* dev);
 ncclResult_t ncclTopoGetBalancedProxyRank(struct ncclTopoSystem* system, int g, int n, int* proxyRank);
+
+// Owned subset of network properties that remains valid after the topology lock is released.
+struct ncclTopoNetPropertiesSnapshot {
+  bool propertiesValid;
+  ncclNetVDeviceProps_v12_t vProps;
+  int speed;
+  int port;
+  ncclNetDeviceType netDeviceType;
+  char name[PATH_MAX];
+  char pciPath[PATH_MAX];
+};
+
+// Caller keeps comm and its network plugin alive. When requireCommInitialized is true, the plugin is queried only
+// after communicator initialization succeeds. The caller owns *snapshots.
+ncclResult_t ncclTopoGetNetPropertiesSnapshot(ncclComm_t comm, bool requireCommInitialized,
+                                              struct ncclTopoNetPropertiesSnapshot** snapshots, int* nSnapshots);
 
 #define NCCL_TOPO_XML_MAX_NODES 256
 #define NCCL_GRAPH_XML_MAX_NODES 4096

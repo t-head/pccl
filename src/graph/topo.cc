@@ -14,6 +14,7 @@
 #include "net.h"
 #include <sys/stat.h>
 #include <fcntl.h>
+#include <mutex>
 #include "xml.h"
 #include "cpuset.h"
 #include "bootstrap.h"
@@ -726,6 +727,68 @@ ncclResult_t pcclAffinityNetsPathAdjust(struct ncclTopoSystem* system) {
   return ncclSuccess;
 }
 
+static std::mutex netMutex;
+
+ncclResult_t ncclTopoGetNetPropertiesSnapshot(ncclComm_t comm, bool requireCommInitialized,
+                                              struct ncclTopoNetPropertiesSnapshot** snapshots, int* nSnapshots) {
+  ncclResult_t ret = ncclSuccess;
+  int count = 0;
+
+  if (comm == nullptr || snapshots == nullptr || nSnapshots == nullptr) {
+    WARN("invalid arguments for network properties snapshot");
+    return ncclInvalidArgument;
+  }
+  *snapshots = nullptr;
+  *nSnapshots = 0;
+
+  std::lock_guard<std::mutex> lock(netMutex);
+  if (requireCommInitialized) {
+    ncclResult_t initState = __atomic_load_n(&comm->initState, __ATOMIC_ACQUIRE);
+    if (initState != ncclSuccess) return initState;
+  }
+
+  ncclNet_t* net = comm->ncclNet;
+  if (net == nullptr) return ncclSuccess;
+  if (net->devices == nullptr || net->getProperties == nullptr) {
+    WARN("network plugin has invalid properties callbacks");
+    return ncclInvalidArgument;
+  }
+  NCCLCHECKGOTO(net->devices(&count), ret, exit);
+  if (count < 0) {
+    WARN("network plugin returned invalid device count %d", count);
+    ret = ncclInternalError;
+    goto exit;
+  }
+  if (count == 0) goto exit;
+
+  NCCLCHECKGOTO(ncclCalloc(snapshots, count), ret, exit);
+  for (int dev = 0; dev < count; dev++) {
+    struct ncclTopoNetPropertiesSnapshot* snapshot = *snapshots + dev;
+    ncclNetProperties_t properties = {};
+
+    if (net->getProperties(dev, &properties) != ncclSuccess) continue;
+    snapshot->propertiesValid = true;
+    // NET v6 exposes each device as its own member, as in NCCL's v6 adapter.
+    snapshot->vProps.ndevs = 1;
+    snapshot->vProps.devs[0] = dev;
+    snapshot->speed = properties.speed;
+    snapshot->port = properties.port;
+    snapshot->netDeviceType = NCCL_NET_DEVICE_HOST;
+    if (properties.name != nullptr) {
+      int n = snprintf(snapshot->name, sizeof(snapshot->name), "%s", properties.name);
+      if (n < 0 || (size_t)n >= sizeof(snapshot->name)) snapshot->name[0] = '\0';
+    }
+    if (properties.pciPath != nullptr) {
+      int n = snprintf(snapshot->pciPath, sizeof(snapshot->pciPath), "%s", properties.pciPath);
+      if (n < 0 || (size_t)n >= sizeof(snapshot->pciPath)) snapshot->pciPath[0] = '\0';
+    }
+  }
+  *nSnapshots = count;
+
+exit:
+  return ret;
+}
+
 ncclResult_t ncclTopoGetSystem(ncclComm_t comm, struct ncclTopoSystem** system) {
   ncclResult_t res = ncclSuccess;
   int ppuCount = 0;
@@ -799,19 +862,22 @@ ncclResult_t ncclTopoGetSystem(ncclComm_t comm, struct ncclTopoSystem** system) 
   }
 
   // Auto-detect NICs if needed.
-  NCCLCHECKGOTO(comm->ncclNet->devices(&netDevCount), res, fail);
-  for (int n=0; n<netDevCount; n++) {
-    ncclNetProperties_t props;
-    NCCLCHECKGOTO(comm->ncclNet->getProperties(n, &props), res, fail);
-    struct ncclXmlNode* netNode;
-    NCCLCHECKGOTO(ncclTopoFillNet(xml, props.pciPath, props.name, &netNode), res, fail);
-    NCCLCHECKGOTO(xmlSetAttrInt(netNode, "keep", 1), res, fail);
-    NCCLCHECKGOTO(xmlSetAttrInt(netNode, "dev", n), res, fail);
-    NCCLCHECKGOTO(xmlInitAttrInt(netNode, "speed", props.speed), res, fail);
-    NCCLCHECKGOTO(xmlInitAttrInt(netNode, "port", props.port), res, fail);
-    NCCLCHECKGOTO(xmlInitAttrUint64(netNode, "guid", props.guid), res, fail);
-    NCCLCHECKGOTO(xmlInitAttrInt(netNode, "maxconn", props.maxComms), res, fail);
-    NCCLCHECKGOTO(xmlInitAttrInt(netNode, "gdr", props.ptrSupport & NCCL_PTR_HGGC ? 1 : 0), res, fail);
+  {
+    std::lock_guard<std::mutex> lock(netMutex);
+    NCCLCHECKGOTO(comm->ncclNet->devices(&netDevCount), res, fail);
+    for (int n=0; n<netDevCount; n++) {
+      ncclNetProperties_t props;
+      NCCLCHECKGOTO(comm->ncclNet->getProperties(n, &props), res, fail);
+      struct ncclXmlNode* netNode;
+      NCCLCHECKGOTO(ncclTopoFillNet(xml, props.pciPath, props.name, &netNode), res, fail);
+      NCCLCHECKGOTO(xmlSetAttrInt(netNode, "keep", 1), res, fail);
+      NCCLCHECKGOTO(xmlSetAttrInt(netNode, "dev", n), res, fail);
+      NCCLCHECKGOTO(xmlInitAttrInt(netNode, "speed", props.speed), res, fail);
+      NCCLCHECKGOTO(xmlInitAttrInt(netNode, "port", props.port), res, fail);
+      NCCLCHECKGOTO(xmlInitAttrUint64(netNode, "guid", props.guid), res, fail);
+      NCCLCHECKGOTO(xmlInitAttrInt(netNode, "maxconn", props.maxComms), res, fail);
+      NCCLCHECKGOTO(xmlInitAttrInt(netNode, "gdr", props.ptrSupport & NCCL_PTR_HGGC ? 1 : 0), res, fail);
+    }
   }
 
   // hgml based group affinity settings before trim

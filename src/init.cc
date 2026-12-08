@@ -1978,13 +1978,13 @@ static ncclResult_t ncclCommInitRankFunc(struct ncclAsyncJob* job_) {
 
   timers[TIMER_INIT_KERNELS] = clockNano();
 
-  NCCLCHECK(ncclInitKernelsForDevice(&maxLocalSizeBytes));
+  NCCLCHECKGOTO(ncclInitKernelsForDevice(&maxLocalSizeBytes), res, fail);
   if (maxLocalSizeBytes > 0 && ncclParamSetStackSize() == 1) {
     size_t curStackSize = 0;
-    HGGCCHECK(hggcDeviceGetLimit(&curStackSize, hggcLimitStackSize));
+    HGGCCHECKGOTO(hggcDeviceGetLimit(&curStackSize, hggcLimitStackSize), res, fail);
     if (curStackSize < maxLocalSizeBytes) {
       VERBOSE(NCCL_INIT, "Change hggcLimitStackSize from %zu to %zu", curStackSize, maxLocalSizeBytes);
-      HGGCCHECK(hggcDeviceSetLimit(hggcLimitStackSize, maxLocalSizeBytes));
+      HGGCCHECKGOTO(hggcDeviceSetLimit(hggcLimitStackSize, maxLocalSizeBytes), res, fail);
     }
   }
 
@@ -2134,7 +2134,7 @@ static ncclResult_t ncclCommInitRankFunc(struct ncclAsyncJob* job_) {
   INFO(NCCL_ALLOC, "comm %p totally used %ldB %ldB(sharedRes) pinned memory splitShare %d nranks %d rank %d", comm, comm->pinnedMemUsed, comm->sharedRes->pinnedMemUsed, comm->config.splitShare, comm->nRanks, comm->rank);
 
   // update communicator state
-  comm->initState = ncclSuccess;
+  __atomic_store_n(&comm->initState, ncclSuccess, __ATOMIC_RELEASE);
 
 exit:
   if (job->newcomm) {
@@ -2144,11 +2144,13 @@ exit:
   NCCLCHECK(ncclFree(parentRanks));
   return res;
 fail:
+  // A split rank with PCCL_SPLIT_NOCOLOR has no child communicator.
+  if (comm == nullptr) goto exit;
 #if PCCL_HGGC_VERSION >= PCCL_HGGC_DRIVER_VERSION(2, 2, 0)
   if (comm->okiSupport) NCCLCHECK(pcclOkiDestroyResources(comm));
 #endif
 
-  comm->initState = res;
+  __atomic_store_n(&comm->initState, res, __ATOMIC_RELEASE);
   goto exit;
 }
 
@@ -3118,8 +3120,7 @@ static ncclResult_t ncclCommInitChildComm(ncclComm_t comm, ncclComm_t* newcomm, 
       NCCLCHECKGOTO(parseCommConfig(childComm, config), res, fail);
     }
 
-    /* start with ncclInternalError and will be changed to ncclSuccess if init succeeds. */
-    childComm->initState = ncclInternalError;
+    childComm->initState = ncclInProgress;
   }
   NCCLCHECKGOTO(ncclCalloc(&job, 1), res, fail);
   job->comm = childComm;
