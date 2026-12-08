@@ -23,8 +23,6 @@
 
 NCCL_PARAM(SymNoWinEnable, "SYM_NOWIN_ENABLE", 0);
 
-PCCL_PARAM(SymkUseMultiTask, "SYMK_USE_MULTI_TASK", 0);
-
 extern int64_t pcclParamSymOpAccPrecisionInc();
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -127,10 +125,8 @@ ncclResult_t ncclMakeSymmetricTaskList(
   }
   if (!foundSymm) goto exit;
 
-  // The batching control does not change the kernel argument ABI.
   for (int cursor = 0; cursor < fnOpTySymCount; cursor++) {
     struct ncclTaskColl* task = tasksSymByFnOpTy[fnOpTySymIndices[cursor]];
-    bool useMulti = pcclParamSymkUseMultiTask() != 0;
     while (task != nullptr) {
       ncclSymkKernelId kernelId = ncclSymkKernelId_Count;
       int nChannels = MAXCHANNELS;
@@ -149,9 +145,9 @@ ncclResult_t ncclMakeSymmetricTaskList(
         count = alignUp(task->count, cellCount);
         countTotal += count;
         if (count > countMax) countMax = count;
-        bool overflow = useMulti && (pcclSymkDevWorkArgs::calcArgsSize(MAXCHANNELS, nWorks + 1) > sizeof(pcclSymkDevWorkArgs4K));
+        bool overflow = pcclSymkDevWorkArgs::calcArgsSize(MAXCHANNELS, nWorks + 1) > sizeof(pcclSymkDevWorkArgs4K);
         // Empty tasks have no cells to share with a multi-work channel range.
-        if (!useMulti || overflow || task->count == 0 || task->next == nullptr || task->next->count == 0) {
+        if (overflow || task->count == 0 || task->next == nullptr || task->next->count == 0) {
           task->isSymLast = 1;
           break;
         }
