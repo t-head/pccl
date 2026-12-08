@@ -1,0 +1,21 @@
+{
+  "classification": {
+    "base_ref": "main",
+    "head_sha": "87d0c1110e7fc3722349e04f6f6c7c76fbd137af",
+    "input_fingerprint": "f4ae9ff97713a211eb4885c7cfc1832366299b176533094fd27748404ac1a13b",
+    "omitted_patches": [],
+    "pr_number": 327,
+    "proposal": {
+      "additional_modules": [],
+      "modules": [
+        "ci"
+      ],
+      "reason": ".github/workflows/source-sanity.yml and .github/workflows/pccl-daily-full.yml update cluster-run `host_volumes` to mount the per-run artifact-cache path with `:rw`, changing CI runner environment/storage permissions to prevent EROFS during workflow execution. This is a CI orchestration/runtime configuration change, so `ci` is the primary and only module; no independent library, build-definition, or review-policy behavior is modified."
+    },
+    "run_number": 384
+  },
+  "pending_run_id": 48037385124,
+  "reviewers": {
+    "ci": 333302477
+  }
+}
