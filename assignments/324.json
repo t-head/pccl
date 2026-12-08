@@ -1,0 +1,21 @@
+{
+  "classification": {
+    "base_ref": "main",
+    "head_sha": "c06bd0e90a8e717b831c5d0ddf159f4a16e6fe6d",
+    "input_fingerprint": "5250e1997e14b0c9ba45d7ca94ba2b22968c1acda16c714d813736fe590c850e",
+    "omitted_patches": [],
+    "pr_number": 324,
+    "proposal": {
+      "additional_modules": [],
+      "modules": [
+        "network"
+      ],
+      "reason": "src/proxy.cc updates ncclProxyService abort handling to gate closeConn on SDK-version-aware cuMem capability checks during proxy progress; this is a network proxy connection-lifecycle behavior change (not a build-rule change), so network owns the main functional fix."
+    },
+    "run_number": 380
+  },
+  "pending_run_id": 48031130722,
+  "reviewers": {
+    "network": 341353320
+  }
+}
