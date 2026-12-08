@@ -16,6 +16,7 @@
 #include "bitops.h"
 #include "profiler.h"
 #include "allocator.h"
+#include "transport.h"
 #include <cstring>
 
 #include <hggc_fp16.h>
@@ -241,6 +242,7 @@ ncclResult_t ncclSymmetricTaskScheduler(
   ncclResult_t ret = ncclSuccess;
   int curChannel = 0;
   int curChannelWork = 0;
+  int launchChannels;
   int nMaxChannels = headTask->nMaxChannels;
   ncclDataType_t datatype = headTask->datatype;
   struct pcclSymkDevWork* workBufPtr = nullptr;
@@ -364,14 +366,28 @@ ncclResult_t ncclSymmetricTaskScheduler(
 
   memcpy(&argsBuf->kcomm, &comm->symkState.kcomm, sizeof(comm->symkState.kcomm));
   plan->workBytes = totalCount * ncclTypeSize(datatype);
-  plan->channelMask = curChannel == 0 ? 0 : uint64_t(-1) >> (64 - curChannel);
+  // On a multi-node LSA team, keep the tuned ReduceScatter LL parallelism
+  // when a whole cell would otherwise run on a single CTA.
+  launchChannels = curChannel;
+  if (kernelId == ncclSymkKernelId_ReduceScatter_LL && comm->MNNVL &&
+      workIndex == 1 && curChannel == 1 && logCount == (ssize_t)cellCount && nMaxChannels > 1) {
+    // The fabric clique can be a single topology node across physical hosts.
+    const uint64_t host = comm->peerInfo[comm->rank].hostHash;
+    for (int rank = 0; rank < comm->nRanks; rank++) {
+      if (comm->peerInfo[rank].hostHash != host) {
+        launchChannels = nMaxChannels;
+        break;
+      }
+    }
+  }
+  plan->channelMask = launchChannels == 0 ? 0 : uint64_t(-1) >> (64 - launchChannels);
   plan->kernelSymkArgs = (void*)argsBuf;
   plan->workStorageType = ncclDevWorkStorageTypeArgs;
 
   if (comm->rank == 0) {
     INFO(NCCL_TUNING, "%s [Symmetric]: %ld Bytes -> Kernel %s nchannels %d nthreads %d nWorks %d",
          funcName, (long)(logCount * ncclTypeSize(datatype)),
-         kName, curChannel, plan->threadPerBlock, workCount);
+         kName, launchChannels, plan->threadPerBlock, workCount);
   }
 
 exit:

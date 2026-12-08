@@ -319,12 +319,23 @@ __device__ __forceinline__ void pccl_symRun_ReduceScatter_LL(pcclSymkDevWorkArgs
                                  blockIdx.x, ncclSymkMaxThreads*handler.comm.lsaSize);
   uint64_t redOpArg = handler.devWork[0].redOpArg;
   Red<typename ncclSymAccumType<Red, T>::Type> red(redOpArg);
+  const bool splitCell = gridDim.x > 1 && handler.devWork[0].nElts*sizeof(T) == NCCL_SYM_KERNEL_CELL_SIZE;
   handler.singleWork<T>([&](size_t nSliceElts, size_t nAllElts,
                            ncclSymPtr<T> inputPtr, ncclSymPtr<T> outputPtr) {
     ncclSymkPrims prim(handler.comm, 0, 1, handler.comm.resourceWindow_inlined.stride4G, ll);
 
     using Pack = BytePack<8>;
     constexpr int EltPerPack = 8/sizeof(T);
+    if (splitCell) {
+      // All physical CTAs decode logical channel zero, then take disjoint
+      // pack ranges within its single cell. Each CTA keeps its own LL row.
+      constexpr int PacksPerCell = NCCL_SYM_KERNEL_CELL_SIZE / sizeof(Pack);
+      const int begin = (blockIdx.x*PacksPerCell) / gridDim.x;
+      const int end = ((blockIdx.x+1)*PacksPerCell) / gridDim.x;
+      inputPtr = inputPtr + begin*EltPerPack;
+      outputPtr = outputPtr + begin*EltPerPack;
+      nSliceElts = (end-begin)*EltPerPack;
+    }
     int nElts = nSliceElts;
     int nPacks = divUp(nElts, EltPerPack);
     T* input = inputPtr.localPtr();
@@ -338,5 +349,5 @@ __device__ __forceinline__ void pccl_symRun_ReduceScatter_LL(pcclSymkDevWorkArgs
     } else {
       pccl_symRun_ReduceScatter_LL_body<T>(prim, red, input, output, nElts, nPacks, nAllElts);
     }
-  });
+  }, splitCell ? 0 : blockIdx.x);
 }

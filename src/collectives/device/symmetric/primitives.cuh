@@ -169,13 +169,13 @@ struct ncclSymkArgsHandler {
   }
 
   template<typename T, typename Fn>
-  __device__ void singleWork(Fn const& fn) {
+  __device__ void singleWork(Fn const& fn, unsigned channel = blockIdx.x) {
     constexpr int EltPerCell = NCCL_SYM_KERNEL_CELL_SIZE / sizeof(T);
     // The single-work contract makes work index zero invariant.
     struct pcclSymkDevWork const& dw = devWork[0];
     size_t nCells = divUp(dw.nElts, EltPerCell);
-    uint32_t fracLo = blockIdx.x == 0 ? 0 : channelWorkRange[blockIdx.x-1].fracHi + 1;
-    uint32_t fracHi = channelWorkRange[blockIdx.x].fracHi + 1;
+    uint32_t fracLo = channel == 0 ? 0 : channelWorkRange[channel-1].fracHi + 1;
+    uint32_t fracHi = channelWorkRange[channel].fracHi + 1;
     size_t indexLo = ((fracLo * nCells) >> 16) * EltPerCell;
     size_t indexHi = min(((fracHi * nCells) >> 16) * EltPerCell, dw.nElts);
     currentWork = &dw;
