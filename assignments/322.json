@@ -1,0 +1,21 @@
+{
+  "classification": {
+    "base_ref": "main",
+    "head_sha": "0b14a75a896786d53bf054ef762d74d426fa544c",
+    "input_fingerprint": "1eff49a4a69dcb4dcf4c7bd44bb7de875f44a41cf9797b48ccca762a3f125580",
+    "omitted_patches": [],
+    "pr_number": 322,
+    "proposal": {
+      "additional_modules": [],
+      "modules": [
+        "ci"
+      ],
+      "reason": "ci owns the main functional change: `.github/workflows/source-sanity.yml` and `.github/workflows/pccl-daily-full.yml` switch NAS roots and cache/result paths to `${{ github.run_id }}-${{ github.run_attempt }}` and propagate `--run-attempt` into cleanup, changing CI execution/cache lifecycle semantics for retries. `.github/xtest/artifact_cache.py` updates cleanup validation to enforce run-attempt-scoped roots (`cleanup(root, run_id, run_attempt)`), which is CI support logic rather than review-policy (`workflow`) or product runtime modules."
+    },
+    "run_number": 377
+  },
+  "pending_run_id": 48021755520,
+  "reviewers": {
+    "ci": 359605308
+  }
+}
