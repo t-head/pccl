@@ -104,9 +104,11 @@ void ncclPerCommHashDebugClose() {
 }
 
 void ncclDebugInit() {
+  initEnvFiles();
   pthread_mutex_lock(&ncclDebugLock);
   if (ncclDebugLevel != -1) { pthread_mutex_unlock(&ncclDebugLock); return; }
-  const char* nccl_debug = pcclGetEnvWithDualPrefix("PCCL_DEBUG");
+  // Plugin discovery can log while the environment provider is initializing.
+  const char* nccl_debug = pcclGetBootstrapEnv("PCCL_DEBUG");
   if (nccl_debug == NULL) {
     ncclDebugLevel = NCCL_LOG_NONE;
   } else if (strcasecmp(nccl_debug, "VERSION") == 0) {
@@ -129,7 +131,7 @@ void ncclDebugInit() {
    * This can be a comma separated list such as INIT,COLL
    * or ^INIT,COLL etc
    */
-  const char* ncclDebugSubsysEnv = pcclGetEnvWithDualPrefix("PCCL_DEBUG_SUBSYS");
+  const char* ncclDebugSubsysEnv = pcclGetBootstrapEnv("PCCL_DEBUG_SUBSYS");
   if (ncclDebugSubsysEnv != NULL) {
     int invert = 0;
     if (ncclDebugSubsysEnv[0] == '^') { invert = 1; ncclDebugSubsysEnv++; }
@@ -188,7 +190,7 @@ void ncclDebugInit() {
   }
 
   // Determine which debug levels will have timestamps.
-  const char* timestamps = pcclGetEnvWithDualPrefix("PCCL_DEBUG_TIMESTAMP_LEVELS");
+  const char* timestamps = pcclGetBootstrapEnv("PCCL_DEBUG_TIMESTAMP_LEVELS");
   if (timestamps == nullptr) {
     ncclDebugTimestampLevels = (1<<PCCL_LOG_ERROR) | (1<<NCCL_LOG_WARN);
   } else {
@@ -228,7 +230,7 @@ void ncclDebugInit() {
   }
 
   // Store a copy of the timestamp format with space for the subseconds, if used.
-  const char* tsFormat = pcclGetEnvWithDualPrefix("PCCL_DEBUG_TIMESTAMP_FORMAT");
+  const char* tsFormat = pcclGetBootstrapEnv("PCCL_DEBUG_TIMESTAMP_FORMAT");
   if (tsFormat == nullptr) tsFormat = "[%F %T] ";
   ncclDebugTimestampSubsecondsStart = -1;
   // Find where the subseconds are in the format.
@@ -277,7 +279,7 @@ void ncclDebugInit() {
    * then create the debug file. But don't bother unless the
    * NCCL_DEBUG level is > VERSION
    */
-  const char* ncclDebugFileEnv = pcclGetEnvWithDualPrefix("PCCL_DEBUG_FILE");
+  const char* ncclDebugFileEnv = pcclGetBootstrapEnv("PCCL_DEBUG_FILE");
   FILE* file = getDebugFile(ncclDebugFileEnv, COMM_HASH_UNIT);
 
   if (file != NULL) {
@@ -287,7 +289,7 @@ void ncclDebugInit() {
   /*
    * Parse PCCL_ERROR_YIELD
    */
-  const char* pccl_error_yield = pcclGetEnvWithDualPrefix("PCCL_ERROR_YIELD");
+  const char* pccl_error_yield = pcclGetBootstrapEnv("PCCL_ERROR_YIELD");
   if ((pccl_error_yield != NULL) && (strcmp(pccl_error_yield, "1") == 0)) {
     error_yield = true;
   }
@@ -295,7 +297,7 @@ void ncclDebugInit() {
   /*
    * Parse PCCL_DEBUG_DEV
    */
-  const char* pcclDebugDevStr = pcclGetEnvWithDualPrefix("PCCL_DEBUG_DEV");
+  const char* pcclDebugDevStr = pcclGetBootstrapEnv("PCCL_DEBUG_DEV");
   if (pcclDebugDevStr != NULL) {
     pcclDebugDev = atoi(pcclDebugDevStr);
   }

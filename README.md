@@ -73,6 +73,11 @@ internal headers, as internal channel layouts have changed.
 Topology XML graph IDs remain Ring=0, Tree=1, and FC=3; ID 2 is reserved for the removed CollNet
 graph. These are separate from algorithm IDs.
 
+## Environment plugin
+
+See [PCCL Environment Plugin](plugins/env/README.md) for provider selection, the versioned C interface,
+and a buildable example.
+
 ## Testing
 
 For performance benchmarking and functional validation, use [pccl-tests](https://github.com/t-head/pccl-tests). With the T-Head SAIL SDK and PCCL environments configured, run:
