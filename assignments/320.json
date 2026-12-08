@@ -1,0 +1,21 @@
+{
+  "classification": {
+    "base_ref": "main",
+    "head_sha": "6be9c826d386043be883a9a85c253c5c00dfc5a7",
+    "input_fingerprint": "2f637533ee53a77ad1ec77fec0c6ef0e65bd447f2ba636d7d6d3636227e8f4d1",
+    "omitted_patches": [],
+    "pr_number": 320,
+    "proposal": {
+      "additional_modules": [],
+      "modules": [
+        "tuning"
+      ],
+      "reason": "src/graph/tuning.cc updates ncclParseList to snapshot and restore per-entry defaults when handling '^' exclusions (list[p*nelems+e] now uses defaultList instead of forcing enable), which substantively changes built-in algorithm/protocol selection state semantics and preserves ncclTuningCustomEnable/Disable behavior; this is owned by tuning and no independent second-module change is evidenced."
+    },
+    "run_number": 370
+  },
+  "pending_run_id": 47978985262,
+  "reviewers": {
+    "tuning": 341349555
+  }
+}
