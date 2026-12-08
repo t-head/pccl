@@ -330,6 +330,7 @@ jobs:
       - name: Build standard output
         uses: t-head/ci-infra/cluster-run@main
         with:
+          host_volumes: /wl_nas/devops/pccl-artifact-cache-${{ github.run_id }}:/mnt/wl_nas/devops/pccl-artifact-cache-${{ github.run_id }}:rw
           image: ${{ env.VALIDATION_IMAGE }}
           nnodes: 0
           nproc_per_node: ${{ env.VALIDATION_CARDS }}
@@ -428,6 +429,7 @@ jobs:
       - name: Build notsm output
         uses: t-head/ci-infra/cluster-run@main
         with:
+          host_volumes: /wl_nas/devops/pccl-artifact-cache-${{ github.run_id }}:/mnt/wl_nas/devops/pccl-artifact-cache-${{ github.run_id }}:rw
           image: ${{ env.VALIDATION_IMAGE }}
           nnodes: 0
           nproc_per_node: ${{ env.VALIDATION_CARDS }}
@@ -644,7 +646,7 @@ jobs:
             privileged: true
             host_network: true
             dns_policy: ClusterFirstWithHostNet
-          host_volumes: /dev/infiniband:/dev/infiniband
+          host_volumes: /dev/infiniband:/dev/infiniband,/wl_nas/devops/pccl-artifact-cache-${{ github.run_id }}:/mnt/wl_nas/devops/pccl-artifact-cache-${{ github.run_id }}:rw
           command: |
             set -euo pipefail
             source /usr/local/PPU_SDK/envsetup.sh
@@ -812,7 +814,7 @@ jobs:
             privileged: true
             host_network: true
             dns_policy: ClusterFirstWithHostNet
-          host_volumes: /dev/infiniband:/dev/infiniband
+          host_volumes: /dev/infiniband:/dev/infiniband,/wl_nas/devops/pccl-artifact-cache-${{ github.run_id }}:/mnt/wl_nas/devops/pccl-artifact-cache-${{ github.run_id }}:rw
           setup_command: |
             set -euo pipefail
             source /usr/local/PPU_SDK/envsetup.sh
