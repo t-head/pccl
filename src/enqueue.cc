@@ -568,7 +568,8 @@ static ncclResult_t hostStreamPlanTask(ncclComm_t comm, struct ncclKernelPlan* p
   NCCLCHECK(ncclProfilerStopTaskEvents(plan));
   NCCLCHECK(ncclProfilerStopGroupEvent(plan));
   if (!plan->persistent) {
-    // Notify main thread of our reclaiming. This will reclaim eqInfo concurrently.
+    // Callback-owned Symk plans must not be reclaimed by group cleanup.
+    if (plan->isSymColl) plan->isHostCbEnq = true;
     ncclIntruQueueMpscEnqueue(&comm->callbackQueue, &plan->reclaimer);
   }
   return ncclSuccess;
@@ -1197,10 +1198,8 @@ static ncclResult_t reclaimPlan(ncclComm_t comm, struct ncclCommCallback* me) {
   }
   NCCLCHECK(result);
 
-  // Multi-task path pool-allocates 4KB args; fast-path uses memScoped.
   if (plan->isSymColl && plan->workStorageType == ncclDevWorkStorageTypeArgs
-      && plan->kernelSymkArgs != nullptr
-      && plan->kernelArgsSize == sizeof(pcclSymkDevWorkArgs4K)) {
+      && plan->kernelSymkArgs != nullptr) {
     ncclMemoryPoolFree<pcclSymkDevWorkArgs4K>(&comm->memPool_kernelSymkArgs,
         reinterpret_cast<pcclSymkDevWorkArgs4K*>(plan->kernelSymkArgs));
     plan->kernelSymkArgs = nullptr;
@@ -1893,7 +1892,11 @@ ncclResult_t ncclLaunchPrepare(ncclComm_t comm) {
         nPlans += 1;
       } else {
         if (!ncclIntruQueueEmpty(&planner->collSymTaskQueue)) {
-          NCCLCHECKGOTO(ncclSymmetricTaskScheduler(comm, &planner->collSymTaskQueue, plan), result, failure);
+          result = ncclSymmetricTaskScheduler(comm, &planner->collSymTaskQueue, plan);
+          if (result != ncclSuccess) {
+            ncclMemoryPoolFree(&comm->memPool_ncclKernelPlan, plan);
+            goto failure;
+          }
         }
         else {
           if (planner->isExtKernel) {
@@ -1918,6 +1921,14 @@ ncclResult_t ncclLaunchPrepare(ncclComm_t comm) {
         if (plan->workBytes != 0) {
           ncclIntruQueueEnqueue(&planner->planQueue, plan);
           nPlans += 1;
+        } else if (plan->isSymColl) {
+          if (plan->workStorageType == ncclDevWorkStorageTypeArgs && plan->kernelSymkArgs != nullptr) {
+            ncclMemoryPoolFree<pcclSymkDevWorkArgs4K>(&comm->memPool_kernelSymkArgs,
+                reinterpret_cast<pcclSymkDevWorkArgs4K*>(plan->kernelSymkArgs));
+            plan->kernelSymkArgs = nullptr;
+          }
+          // Empty plans have no registered persistent references or callbacks.
+          ncclMemoryPoolFree(&comm->memPool_ncclKernelPlan, plan);
         }
       }
     } while ((planner->nTasksColl + planner->nTasksP2p != 0) ||

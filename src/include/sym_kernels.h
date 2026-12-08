@@ -13,8 +13,9 @@
 #include "pccl_internal.h"
 #include "pccl_device/core.h"
 #include "../device/symmetric/gin_scratch.h"
-#include "dev_runtime.h"
 #include "bitops.h"
+
+struct ncclDevrWindow;
 
 ////////////////////////////////////////////////////////////////////////////////
 // ncclSymk[Foo]: Kernels built on the device API
@@ -24,6 +25,9 @@
 constexpr int ncclSymkMaxBlocks = 64;
 constexpr int ncclSymkMaxThreads = 512;
 constexpr int ncclSymkLLMaxEltSize = 8;
+constexpr uint32_t pcclSymkWorkFlagIncPrecision = 1u;
+// A 128-byte transaction covers eight 16-byte LLA2A slots.
+constexpr int pcclSymkLLAlignSlots = 8;
 
 constexpr __host__ __device__ int ncclSymkLLMaxSlots(int eltSize = ncclSymkLLMaxEltSize) {
   return ncclSymkMaxThreads * ncclSymkLLMaxEltSize / eltSize;
@@ -44,14 +48,8 @@ enum ncclSymkKernelId {
   ncclSymkKernelId_Count
 };
 
-struct ncclSymDevBase;
-
-// Extended DevComm for symmetric kernels.
-//   base = lsa-flat self-rank slot of symk->symkWin; ncclSymPrims's
-//          peerPtr(peer, base) = add4G(base, (peer-rank)*stride4G).
 struct ncclSymkDevComm {
   struct ncclDevComm devComm;
-  struct ncclSymDevBase* base;
   struct ncclLLA2AHandle lsaLLA2A;
   struct ncclGinOutboxHandle ginOutbox;
   ncclGinCounter_t ginCounterPerBlock;
@@ -61,10 +59,8 @@ struct ncclSymkDevComm {
 
 struct ncclSymkState {
   bool initialized;
-  bool initInProgress;
   int maxGinInboxBlocks;
   struct ncclSymkDevComm kcomm;
-  struct ncclDevrWindow* symkWin;
 };
 
 struct pcclSymkChannelWorkRange {
@@ -78,12 +74,15 @@ struct alignas(16) pcclSymkDevWork {
   struct ncclWindow_vidmem* inputWin, *outputWin;
   size_t inputOff, outputOff;
   int rootRank;
-  uint64_t sChannelId:16, nChannels:16, padding:32;
+  uint64_t sChannelId:16, nChannels:16, flags:32;
 };
 
 struct alignas(16) pcclSymkDevWorkArgs {
   struct ncclSymkDevComm kcomm;
   int nMaxChannels;
+  int maxDynamicSmem; // ABI-reserved.
+  // Complete single-work coverage, stored in existing header padding.
+  uint32_t wholeWork;
 
   __host__ static constexpr size_t calcArgsSize(int nChannels, int nWorks) {
     return alignUp(sizeof(struct pcclSymkDevWorkArgs), 16)
@@ -98,11 +97,16 @@ struct alignas(16) pcclSymkDevWorkArgs {
   }
 };
 
-// 4KB by-value: hgLaunchKernelExAD memcpys the full kernel-signature size.
+static_assert(sizeof(pcclSymkDevWorkArgs) == alignUp(sizeof(ncclSymkDevComm)+2*sizeof(int),16),
+              "Keep the upstream channel and work offsets");
+
 union pcclSymkDevWorkArgs4K {
   struct pcclSymkDevWorkArgs args;
   char buf4K[4096];
 };
+static_assert(sizeof(pcclSymkDevWork) == 64, "pcclSymkDevWork size");
+static_assert(alignof(pcclSymkDevWork) == 16, "pcclSymkDevWork alignment");
+static_assert(sizeof(pcclSymkDevWorkArgs4K) == 4096, "pcclSymkDevWorkArgs4K size");
 
 // Registration type for symmetric windows
 typedef enum {
@@ -136,12 +140,8 @@ ncclResult_t ncclSymkPickKernel(struct pcclComm* comm, ncclFunc_t coll, int/*ncc
 struct ncclTaskColl;
 ncclResult_t ncclSymkMakeDevWork(struct pcclComm* comm, struct ncclTaskColl* task, struct pcclSymkDevWork* outDevWork);
 
-// ncclSymkKernelList[]: multi-task wrappers (4KB pcclSymkDevWorkArgs4K).
-// ncclSymkKernelList_fast[]: single-task wrappers (64B ncclSymDevArgs).
-// Scheduler selects via PCCL_PARAM(SymkUseMultiTask); default fast-path.
 extern int const ncclSymkKernelCount;
 extern void* ncclSymkKernelList[];
-extern void* ncclSymkKernelList_fast[];
 extern int ncclSymkKernelRequirements[];
 
 // Kernel index lookup
