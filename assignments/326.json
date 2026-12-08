@@ -1,0 +1,21 @@
+{
+  "classification": {
+    "base_ref": "main",
+    "head_sha": "090361e0c89088dd5a351b338b4050778e4385df",
+    "input_fingerprint": "75815be6b5c9cd73962d21db9279bc7282ba2dcbcf05672c63f809d2da44071e",
+    "omitted_patches": [],
+    "pr_number": 326,
+    "proposal": {
+      "additional_modules": [],
+      "modules": [
+        "profiler"
+      ],
+      "reason": "plugins/profiler/google-CoMMA/plugin.cc introduces the core behavior change by exporting pcclProfiler_v5 and translating PCCL profiler events/states/logging/datatype strings to CoMMA\u2019s ncclProfiler_v4 contract, which is owned by profiler plugin ABI/callback integration; added plugin Makefile/README and root Makefile targets are build plumbing for this profiler feature, not an independent module behavior change."
+    },
+    "run_number": 383
+  },
+  "pending_run_id": 48035993439,
+  "reviewers": {
+    "profiler": 341349555
+  }
+}
