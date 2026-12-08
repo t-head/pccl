@@ -83,6 +83,11 @@ buffer even when P2P DMA is enabled. Changing the flags later via `PCCL_NO_CACHE
 before the first symmetric window registration, leaves that communicator on a non-CE
 reduction path. Create a new communicator with the desired flags to use CE reductions.
 
+## Environment plugin
+
+See [PCCL Environment Plugin](plugins/env/README.md) for provider selection, the versioned C interface,
+and a buildable example.
+
 ## Testing
 
 For performance benchmarking and functional validation, use [pccl-tests](https://github.com/t-head/pccl-tests). With the T-Head SAIL SDK and PCCL environments configured, run:

@@ -65,6 +65,8 @@ typedef enum { ncclTuningDisable, ncclTuningEnable, ncclTuningCustomEnable} nccl
 #define PROTO_DEPEND_ON_ICN(p) \
   (p == NCCL_PROTO_SIMPLE_BULK || p == NCCL_PROTO_SIGNAL || p == NCCL_PROTO_SIGNAL_BULK || p == NCCL_PROTO_SIMPLE_BULK_AR)
 
+#ifndef PCCL_DEBUG_LOGGER_TYPES_DEFINED
+#define PCCL_DEBUG_LOGGER_TYPES_DEFINED
 typedef enum {
   PCCL_LOG_ERROR = 0,
   PCCL_LOG_VERSION = 1,
@@ -99,5 +101,6 @@ typedef enum {
 } pcclDebugLogSubSys;
 
 typedef void (*pcclDebugLogger_t)(pcclDebugLogLevel level, unsigned long flags, const char *file, int line, const char *fmt, ...);
+#endif
 
 #endif

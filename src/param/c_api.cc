@@ -12,6 +12,7 @@
 
 #include "param/param.h"
 #include "core.h"
+#include "env.h"
 #include "debug.h"
 
 #include <cstdio>
@@ -27,14 +28,15 @@ static inline pcclParamRegistry::mapEntry* unwrap(pcclParamHandle_t* h) {
 }
 
 static inline void pcclParamCheckFlag(uint64_t flags, const char* key) {
+  static std::mutex warningMutex;
   static std::unordered_set<std::string> warningSet;
 
-  // skip if this key was checked before, avoid repetitive warning messages
-  if (warningSet.count(key)) {
-    return;
+  {
+    std::lock_guard<std::mutex> lock(warningMutex);
+    if (warningSet.count(key)) return;
+    warningSet.emplace(key);
   }
 
-  warningSet.emplace(key);
   if (flags & PCCL_PARAM_FLAG_UNUSED) {
     INFO(NCCL_ENV, "Warning: ENV %s is unused. Setting it has no effect.", key);
   } else if (flags & PCCL_PARAM_FLAG_DEPRECATED) {
@@ -57,6 +59,12 @@ pcclResult_t pcclParamBind(pcclParamHandle_t** out, const char* key) {
   char keyBuf[PCCL_PARAM_KEY_MAX];
   const char* canonKey = pcclParamNormalizeKey(key, keyBuf, sizeof(keyBuf));
   auto* entry = pcclParamRegistry::find(canonKey);
+  // A provider can register more keys during dlopen. Only a miss needs to
+  // trigger loading, after find() has released the registry lock.
+  if (!entry) {
+    NCCLCHECK(pcclInitEnv());
+    entry = pcclParamRegistry::find(canonKey);
+  }
   if (!entry) {
     INFO(NCCL_ENV, "PARAM: key \"%s\" not found in registry", key);
     return pcclInvalidArgument;
@@ -80,6 +88,7 @@ pcclResult_t pcclParamBind(pcclParamHandle_t** out, const char* key) {
       INFO(NCCL_ENV, "PARAM: type mismatch for key \"%s\"", e->info.key);    \
       return pcclInvalidArgument;                                             \
     }                                                                         \
+    NCCLCHECK(pcclInitEnv());                                                 \
     int len = 0;                                                              \
     return e->param->getRawData(out, sizeof(*out), &len);                     \
   }
@@ -107,6 +116,7 @@ pcclResult_t pcclParamGetStr(pcclParamHandle_t* h, const char** out) {
     INFO(NCCL_ENV, "PARAM: type mismatch for key \"%s\"", e->info.key);
     return pcclInvalidArgument;
   }
+  NCCLCHECK(pcclInitEnv());
   // Thread-local buffer to keep the returned pointer valid for the caller
   static thread_local std::string buffer;
   buffer = unwrap(h)->param->toString();
@@ -116,7 +126,8 @@ pcclResult_t pcclParamGetStr(pcclParamHandle_t* h, const char** out) {
 
 NCCL_API(pcclResult_t, pcclParamGet, pcclParamHandle_t* h, void* out, int maxLen, int* len);
 pcclResult_t pcclParamGet(pcclParamHandle_t* h, void* out, int maxLen, int* len) {
-  if (!h || !out) return pcclInvalidArgument;
+  if (!h || !out || !len || maxLen <= 0) return pcclInvalidArgument;
+  NCCLCHECK(pcclInitEnv());
   return unwrap(h)->param->getRawData(out, maxLen, len);
 }
 
@@ -126,6 +137,7 @@ pcclResult_t pcclParamGet(pcclParamHandle_t* h, void* out, int maxLen, int* len)
 NCCL_API(pcclResult_t, pcclParamGetAllParameterKeys, const char*** table, int* tableLen);
 pcclResult_t pcclParamGetAllParameterKeys(const char*** table, int* tableLen) {
   if (!table || !tableLen) return pcclInvalidArgument;
+  NCCLCHECK(pcclInitEnv());
 
   // Thread-local storage: keyTable owns string copies so ptrTable pointers remain
   // valid even if the registry map changes between calls.
@@ -158,6 +170,7 @@ pcclResult_t pcclParamGetAllParameterKeys(const char*** table, int* tableLen) {
 NCCL_API(pcclResult_t, pcclParamGetParameter, const char* key, const char** value, int* valueLen);
 pcclResult_t pcclParamGetParameter(const char* key, const char** value, int* valueLen) {
   if (!key || !value || !valueLen) return pcclInvalidArgument;
+  NCCLCHECK(pcclInitEnv());
 
   // Thread-local buffer to keep the returned pointer valid for the caller
   static thread_local std::string resultHolder;
@@ -181,11 +194,6 @@ pcclResult_t pcclParamGetParameter(const char* key, const char** value, int* val
 
 NCCL_API(void, pcclParamDumpAll);
 void pcclParamDumpAll(){
-  bool showAll = pcclParamDumpAllFlag();
-  printf("=== pcclParam Registry Dump ===\n");
-  std::lock_guard<std::mutex> regLock(pcclParamRegistry::mutex());
-  for (auto& kv : pcclParamRegistry::instance()) {
-    if (!showAll && !(kv.second.info.flags & PCCL_PARAM_FLAG_PUBLISHED)) continue;
-    printf("%s\n", kv.second.param->dump().c_str());
-  }
+  if (pcclInitEnv() != pcclSuccess) return;
+  pcclParamRegistry::dump(pcclParamDumpAllFlag());
 }

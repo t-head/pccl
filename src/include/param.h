@@ -10,12 +10,17 @@
 #define NCCL_PARAM_H_
 
 #include <stdint.h>
+#include "pccl.h"
 
 const char* userHomeDir();
-void setEnvFile(const char* fileName);
-void initEnv();
+pcclResult_t setEnvFile(const char* fileName);
+pcclResult_t initEnvFiles();
 const char *ncclGetEnv(const char *name);
 const char* pcclGetEnvWithDualPrefix(const char* name);
+const char* pcclGetEnvWithDualPrefix(const char* name, const char** source);
+// Read only the process environment without initializing or calling a plugin.
+const char* pcclGetProcessEnvWithDualPrefix(const char* name, const char** source = nullptr);
+const char* pcclLookupEnvWithDualPrefix(const char* name, const char* (*getValue)(const char*), const char** source);
 
 int64_t ncclLoadParam(char const* env, int64_t deftVal, int64_t uninitialized, int64_t* cache, int8_t* noCache);
 

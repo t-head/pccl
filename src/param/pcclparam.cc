@@ -11,6 +11,8 @@
 #include <cstring>
 #include "hggc_runtime.h"
 #include "pccl.h"
+#include "param/param_registry.h"
+#include "param/utils.h"
 
 int main(int argc, char* argv[]) {
   bool longFormat = false;
@@ -28,8 +30,11 @@ int main(int argc, char* argv[]) {
     }
   }
 
-  if (showAll) {
-    setenv("PCCL_PARAM_DUMP_ALL", "TRUE", 1);
+  // The long-format dump has no status return. Check before either output path.
+  const pcclResult_t envResult = pcclParamInitEnv();
+  if (envResult != pcclSuccess) {
+    fprintf(stderr, "PCCL environment initialization failed (error %d)\n", (int)envResult);
+    return EXIT_FAILURE;
   }
 
   bool initialized = false;
@@ -44,8 +49,14 @@ int main(int argc, char* argv[]) {
     }
   }
 
-  if (longFormat) {
+  // Explicit -a overrides the provider's visibility flag in either format.
+  if (showAll && longFormat) {
+    pcclParamRegistry::dump(true);
+  } else if (longFormat) {
     pcclParamDumpAll();
+  } else if (showAll) {
+    std::lock_guard<std::mutex> lock(pcclParamRegistry::mutex());
+    for (const auto& entry : pcclParamRegistry::instance()) puts(entry.first.c_str());
   } else {
     const char** keys = nullptr;
     int nkeys = 0;

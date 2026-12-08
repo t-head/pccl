@@ -16,9 +16,9 @@ PLUGIN_SO:=$(BUILDDIR)/$(LIB_NAME)
 
 build: $(PLUGIN_SO)
 
-$(PLUGIN_SO): plugin.c
+$(PLUGIN_SO): plugin.c pccl/tuner.h pccl/common.h
 	mkdir -p $(BUILDDIR)
-	$(CXX) $(INC:%=-I%) $(PPU_INC:%=-I%) $(if $(PCCL_SRC_ROOT),$(FILE_PREFIX_MAP)=$(PCCL_SRC_ROOT)=.) $(CXXSTD) -fPIC -shared -o $@ -Wl,-soname,$(LIB_NAME) $^
+	$(CXX) $(INC:%=-I%) $(PPU_INC:%=-I%) $(if $(PCCL_SRC_ROOT),$(FILE_PREFIX_MAP)=$(PCCL_SRC_ROOT)=.) $(CXXSTD) -fPIC -shared -o $@ -Wl,-soname,$(LIB_NAME) $<
 
 clean:
 	rm -f $(PLUGIN_SO)

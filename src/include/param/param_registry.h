@@ -13,8 +13,10 @@
 #include "param/common.h"
 #include "param/utils.h"
 
+#include <cstdio>
 #include <string>
 #include <unordered_map>
+#include <vector>
 #include <mutex>
 
 // C-linkage singleton accessor — exported as "pcclParamRegistryInstance"
@@ -68,8 +70,24 @@ public:
     return state().mtx;
   }
 
+  // Registered parameter objects outlive the dump. Their value lookups may
+  // call an external provider, so only collect pointers under the registry lock.
+  static void dump(bool showAll) {
+    std::vector<pcclParamInterface*> params;
+    {
+      std::lock_guard<std::mutex> lock(mutex());
+      params.reserve(instance().size());
+      for (const auto& kv : instance()) {
+        if (showAll || (kv.second.info.flags & PCCL_PARAM_FLAG_PUBLISHED)) params.push_back(kv.second.param);
+      }
+    }
+    std::puts("=== pcclParam Registry Dump ===");
+    for (auto* param : params) std::puts(param->dump().c_str());
+  }
+
   // Register a parameter; returns pcclInternalError on duplicate key.
-  static pcclResult_t add(std::string key, pcclParamInfo_t info, pcclParamInterface* param);
+  static PCCL_PARAM_COMPILER_EXPORT_SYMBOL pcclResult_t add(
+      std::string key, pcclParamInfo_t info, pcclParamInterface* param);
 
   // Find a parameter by key; returns nullptr if not found.
   static mapEntry* find(std::string key);
