@@ -14,6 +14,7 @@
 
 #include <unordered_map>
 #include <array>
+#include <vector>
 
 NCCL_PARAM(Nthreads, "NTHREADS", -2);
 NCCL_PARAM(Ll128Nthreads, "LL128_NTHREADS", -2);
@@ -59,6 +60,7 @@ static int getNthreads(const char* name, int env, int min, int max, int def) {
 // Enable everything but LL128, but only LL128 for allreduce.
 ncclResult_t ncclParseList(const char* str, const char* prefixElems[], int nprefixes, const char* elems[], int nelems, int* list) {
   ncclResult_t ret = ncclSuccess;
+  std::vector<int> defaultList(list, list + nprefixes * nelems);
   char* fullStr = strdup(str);
   char* tmpFullStr;
   char* fullToken = strtok_r(fullStr, ";", &tmpFullStr);
@@ -92,7 +94,9 @@ ncclResult_t ncclParseList(const char* str, const char* prefixElems[], int npref
     for (int p=0; p<nprefixes; p++) {
       if (prefix && strcasecmp(prefix, prefixElems[p]) != 0) continue;
       foundPrefix = true;
-      for (int e=0; e<nelems; e++) list[p*nelems+e] = unset;
+      for (int e=0; e<nelems; e++) {
+        list[p*nelems+e] = unset ? defaultList[p*nelems+e] : 0;
+      }
 
       char* tokStr = strdup(elemList);
       char* tmpStr;
