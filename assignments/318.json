@@ -1,0 +1,23 @@
+{
+  "classification": {
+    "base_ref": "main",
+    "head_sha": "604788a83e4dff95e166ddac1dc0282cabb593ad",
+    "input_fingerprint": "6abeeb1a08705efddb0d59cb7388c05b1349d872e9c076be37a9b20d5456f8ec",
+    "omitted_patches": [],
+    "pr_number": 318,
+    "proposal": {
+      "additional_modules": [],
+      "modules": [
+        "network",
+        "gin"
+      ],
+      "reason": "- network: `src/transport/net_ib/p2p.cc` adds `ncclSendCheck`/`ncclRecvCheck` and switches `ncclIbIsend`/`ncclIbIrecv` to first-use readiness, while `src/transport/net_ib/connect.cc` removes connect-time sender RTR/RTS+ready sync states; this is the core NET/IB transport handshake/connection-lifecycle change.\n- gin: `src/transport/net_ib/gin.cc` now explicitly drives send/recv comms to `base.ready` via `ncclSendCheck`/`ncclRecvCheck` before GIN barrier, a separate GIN proxy connection-progress behavior change needing GIN review."
+    },
+    "run_number": 369
+  },
+  "pending_run_id": 47971738746,
+  "reviewers": {
+    "gin": 262349997,
+    "network": 341355176
+  }
+}
