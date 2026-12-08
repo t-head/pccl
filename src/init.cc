@@ -27,6 +27,7 @@
 #include "utils.h"
 #include "gin.h"
 #include "mem_manager.h"
+#include "sym_kernels.h"
 #include <fcntl.h>
 #include <string.h>
 #include <stddef.h>
@@ -381,10 +382,11 @@ pthread_mutex_t initLock = PTHREAD_MUTEX_INITIALIZER;
 static bool initialized = false;
 static ncclResult_t ncclInit() {
   if (initialized) return ncclSuccess;
+  NCCLCHECK(initEnv());
+  NCCLCHECK(ncclSymkInitKernelEnv());
   pthread_mutex_lock(&initLock);
   if (!initialized) {
     setCpuStackSize();
-    initEnv();
     initGdrCopy();
     initGlobalVars();
     NCCLCHECK(bootstrapNetInit());
@@ -1486,7 +1488,7 @@ static ncclResult_t initTransportsRank(ncclComm_t comm, ncclComm_t parent, uint6
   allGather3Data[rank].nGraphChannels = comm->nGraphChannels;
   allGather3Data[rank].ceAutoAllGatherEligible =
       minCompCap >= 89 && algoStr == nullptr &&
-      pcclGetEnvWithDualPrefix("PCCL_SYM_KERNEL") == nullptr && pcclParamSymKernelId() < 0 &&
+      ncclSymkKernelEnv() == nullptr && pcclParamSymKernelId() < 0 &&
       comm->icnRmtType == PCCL_ICNLINK_SWITCH;
 
   NCCLCHECKGOTO(bootstrapAllGather(comm->bootstrap, allGather3Data, sizeof(*allGather3Data)), res, fail);

@@ -11,7 +11,7 @@ include ../makefiles/version.mk
 
 ##### src files
 SRCDIR ?= $(abspath .)
-INCEXPORTS  := pccl.h pccl_device.h \
+INCEXPORTS  := pccl.h pccl_device.h pccl_env.h pccl_plugin_log.h \
 	$(patsubst include/%,%,$(wildcard include/pccl_device/*.h include/pccl_device/*/*.h include/pccl_device/*/*/*.h))
 LIBSRCFILES := $(filter-out ce_coll_oki.cc,$(wildcard *.cc)) \
                $(wildcard graph/*.cc) \
@@ -140,7 +140,16 @@ staticlib : $(LIBDIR)/$(STATICLIBTARGET)
 
 binary : $(BINDIR)/$(BINNAME) $(BINDIR)/$(PARAMBIN)
 
-tests : graph_search_test unit_test
+tests : graph_search_test unit_test env_plugin_test
+
+.PHONY: env_plugin_test
+env_plugin_test: export CC := $(CC)
+env_plugin_test: export CXX := $(CXX)
+env_plugin_test: export PPU_SDK := $(PPU_SDK)
+env_plugin_test: export PPU_INC := $(PPU_INC)
+env_plugin_test: export PPU_LIB := $(PPU_LIB)
+env_plugin_test: lib
+	PCCL_HOME="$(BUILDDIR)" bash "$(SRCDIR)/../plugins/env/tests/check.sh"
 
 graph_search_test: lib
 	$(MAKE) -C $(TESTSDIR)/graph_search_test

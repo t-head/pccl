@@ -10,6 +10,7 @@
 #define NCCL_PLUGIN_H_
 
 #include "pccl_internal.h"
+#include <string>
 
 enum ncclPluginType {
     ncclPluginTypeNet,
@@ -24,6 +25,8 @@ void* ncclOpenGinPluginLib(const char* name);
 void* ncclOpenTunerPluginLib(const char* name);
 void* ncclOpenProfilerPluginLib(const char* name);
 void* ncclOpenEnvPluginLib(const char* name);
+void pcclEnvPluginInit();
+const char* pcclEnvPluginGetEnv(const char* name, std::string* storage, pcclResult_t* result = nullptr);
 void* ncclGetNetPluginLib(enum ncclPluginType type);
 ncclResult_t ncclClosePluginLib(void* handle, enum ncclPluginType type);
 
