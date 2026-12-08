@@ -139,7 +139,7 @@ cgroup recovery on every worker.
 
 `source-sanity.yml` treats GitHub
 Actions artifacts as the authoritative build store. A per-profile staging job
-validates a run-scoped NAS cache or downloads the artifact once, verifies its
+validates a run-attempt-scoped NAS cache or downloads the artifact once, verifies its
 source revisions, profile and SHA-256, and publishes it for all consumers. The
 standard single-node and two-node jobs therefore share one download.
 
@@ -287,7 +287,7 @@ python3 -S -B .github/xtest/group_cases.py \
 ```
 
 The group tree is hashed over every relative filename and file byte. A GitHub
-artifact is the backup and one validated copy is published to the run-scoped
+artifact is the backup and one validated copy is published to the run-attempt-scoped
 NAS cache with read-only files. Missing or invalid caches are restored from the
 backup with an atomic, interprocess-locked publication; an invalid tree is
 quarantined rather than deleted while readers may still use it. Every execution

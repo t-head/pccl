@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-FileCopyrightText: Copyright (c) 2026 T-Head (Shanghai) Semiconductor Co., Ltd. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
-"""Validate and atomically distribute automatic Case groups through a run-scoped NAS cache."""
+"""Validate and atomically distribute Case groups through a run-attempt-scoped NAS cache."""
 
 import argparse
 import fcntl

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-FileCopyrightText: Copyright (c) 2026 T-Head (Shanghai) Semiconductor Co., Ltd. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
-"""Validate GitHub build artifacts and manage a run-scoped NAS cache."""
+"""Validate GitHub build artifacts and manage a run-attempt-scoped NAS cache."""
 
 import argparse
 from contextlib import contextmanager
@@ -214,15 +214,15 @@ def publish(download, cache, profile, pccl_revision, pccl_tests_revision, expect
             shutil.rmtree(temporary)
 
 
-def cleanup(root, run_id, preserve_cache=False):
-    """Remove only build artifacts owned by this run; preserve all test results."""
-    if not run_id.isdigit():
-        raise ValueError("Run ID must be numeric")
+def cleanup(root, run_id, run_attempt, preserve_cache=False):
+    """Remove only build artifacts owned by this run attempt; preserve test results."""
+    if not run_id.isdigit() or not run_attempt.isdigit():
+        raise ValueError("Run ID and attempt must be numeric")
     root = Path(root)
     if root.is_symlink():
         raise ValueError("Cleanup refuses a symlinked run root")
-    if root.name != f"pccl-artifact-cache-{run_id}" or root.parent.name != "devops":
-        raise ValueError("Cleanup root is not the expected run-scoped artifact directory")
+    if root.name != f"{run_id}-{run_attempt}" or root.parent.name != "devops":
+        raise ValueError("Cleanup root is not the expected run-attempt-scoped artifact directory")
     names = ("staging", "shared-standard") if preserve_cache else ("staging", "cache", "shared-standard")
     for name in names:
         path = root / name
@@ -254,11 +254,12 @@ def main():
     cleanup_parser = subparsers.add_parser("cleanup")
     cleanup_parser.add_argument("--root", type=Path, required=True)
     cleanup_parser.add_argument("--run-id", required=True)
+    cleanup_parser.add_argument("--run-attempt", required=True)
     cleanup_parser.add_argument("--preserve-cache", action="store_true")
     args = parser.parse_args()
     try:
         if args.operation == "cleanup":
-            cleanup(args.root, args.run_id, args.preserve_cache)
+            cleanup(args.root, args.run_id, args.run_attempt, args.preserve_cache)
             return 0
         if args.operation == "create":
             record = create_record(args.archive, args.pccl_revision, args.pccl_tests_revision, args.profile)

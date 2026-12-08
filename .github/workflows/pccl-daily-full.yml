@@ -134,7 +134,7 @@ jobs:
       - name: Publish the original for-test tarball to NAS
         shell: bash
         env:
-          RUN_ROOT: /wl_nas/devops/pccl-artifact-cache-${{ github.run_id }}
+          RUN_ROOT: /wl_nas/devops/${{ github.run_id }}-${{ github.run_attempt }}
           SHA256: ${{ steps.identity.outputs.artifact_sha256 }}
           PCCL_REVISION: ${{ steps.identity.outputs.pccl_revision }}
           PCCL_TESTS_REVISION: ${{ steps.identity.outputs.pccl_tests_revision }}
@@ -462,7 +462,7 @@ jobs:
       - id: groups-cache
         name: Check for valid NAS Case groups
         env:
-          CACHE_DIR: /wl_nas/devops/pccl-artifact-cache-${{ github.run_id }}/cache/case-groups/${{ env.EXPECTED_GROUPS_SHA }}
+          CACHE_DIR: /wl_nas/devops/${{ github.run_id }}-${{ github.run_attempt }}/cache/case-groups/${{ env.EXPECTED_GROUPS_SHA }}
         run: |
           if python3 -S -B pccl/.github/xtest/case_group_cache.py validate \
             --directory "$CACHE_DIR" --expected-sha256 '${{ env.EXPECTED_GROUPS_SHA }}'; then
@@ -478,14 +478,14 @@ jobs:
       - name: Publish the validated Case groups to NAS
         if: steps.groups-cache.outputs.state == 'miss'
         env:
-          CACHE_DIR: /wl_nas/devops/pccl-artifact-cache-${{ github.run_id }}/cache/case-groups/${{ env.EXPECTED_GROUPS_SHA }}
+          CACHE_DIR: /wl_nas/devops/${{ github.run_id }}-${{ github.run_attempt }}/cache/case-groups/${{ env.EXPECTED_GROUPS_SHA }}
         run: |
           python3 -S -B pccl/.github/xtest/case_group_cache.py publish \
             --download case-groups-download --cache "$CACHE_DIR" \
             --expected-sha256 '${{ env.EXPECTED_GROUPS_SHA }}'
       - name: Confirm the final NAS Case groups
         env:
-          CACHE_DIR: /wl_nas/devops/pccl-artifact-cache-${{ github.run_id }}/cache/case-groups/${{ env.EXPECTED_GROUPS_SHA }}
+          CACHE_DIR: /wl_nas/devops/${{ github.run_id }}-${{ github.run_attempt }}/cache/case-groups/${{ env.EXPECTED_GROUPS_SHA }}
         run: |
           python3 -S -B pccl/.github/xtest/case_group_cache.py validate \
             --directory "$CACHE_DIR" --expected-sha256 '${{ env.EXPECTED_GROUPS_SHA }}'
@@ -521,7 +521,7 @@ jobs:
       - id: groups-cache
         name: Check the NAS Case-group cache before hardware allocation
         env:
-          CACHE_DIR: /wl_nas/devops/pccl-artifact-cache-${{ github.run_id }}/cache/case-groups/${{ env.EXPECTED_GROUPS_SHA }}
+          CACHE_DIR: /wl_nas/devops/${{ github.run_id }}-${{ github.run_attempt }}/cache/case-groups/${{ env.EXPECTED_GROUPS_SHA }}
         run: |
           if python3 -S -B pccl/.github/xtest/case_group_cache.py validate \
             --directory "$CACHE_DIR" --expected-sha256 '${{ env.EXPECTED_GROUPS_SHA }}'; then
@@ -537,7 +537,7 @@ jobs:
       - name: Restore the NAS Case-group cache
         if: steps.groups-cache.outputs.state == 'miss'
         env:
-          CACHE_DIR: /wl_nas/devops/pccl-artifact-cache-${{ github.run_id }}/cache/case-groups/${{ env.EXPECTED_GROUPS_SHA }}
+          CACHE_DIR: /wl_nas/devops/${{ github.run_id }}-${{ github.run_attempt }}/cache/case-groups/${{ env.EXPECTED_GROUPS_SHA }}
         run: |
           python3 -S -B pccl/.github/xtest/case_group_cache.py publish \
             --download case-groups-download --cache "$CACHE_DIR" \
@@ -545,7 +545,7 @@ jobs:
       - id: build-cache
         name: Check the NAS build cache before hardware allocation
         env:
-          CACHE_DIR: /wl_nas/devops/pccl-artifact-cache-${{ github.run_id }}/cache/standard/${{ env.EXPECTED_SHA }}
+          CACHE_DIR: /wl_nas/devops/${{ github.run_id }}-${{ github.run_attempt }}/cache/standard/${{ env.EXPECTED_SHA }}
         run: |
           STATE=$(python3 -S -B pccl/.github/xtest/artifact_cache.py probe \
             --directory "$CACHE_DIR" --profile standard \
@@ -575,7 +575,7 @@ jobs:
         env:
           PCCL_REVISION: ${{ needs.bundle.outputs.pccl_revision }}
           PCCL_TESTS_REVISION: ${{ needs.bundle.outputs.pccl_tests_revision }}
-          CACHE_DIR: /wl_nas/devops/pccl-artifact-cache-${{ github.run_id }}/cache/standard/${{ env.EXPECTED_SHA }}
+          CACHE_DIR: /wl_nas/devops/${{ github.run_id }}-${{ github.run_attempt }}/cache/standard/${{ env.EXPECTED_SHA }}
         run: |
           set -eu
           python3 -S -B pccl/.github/xtest/for_test_bundle.py prepare \
@@ -586,8 +586,8 @@ jobs:
             --expected-sha256 "$EXPECTED_SHA"
       - name: Confirm both NAS caches before hardware allocation
         env:
-          BUILD_CACHE: /wl_nas/devops/pccl-artifact-cache-${{ github.run_id }}/cache/standard/${{ env.EXPECTED_SHA }}
-          GROUPS_CACHE: /wl_nas/devops/pccl-artifact-cache-${{ github.run_id }}/cache/case-groups/${{ env.EXPECTED_GROUPS_SHA }}
+          BUILD_CACHE: /wl_nas/devops/${{ github.run_id }}-${{ github.run_attempt }}/cache/standard/${{ env.EXPECTED_SHA }}
+          GROUPS_CACHE: /wl_nas/devops/${{ github.run_id }}-${{ github.run_attempt }}/cache/case-groups/${{ env.EXPECTED_GROUPS_SHA }}
         run: |
           STATE=$(python3 -S -B pccl/.github/xtest/artifact_cache.py probe \
             --directory "$BUILD_CACHE" --profile standard \
@@ -655,10 +655,10 @@ jobs:
             umask 022
             cd /workspace/source
             export build_output=/workspace/source/output_standard
-            CACHE_DIR=/mnt/wl_nas/devops/pccl-artifact-cache-${{ github.run_id }}/cache/standard/${{ env.EXPECTED_SHA }}
-            GROUPS_DIR=/mnt/wl_nas/devops/pccl-artifact-cache-${{ github.run_id }}/cache/case-groups/${{ env.EXPECTED_GROUPS_SHA }}
+            CACHE_DIR=/mnt/wl_nas/devops/${{ github.run_id }}-${{ github.run_attempt }}/cache/standard/${{ env.EXPECTED_SHA }}
+            GROUPS_DIR=/mnt/wl_nas/devops/${{ github.run_id }}-${{ github.run_attempt }}/cache/case-groups/${{ env.EXPECTED_GROUPS_SHA }}
             CASE_INPUT=/workspace/source/case-input-$GROUP_ID
-            RESULT_ROOT=/mnt/wl_nas/devops/pccl-artifact-cache-${{ github.run_id }}/results/full/$GROUP_ID
+            RESULT_ROOT=/mnt/wl_nas/devops/${{ github.run_id }}-${{ github.run_attempt }}/results/full/$GROUP_ID
             rm -rf "$RESULT_ROOT"
             mkdir -p "$(dirname "$RESULT_ROOT")"
             unset PIP_INDEX_URL PIP_EXTRA_INDEX_URL 2>/dev/null || true
@@ -745,14 +745,14 @@ jobs:
             set -euo pipefail
             umask 022
             cd "$SOURCE_DIR"
-            CACHE_DIR=/mnt/wl_nas/devops/pccl-artifact-cache-${{ github.run_id }}/cache/standard/${{ env.EXPECTED_SHA }}
-            GROUPS_DIR=/mnt/wl_nas/devops/pccl-artifact-cache-${{ github.run_id }}/cache/case-groups/${{ env.EXPECTED_GROUPS_SHA }}
+            CACHE_DIR=/mnt/wl_nas/devops/${{ github.run_id }}-${{ github.run_attempt }}/cache/standard/${{ env.EXPECTED_SHA }}
+            GROUPS_DIR=/mnt/wl_nas/devops/${{ github.run_id }}-${{ github.run_attempt }}/cache/case-groups/${{ env.EXPECTED_GROUPS_SHA }}
             # A group-owned directory avoids both concurrent parent removal and
             # root-owned intermediate directories that final cleanup cannot remove.
-            SHARED_ROOT=/mnt/wl_nas/devops/pccl-artifact-cache-${{ github.run_id }}/shared-standard/$GROUP_ID
+            SHARED_ROOT=/mnt/wl_nas/devops/${{ github.run_id }}-${{ github.run_attempt }}/shared-standard/$GROUP_ID
             CASE_INPUT="$SHARED_ROOT/case-input"
             export build_output="$SHARED_ROOT/output_standard"
-            RESULT_ROOT=/mnt/wl_nas/devops/pccl-artifact-cache-${{ github.run_id }}/results/full/$GROUP_ID
+            RESULT_ROOT=/mnt/wl_nas/devops/${{ github.run_id }}-${{ github.run_attempt }}/results/full/$GROUP_ID
             rm -rf "$RESULT_ROOT" "$SHARED_ROOT"
             mkdir -p "$(dirname "$RESULT_ROOT")" "$SHARED_ROOT"
             cleanup_shared() {
@@ -846,14 +846,14 @@ jobs:
             set -euo pipefail
             umask 022
             cd "$SOURCE_DIR"
-            CACHE_DIR=/mnt/wl_nas/devops/pccl-artifact-cache-${{ github.run_id }}/cache/standard/${{ env.EXPECTED_SHA }}
-            GROUPS_DIR=/mnt/wl_nas/devops/pccl-artifact-cache-${{ github.run_id }}/cache/case-groups/${{ env.EXPECTED_GROUPS_SHA }}
+            CACHE_DIR=/mnt/wl_nas/devops/${{ github.run_id }}-${{ github.run_attempt }}/cache/standard/${{ env.EXPECTED_SHA }}
+            GROUPS_DIR=/mnt/wl_nas/devops/${{ github.run_id }}-${{ github.run_attempt }}/cache/case-groups/${{ env.EXPECTED_GROUPS_SHA }}
             # A group-owned directory avoids both concurrent parent removal and
             # root-owned intermediate directories that final cleanup cannot remove.
-            SHARED_ROOT=/mnt/wl_nas/devops/pccl-artifact-cache-${{ github.run_id }}/shared-standard/$GROUP_ID
+            SHARED_ROOT=/mnt/wl_nas/devops/${{ github.run_id }}-${{ github.run_attempt }}/shared-standard/$GROUP_ID
             CASE_INPUT="$SHARED_ROOT/case-input"
             export build_output="$SHARED_ROOT/output_standard"
-            RESULT_ROOT=/mnt/wl_nas/devops/pccl-artifact-cache-${{ github.run_id }}/results/full/$GROUP_ID
+            RESULT_ROOT=/mnt/wl_nas/devops/${{ github.run_id }}-${{ github.run_attempt }}/results/full/$GROUP_ID
             rm -rf "$RESULT_ROOT" "$SHARED_ROOT"
             mkdir -p "$(dirname "$RESULT_ROOT")" "$SHARED_ROOT"
             cleanup_shared() {
@@ -927,7 +927,7 @@ jobs:
         name: Check the NAS Case-group cache
         if: always()
         env:
-          CACHE_DIR: /wl_nas/devops/pccl-artifact-cache-${{ github.run_id }}/cache/case-groups/${{ needs.prepare.outputs.groups_sha256 }}
+          CACHE_DIR: /wl_nas/devops/${{ github.run_id }}-${{ github.run_attempt }}/cache/case-groups/${{ needs.prepare.outputs.groups_sha256 }}
         run: |
           if python3 -S -B pccl/.github/xtest/case_group_cache.py validate \
             --directory "$CACHE_DIR" --expected-sha256 '${{ needs.prepare.outputs.groups_sha256 }}'; then
@@ -943,7 +943,7 @@ jobs:
       - name: Restore the NAS Case-group cache
         if: always() && steps.groups-cache.outputs.state == 'miss'
         env:
-          CACHE_DIR: /wl_nas/devops/pccl-artifact-cache-${{ github.run_id }}/cache/case-groups/${{ needs.prepare.outputs.groups_sha256 }}
+          CACHE_DIR: /wl_nas/devops/${{ github.run_id }}-${{ github.run_attempt }}/cache/case-groups/${{ needs.prepare.outputs.groups_sha256 }}
         run: |
           python3 -S -B pccl/.github/xtest/case_group_cache.py publish \
             --download case-groups-download --cache "$CACHE_DIR" \
@@ -952,7 +952,7 @@ jobs:
         name: Confirm the NAS Case-group cache
         if: always()
         env:
-          CACHE_DIR: /wl_nas/devops/pccl-artifact-cache-${{ github.run_id }}/cache/case-groups/${{ needs.prepare.outputs.groups_sha256 }}
+          CACHE_DIR: /wl_nas/devops/${{ github.run_id }}-${{ github.run_attempt }}/cache/case-groups/${{ needs.prepare.outputs.groups_sha256 }}
         run: |
           python3 -S -B pccl/.github/xtest/case_group_cache.py validate \
             --directory "$CACHE_DIR" --expected-sha256 '${{ needs.prepare.outputs.groups_sha256 }}'
@@ -972,7 +972,7 @@ jobs:
 
           output = Path('public-results')
           output.mkdir(exist_ok=True)
-          group_root = (Path('/wl_nas/devops/pccl-artifact-cache-${{ github.run_id }}') /
+          group_root = (Path('/wl_nas/devops/${{ github.run_id }}-${{ github.run_attempt }}') /
                         'cache/case-groups/${{ needs.prepare.outputs.groups_sha256 }}')
           groups = json.loads((group_root / 'groups.json').read_text())
           (output / 'groups.json').write_text(json.dumps(groups, indent=2, sort_keys=True) + '\n')
@@ -989,7 +989,7 @@ jobs:
               raise ValueError('Daily execution coverage totals are inconsistent')
           if not groups:
               raise ValueError('No automatic groups were prepared')
-          results_root = Path('/wl_nas/devops/pccl-artifact-cache-${{ github.run_id }}') / 'results/full'
+          results_root = Path('/wl_nas/devops/${{ github.run_id }}-${{ github.run_attempt }}') / 'results/full'
           result_dirs = ({path.name for path in results_root.iterdir() if path.is_dir()}
                          if results_root.is_dir() else set())
           unexpected_groups = result_dirs - {group['id'] for group in groups}
@@ -1002,10 +1002,10 @@ jobs:
               group_output = output / group['id']
               completed = subprocess.run([
                   sys.executable, '-S', '-B', 'pccl/.github/xtest/daily_reconcile.py',
-                  '--input', str(Path('/wl_nas/devops/pccl-artifact-cache-${{ github.run_id }}') /
+                  '--input', str(Path('/wl_nas/devops/${{ github.run_id }}-${{ github.run_attempt }}') /
                                    'cache/case-groups/${{ needs.prepare.outputs.groups_sha256 }}' / group['id']),
                   '--profile', group['profile'], '--nodes', str(group['nodes']),
-                  '--results', str(Path('/wl_nas/devops/pccl-artifact-cache-${{ github.run_id }}') /
+                  '--results', str(Path('/wl_nas/devops/${{ github.run_id }}-${{ github.run_attempt }}') /
                                    'results/full' / group['id']),
                   '--output', str(group_output),
                   '--pccl-revision', os.environ['PCCL_REVISION'],
@@ -1047,8 +1047,8 @@ jobs:
           name: m890p-daily-full-results
           path: |
             public-results/
-            /wl_nas/devops/pccl-artifact-cache-${{ github.run_id }}/results/**/raw.log
-            /wl_nas/devops/pccl-artifact-cache-${{ github.run_id }}/results/**/dmesg*.log
+            /wl_nas/devops/${{ github.run_id }}-${{ github.run_attempt }}/results/**/raw.log
+            /wl_nas/devops/${{ github.run_id }}-${{ github.run_attempt }}/results/**/dmesg*.log
           if-no-files-found: warn
           overwrite: true
           retention-days: 90
@@ -1073,14 +1073,14 @@ jobs:
             esac
             PYTHONPATH=deps/xlsxwriter-3.2.5-py3-none-any.whl \
               python3 -S -B pccl/.github/xtest/performance_report.py report \
-              --selection /wl_nas/devops/pccl-artifact-cache-${{ github.run_id }}/cache/case-groups/${{ needs.prepare.outputs.groups_sha256 }}/performance-cases.json \
-              --groups /wl_nas/devops/pccl-artifact-cache-${{ github.run_id }}/cache/case-groups/${{ needs.prepare.outputs.groups_sha256 }}/groups.json \
-              --coverage /wl_nas/devops/pccl-artifact-cache-${{ github.run_id }}/cache/case-groups/${{ needs.prepare.outputs.groups_sha256 }}/execution-coverage.json \
-              --results-root /wl_nas/devops/pccl-artifact-cache-${{ github.run_id }}/results/full \
+              --selection /wl_nas/devops/${{ github.run_id }}-${{ github.run_attempt }}/cache/case-groups/${{ needs.prepare.outputs.groups_sha256 }}/performance-cases.json \
+              --groups /wl_nas/devops/${{ github.run_id }}-${{ github.run_attempt }}/cache/case-groups/${{ needs.prepare.outputs.groups_sha256 }}/groups.json \
+              --coverage /wl_nas/devops/${{ github.run_id }}-${{ github.run_attempt }}/cache/case-groups/${{ needs.prepare.outputs.groups_sha256 }}/execution-coverage.json \
+              --results-root /wl_nas/devops/${{ github.run_id }}-${{ github.run_attempt }}/results/full \
               --reconciliation-root public-results \
               --platform "$platform" \
               --output "public-results/PCCL_${report_name}_daily_perf_${{ github.run_id }}.xlsx" \
-              --run-id '${{ github.run_id }}' \
+              --run-id '${{ github.run_id }}' --run-attempt '${{ github.run_attempt }}' \
               --run-url '${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}' \
               --dataset "$DATASET" \
               --source-revision '${{ needs.bundle.outputs.pccl_revision }}' \
@@ -1120,12 +1120,12 @@ jobs:
           )
           if [ "$PRESERVE" = 1 ]; then
             python3 -S -B pccl/.github/xtest/artifact_cache.py cleanup \
-              --root /wl_nas/devops/pccl-artifact-cache-${{ github.run_id }} \
-              --run-id '${{ github.run_id }}' --preserve-cache
+              --root /wl_nas/devops/${{ github.run_id }}-${{ github.run_attempt }} \
+              --run-id '${{ github.run_id }}' --run-attempt '${{ github.run_attempt }}' --preserve-cache
           else
             python3 -S -B pccl/.github/xtest/artifact_cache.py cleanup \
-              --root /wl_nas/devops/pccl-artifact-cache-${{ github.run_id }} \
-              --run-id '${{ github.run_id }}'
+              --root /wl_nas/devops/${{ github.run_id }}-${{ github.run_attempt }} \
+              --run-id '${{ github.run_id }}' --run-attempt '${{ github.run_attempt }}'
           fi
       - name: Report daily execution and cleanup failures
         if: always()
