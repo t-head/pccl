@@ -1,0 +1,21 @@
+{
+  "classification": {
+    "base_ref": "main",
+    "head_sha": "2b6b1539946f2329476b395a1dd4133ac759b5ce",
+    "input_fingerprint": "1095da7f85b726614f5cfbf79393f5b8e9b73d2b52956629606bddb18c740cc8",
+    "omitted_patches": [],
+    "pr_number": 329,
+    "proposal": {
+      "additional_modules": [],
+      "modules": [
+        "other"
+      ],
+      "reason": "The core change is a new process-wide environment-provider plugin system that is not covered by any catalog scope: `src/plugin/env.cc` implements `PCCL_ENV_PLUGIN` library selection, v2/v1 ABI loading, init/finalize lifecycle, and fallback to process `getenv`, while `src/misc/param.cc` routes dual-prefix parameter lookup through `pcclEnvPluginGetEnv` and `src/include/pccl_env.h` defines the new public plugin ABI contract."
+    },
+    "run_number": 394
+  },
+  "pending_run_id": 48060522675,
+  "reviewers": {
+    "other": 335730053
+  }
+}
