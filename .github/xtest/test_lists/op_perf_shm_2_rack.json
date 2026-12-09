@@ -4,7 +4,7 @@
   "defaults": {
     "check": "exit_code",
     "case_name": "test_op_2_rack_icn{icn}_{operation}_ranks_{ranks}_nnodes{nodes}",
-    "command": "mpirun --allow-run-as-root -x PCCL_GDR_CPU_FLUSH=1 -x PCCL_CPU_FLUSH_ASYNC=1 -x NCCL_IB_ADAPTIVE_ROUTING=1 -x NCCL_IB_OOO_RQ=1 -np {ranks} -npernode {npernode} -x PATH={path} -x LD_LIBRARY_PATH={ld_library_path} --hostfile {hostfile} --mca btl_tcp_if_include {mpi_interface} -x NCCL_DEBUG=INFO -x LD_LIBRARY_PATH=$LD_LIBRARY_PATH {operation} -b 4 -e 16G -f 2 -g 1 -t 1 --elapsed_type 1"
+    "command": "mpirun --allow-run-as-root -x PCCL_GDR_CPU_FLUSH=1 -x PCCL_CPU_FLUSH_ASYNC=1 -np {ranks} -npernode {npernode} -x PATH={path} -x LD_LIBRARY_PATH={ld_library_path} --hostfile {hostfile} --mca btl_tcp_if_include {mpi_interface} -x NCCL_DEBUG=INFO -x LD_LIBRARY_PATH=$LD_LIBRARY_PATH {operation} -b 4 -e 16G -d half -f 2 -g 1 -t 1 --elapsed_type 1"
   },
   "axes": {
     "operation": [
@@ -37,7 +37,7 @@
     "source_revision": "80738685d8b2e2066223119594805e5255f4a8c8",
     "source_selection": "m890p_daily_standard_full",
     "source_case_count": 36,
-    "source_rows_sha256": "2b4b40f6419067f105d3b39580cccc1015852f7b77c49a302eb0263cde9df7b6",
+    "source_rows_sha256": "12700e6f3569173086cf4d9aae788b206cab88f77ca90e85b4e267e1dff26f96",
     "source_suites": [
       "pccl_shm_op_perf_2_rack_icn16_plan/op_perf_shm_2_rack_icn16_suite",
       "pccl_shm_op_perf_2_rack_icn32_plan/op_perf_shm_2_rack_icn32_suite",

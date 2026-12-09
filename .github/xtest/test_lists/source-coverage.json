@@ -1,5 +1,5 @@
 {
-  "selected_cases": 10193,
+  "selected_cases": 10233,
   "selected_suites": [
     {
       "cards_per_node": 8,
@@ -253,7 +253,7 @@
     },
     {
       "cards_per_node": 8,
-      "cases": 6,
+      "cases": 9,
       "nodes": 2,
       "plan": "pccl_shm_op_perf_rdma_multi_node2_plan",
       "runner_types": [
@@ -263,7 +263,7 @@
     },
     {
       "cards_per_node": 8,
-      "cases": 6,
+      "cases": 9,
       "nodes": 4,
       "plan": "pccl_shm_op_perf_rdma_multi_node4_plan",
       "runner_types": [
@@ -273,7 +273,7 @@
     },
     {
       "cards_per_node": 8,
-      "cases": 6,
+      "cases": 9,
       "nodes": 8,
       "plan": "pccl_shm_op_perf_rdma_multi_node8_plan",
       "runner_types": [
@@ -293,7 +293,7 @@
     },
     {
       "cards_per_node": 8,
-      "cases": 15,
+      "cases": 20,
       "nodes": 2,
       "plan": "pccl_shm_symetric_perf_multi_node2_plan",
       "runner_types": [
@@ -303,7 +303,7 @@
     },
     {
       "cards_per_node": 8,
-      "cases": 15,
+      "cases": 20,
       "nodes": 4,
       "plan": "pccl_shm_symetric_perf_multi_node4_plan",
       "runner_types": [
@@ -313,7 +313,7 @@
     },
     {
       "cards_per_node": 8,
-      "cases": 15,
+      "cases": 20,
       "nodes": 8,
       "plan": "pccl_shm_symetric_perf_multi_node8_plan",
       "runner_types": [
@@ -323,7 +323,7 @@
     },
     {
       "cards_per_node": 8,
-      "cases": 45,
+      "cases": 60,
       "nodes": 1,
       "plan": "pccl_shm_symetric_perf_single_node1_plan",
       "runner_types": [
@@ -343,7 +343,7 @@
     },
     {
       "cards_per_node": 8,
-      "cases": 1294,
+      "cases": 1295,
       "nodes": 1,
       "plan": "pccl_shm_postsil_unit_test_single_node1_plan",
       "runner_types": [

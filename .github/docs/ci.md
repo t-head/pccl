@@ -14,7 +14,7 @@ CI runs on two hardware platforms:
 | --- | --- | --- | --- | --- |
 | **PR checkin** ([source-sanity.yml](../workflows/source-sanity.yml)) | Required PR gate | 1-node (`standard`, `notsm`) & 2-node (`standard`) | 1-node (`standard`, `notsm`) & 2-node (`standard`) | [MINIMAL_CSV.md](../xtest/MINIMAL_CSV.md) |
 | **Manual `smoke`** ([pccl-daily-full.yml](../workflows/pccl-daily-full.yml)) | Manual sanity (default) | 1-node | 1-node & 2-node | [ON_DEMAND_TEST_LISTS.md](../xtest/ON_DEMAND_TEST_LISTS.md) |
-| **Daily / manual `full`** ([pccl-daily-full.yml](../workflows/pccl-daily-full.yml)) | Auto nightly & manual | Scheduled: 1/2/4-node; manual: up to 8/16-node | 1/2-node | [ON_DEMAND_TEST_LISTS.md](../xtest/ON_DEMAND_TEST_LISTS.md) |
+| **Daily / manual `full`** ([pccl-daily-full.yml](../workflows/pccl-daily-full.yml)) | Auto nightly & manual | Monday-Thursday: 1/2/4-node; Friday weekly: every daily Case plus 8/16-node; manual: up to 8/16-node | 1/2-node | [ON_DEMAND_TEST_LISTS.md](../xtest/ON_DEMAND_TEST_LISTS.md) |
 
 ### PR checkin (`PCCL Tests Gate`)
 
@@ -41,7 +41,7 @@ python3 -S -B .github/xtest/run_cases.py --input .github/xtest/minimal-csv --pro
 python3 -S -B .github/xtest/run_cases.py --input .github/xtest/minimal-csv-oam810e-eic --profile standard --nodes 1 --validate-only
 ```
 
-- **Daily / manual dispatches**: generated from `.github/xtest/test_lists` ([ON_DEMAND_TEST_LISTS.md](../xtest/ON_DEMAND_TEST_LISTS.md)). Nightly `build-artifactory-ppu.yml` runs automatically dispatch `full` (`allowed_nodes=1,2,4`); manual dispatches default to `smoke` (with `allowed_nodes=1,2,4,8`), require an unexpired `build_artifact_id` from the same ref (artifact ID, not build run ID), and can filter by `platform`, `nodes`, `allowed_nodes`, or `suite`.
+- **Daily / manual dispatches**: generated from `.github/xtest/test_lists` ([ON_DEMAND_TEST_LISTS.md](../xtest/ON_DEMAND_TEST_LISTS.md)). The for-test bundle is the first build matrix row. Nightly `build-artifactory-ppu.yml` runs dispatch `full` after Monday-Thursday builds (`allowed_nodes=1,2,4`) and the complete weekly plan after Friday builds, including every daily Case plus 8/16 nodes. Push-triggered builds still build and upload the bundle but do not automatically dispatch tests. Manual dispatches default to `smoke` (with `allowed_nodes=1,2,4,8`), require an unexpired `build_artifact_id` from the same ref (artifact ID, not build run ID), and can filter by `platform`, `nodes`, `allowed_nodes`, or `suite`.
 
 ### Security isolation, cache, and logs
 

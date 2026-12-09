@@ -38,28 +38,16 @@ def public_hpn_sdk_url(url):
     return urlunsplit((parsed.scheme, parsed.netloc.rsplit("@", 1)[-1], parsed.path, "", ""))
 
 
-OP_PERF_SUITES = {
-    "op_perf_shm_single_node_suite",
-    "op_perf_shm_multi_nodes2_suite",
-    "op_perf_shm_multi_nodes4_suite",
-    "op_perf_shm_multi_nodes8_suite",
-    "op_perf_shm_2_rack_icn8_suite",
-    "op_perf_shm_2_rack_icn16_suite",
-    "op_perf_shm_2_rack_icn32_suite",
-    "op_perf_shm_2_rack_icn64_suite",
-    "op_perf_rdma_shm_multi_nodes2_suite",
-    "op_perf_rdma_shm_multi_nodes4_suite",
-    "op_perf_rdma_shm_multi_nodes8_suite",
-    "op_perf_810e_single_node_suite",
-    "op_perf_810e_multi_nodes2_suite",
-    "op_perf_eic_810e_multi_nodes2_suite",
-    "op_perf_rdma_810e_multi_nodes2_suite",
-}
-LOCAL_REGISTER_SUITES = {
-    "local_register_perf_shm_single_node_suite",
-    "local_register_perf_shm_multi_nodes2_suite",
-    "local_register_perf_810e_single_node_suite",
-}
+# These source collectors all consume the same dual-layout benchmark table.
+# Keep the source collector names explicit so a different perf output format
+# cannot silently fall through to the NCCL-style parser.
+PERF_SUITE_REGISTRY = (
+    ("device_api_perf", "device-api 性能", "OpDataCollector"),
+    ("copyengine_perf", "copyengine 性能", "CopyengineDataCollector"),
+    ("local_register_perf", "local-register 性能", "Op/SymetricDataCollector"),
+    ("symetric_perf", "symetric 性能", "SymetricDataCollector"),
+    ("op_perf", "普通 op_perf", "OpDataCollector"),
+)
 PLACEMENTS = ("out-of-place", "in-place")
 
 
@@ -67,11 +55,16 @@ def _key(case):
     return case["plan"], case["suite"], case["name"]
 
 
+def _registration(case):
+    return next((entry for entry in PERF_SUITE_REGISTRY if entry[0] in case["suite"]), None)
+
+
 def _category(case):
-    if case["suite"] in OP_PERF_SUITES:
-        return "普通 op_perf"
-    if case["suite"] in LOCAL_REGISTER_SUITES:
-        return "local-register 性能"
+    registration = _registration(case)
+    if registration is not None:
+        return registration[1]
+    if "perf" in case["suite"]:
+        raise ValueError(f"No performance parser registered for Suite: {case['suite']}")
     if case["check"] == "performance":
         return "其他性能"
     return None
@@ -163,7 +156,25 @@ def expected_sizes(command):
 
 def _ranks(case):
     match = re.search(r"(?:^|_)ranks_([0-9]+)(?:_|$)", case["name"])
-    return int(match.group(1)) if match else case["nodes"] * case["cards_per_node"]
+    if match:
+        return int(match.group(1))
+    tokens = shlex.split(case["cmd"])
+    # Prefer MPI's global process count over single-process benchmark options.
+    for options in (("-np", "--np"), ("--ranks", "--num-gpus", "--num_gpus", "-t")):
+        for index, token in enumerate(tokens):
+            option, equals, attached = token.partition("=")
+            if option not in options:
+                continue
+            if equals:
+                value = attached
+            elif index + 1 < len(tokens):
+                value = tokens[index + 1]
+            else:
+                raise ValueError("Missing benchmark rank count")
+            if not re.fullmatch(r"[1-9][0-9]*", value):
+                raise ValueError("Benchmark rank count must be a positive integer")
+            return int(value)
+    return case["nodes"] * case["cards_per_node"]
 
 
 def _topology(case):
@@ -244,6 +255,8 @@ def _alignment(rows, expected):
 
 def _parse_case(case, log_path, expected):
     """Use the executor's parser, then add non-gating completeness metadata."""
+    if _registration(case) is None and case["check"] != "performance":
+        raise ValueError(f"No performance parser registered for Suite: {case['suite']}")
     text = log_path.read_bytes().decode("utf-8", errors="replace")
     parsed = run_cases.parse_performance(text, allow_unsupported=True, skip_malformed=True)
     rows = []
@@ -751,6 +764,10 @@ def write_workbook(report, output):
             ("performance_cases", summary["performance_cases"], "包括未执行和资源排除的性能相关 Case"),
             ("metric_rows", summary["metric_rows"], "双布局原始行与显式缺行"),
             ("parser", "run_cases.parse_performance", "与执行器共用同一性能表解析实现"),
+            ("perf_suite_registry",
+             json.dumps({marker: collector for marker, _, collector in PERF_SUITE_REGISTRY},
+                        ensure_ascii=False, sort_keys=True),
+             "源 DataCollector 对应关系；当前注册的输出均使用双布局性能表"),
             ("gate_policy", "unchanged", "exit_code 不因为报告解析而改变门禁"),
             ("result_counts", json.dumps(summary["execution"]["result_counts"], sort_keys=True),
              "按全部执行组 results.csv 统计"),

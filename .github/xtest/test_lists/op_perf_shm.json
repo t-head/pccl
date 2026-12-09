@@ -30,19 +30,19 @@
   "groups": [
     {
       "name": "single", "nodes": [1], "axes": ["operation"], "layout_set": "single",
-      "command": "mpirun --allow-run-as-root -x PCCL_GDR_CPU_FLUSH=1 -x PCCL_CPU_FLUSH_ASYNC=1 -x NCCL_IB_ADAPTIVE_ROUTING=1 -x NCCL_IB_OOO_RQ=1 -np {ranks} -npernode {npernode} -mca btl_tcp_if_include {mpi_interface} -mca btl ^openib -mca btl_openib_warn_no_device_params_found 0 -x NCCL_DEBUG=INFO -x NCCL_DEBUG_SUBSYS=ALLOC,PROFILE {operation} -t 1 -g 1 -d half -b 8 -e 16G -f 2 -n 20 -w 5 --elapsed_type 1"
+      "command": "mpirun --allow-run-as-root -x PCCL_GDR_CPU_FLUSH=1 -x PCCL_CPU_FLUSH_ASYNC=1 -np {ranks} -npernode {npernode} -mca btl_tcp_if_include {mpi_interface} -mca btl ^openib -mca btl_openib_warn_no_device_params_found 0 -x NCCL_DEBUG=INFO -x NCCL_DEBUG_SUBSYS=ALLOC,PROFILE {operation} -t 1 -g 1 -b 8 -e 16G -d half -f 2 -n 20 -w 5 --elapsed_type 1"
     },
     {
       "name": "nodes2", "nodes": [2], "axes": ["operation"], "layout_set": "nodes2",
-      "command": "mpirun --allow-run-as-root -x PCCL_GDR_CPU_FLUSH=1 -x PCCL_CPU_FLUSH_ASYNC=1 -x NCCL_IB_ADAPTIVE_ROUTING=1 -x NCCL_IB_OOO_RQ=1 -np {ranks} -npernode {npernode} -x PATH={path} -x LD_LIBRARY_PATH={ld_library_path} --hostfile {hostfile} -mca btl_tcp_if_include {mpi_interface} -x NCCL_DEBUG=INFO {operation} -b 8 -e 16G -f 2 -g 1 -t 1 --elapsed_type 1"
+      "command": "mpirun --allow-run-as-root -x PCCL_GDR_CPU_FLUSH=1 -x PCCL_CPU_FLUSH_ASYNC=1 -np {ranks} -npernode {npernode} -x PATH={path} -x LD_LIBRARY_PATH={ld_library_path} --hostfile {hostfile} -mca btl_tcp_if_include {mpi_interface} -x NCCL_DEBUG=INFO {operation} -b 8 -e 16G -d half -f 2 -g 1 -t 1 --elapsed_type 1"
     },
     {
       "name": "nodes4", "nodes": [4], "axes": ["operation"], "layout_set": "nodes4",
-      "command": "mpirun --allow-run-as-root -x PCCL_GDR_CPU_FLUSH=1 -x PCCL_CPU_FLUSH_ASYNC=1 -x NCCL_IB_ADAPTIVE_ROUTING=1 -x NCCL_IB_OOO_RQ=1  -np {ranks} -npernode {npernode} -x PATH={path} -x LD_LIBRARY_PATH={ld_library_path} --hostfile {hostfile} --mca btl_tcp_if_include {mpi_interface} -x NCCL_DEBUG=INFO {operation} -b 8 -e 16G -f 2 -g 1 -t 1 --elapsed_type 1"
+      "command": "mpirun --allow-run-as-root -x PCCL_GDR_CPU_FLUSH=1 -x PCCL_CPU_FLUSH_ASYNC=1 -np {ranks} -npernode {npernode} -x PATH={path} -x LD_LIBRARY_PATH={ld_library_path} --hostfile {hostfile} --mca btl_tcp_if_include {mpi_interface} -x NCCL_DEBUG=INFO {operation} -b 8 -e 16G -d half -f 2 -g 1 -t 1 --elapsed_type 1"
     },
     {
       "name": "nodes8", "nodes": [8], "axes": ["operation"], "layout_set": "nodes8",
-      "command": "mpirun --allow-run-as-root -x PCCL_GDR_CPU_FLUSH=1 -x PCCL_CPU_FLUSH_ASYNC=1 -x NCCL_IB_ADAPTIVE_ROUTING=1 -x NCCL_IB_OOO_RQ=1  -np {ranks} -npernode {npernode} -x PATH={path} -x LD_LIBRARY_PATH={ld_library_path} --hostfile {hostfile} --mca btl_tcp_if_include {mpi_interface} -x NCCL_DEBUG=INFO {operation} -b 8 -e 16G -f 2 -g 1 -t 1 --elapsed_type 1"
+      "command": "mpirun --allow-run-as-root -x PCCL_GDR_CPU_FLUSH=1 -x PCCL_CPU_FLUSH_ASYNC=1 -np {ranks} -npernode {npernode} -x PATH={path} -x LD_LIBRARY_PATH={ld_library_path} --hostfile {hostfile} --mca btl_tcp_if_include {mpi_interface} -x NCCL_DEBUG=INFO {operation} -b 8 -e 16G -d half -f 2 -g 1 -t 1 --elapsed_type 1"
     }
   ],
   "profiles": {
@@ -60,7 +60,7 @@
     "source_revision": "80738685d8b2e2066223119594805e5255f4a8c8",
     "source_selection": "m890p_daily_standard_full",
     "source_case_count": 54,
-    "source_rows_sha256": "84b060f595e4797fb080199fd2f8d7982952d853dc46139cc9348af52083c126",
+    "source_rows_sha256": "04db2b91ae8e389a61606addf3cfedf5fb09c1b3f1319c73a214dac616cd3dcb",
     "source_suites": [
       "pccl_shm_op_perf_multi_node2_plan/op_perf_shm_multi_nodes2_suite",
       "pccl_shm_op_perf_multi_node4_plan/op_perf_shm_multi_nodes4_suite",

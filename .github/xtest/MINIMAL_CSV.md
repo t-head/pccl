@@ -182,14 +182,18 @@ The M890P `smoke` selection generates four Cases from op_perf, postsil daily
 and native unit families. The dual-platform smoke dataset generates nine
 Cases in five groups: those four M890P Cases plus 810E single-node op_perf,
 native collective and graph Cases, two-node RDMA and two-node EIC. The M890P
-`full` dataset generates 10,203 standard Cases from 35 Suites, with
+`full` dataset generates 10,243 standard Cases from 35 Suites, with
 unsupported or out-of-scope source selections recorded in
 `test_lists/source-coverage.json`. The notsm daily profile is intentionally
 empty. Generated CSV is a temporary prepare artifact, not a maintained input.
-There is no separate full-test cron: the nightly `build_artifactory` starts at
-19:00 Asia/Shanghai, and the automatic full test runs after its for-test row
-uploads the bundle. Automatic runs execute only 1/2/4-node groups.
-For M890P, this selects 9,484 Cases in 25 groups and excludes 719 Cases with
+The nightly `build_artifactory` starts at 19:00 Asia/Shanghai, and the automatic
+full test runs after its first for-test row uploads the bundle. Monday-Thursday
+scheduled runs execute daily 1/2/4-node groups. Friday's scheduled run executes
+the weekly plan with every daily Case and the 8/16-node groups. Scheduled
+weekend builds do not dispatch tests. Manual builds retain the 1/2/4-node
+dispatch policy. Push-triggered builds still build and upload the for-test
+bundle but do not automatically dispatch tests.
+For M890P, this selects 9,516 Cases in 25 groups and excludes 727 Cases with
 8 or 16 nodes. Manual dispatch requires `build_artifact_id` from a compatible
 build on the same ref, defaults to 1/2/4/8 nodes, and can opt in to
 16 nodes with `allowed_nodes`. Excluded Cases remain in the export.
@@ -197,17 +201,18 @@ build on the same ref, defaults to 1/2/4/8 nodes, and can opt in to
 `disabled by daily resource policy`; they are not passed or skipped tests.
 
 Automatic runs allow each execution group 1,440 minutes (24 hours) for queueing
-and execution, except Friday's nightly build, which allows 2,880 minutes
-(48 hours). Manual dispatch exposes `execution_timeout_minutes` with a default
-of 1,440; the execute Job adds 30 minutes for setup and cleanup. These workflow
-limits do not change the Suite or Case timeouts in the generated input.
+and execution, except Friday's weekly run, which allows 2,880 minutes
+(48 hours). Manual dispatch exposes
+`execution_timeout_minutes` with a default of 1,440; the execute Job adds 30
+minutes for setup and cleanup. These workflow limits do not change the Suite or
+Case timeouts in the generated input.
 
-The 810E `full` conversion adds 7,676 selected Cases after excluding all 36
+The 810E `full` conversion adds 7,688 selected Cases after excluding all 42
 FP8 Cases and the 24 GIN Cases inherited from the shared M890P device_api
 family. The dedicated 18-Case 810E GIN3 selection is deferred until GIN
 communicator support is validated on the target environment. M890P GIN coverage
-is unchanged. The combined export has 17,879 Cases and the scheduled node
-policy selects 17,160 Cases in 50 groups. The 810E selection is unchanged.
+is unchanged. The combined export has 17,931 Cases and the scheduled node
+policy selects 17,204 Cases in 50 groups.
 This is generation coverage only, not a claim that the full hardware dataset
 has been executed.
 
