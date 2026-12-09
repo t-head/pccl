@@ -38,20 +38,25 @@ jobs:
             grep ' - cgroup2 ' /proc/self/mountinfo
             python3 - <<'PYTHON'
             from pathlib import Path
-            import os, subprocess, tempfile, time
+            import os, signal, subprocess, tempfile, time
             root = Path('/sys/fs/cgroup')
             rel = next(s[3:] for s in Path('/proc/self/cgroup').read_text().splitlines() if s.startswith('0::'))
             parent = root / rel.lstrip('/')
             assert str(os.getpid()) in (parent / 'cgroup.procs').read_text().split(), 'not our own cgroup'
-            with tempfile.TemporaryDirectory(prefix='pccl-probe-', dir=parent) as tmp:
-                leaf = Path(tmp)
-                with subprocess.Popen(['/bin/sh', '-c', 'echo 0 > "$1/cgroup.procs" && exec sleep 30', 'probe', tmp]) as child:
+            leaf = Path(tempfile.mkdtemp(prefix='pccl-probe-', dir=parent))
+            try:
+                with subprocess.Popen(['/bin/sh', '-c', 'echo 0 > "$1/cgroup.procs" && exec sleep 30', 'probe', str(leaf)]) as child:
                     try:
                         for _ in range(100):
                             if 'populated 1' in (leaf/'cgroup.events').read_text(): break
                             time.sleep(.02)
                         else: raise RuntimeError('child not enrolled')
-                        (leaf/'cgroup.kill').write_text('1')
+                        assert [child.pid] == list(map(int, (leaf/'cgroup.procs').read_text().split()))
+                        fd = os.pidfd_open(child.pid)
+                        try:
+                            assert str(child.pid) in (leaf/'cgroup.procs').read_text().split()
+                            signal.pidfd_send_signal(fd, signal.SIGKILL)
+                        finally: os.close(fd)
                         assert child.wait(timeout=3) == -9
                         for _ in range(100):
                             if 'populated 0' in (leaf/'cgroup.events').read_text(): break
@@ -59,7 +64,6 @@ jobs:
                         else: raise RuntimeError('leaf still populated')
                     finally:
                         if child.poll() is None: child.kill()
-                # cgroupfs pseudo-files must not be unlinked by TemporaryDirectory.
-                leaf.rmdir()
+            finally: leaf.rmdir()
             print('owned cgroup: create, attach, kill, empty, remove: PASS')
             PYTHON
