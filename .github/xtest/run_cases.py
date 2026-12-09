@@ -430,7 +430,8 @@ def _release_scope(leaf):
         if time.monotonic() >= deadline:
             failures = {pid: signal_errors[pid] for pid in members if pid in signal_errors}
             raise OSError(f"Case cgroup still populated; visible PIDs: {members}; signal errors: {failures}")
-        if not callable(getattr(os, "pidfd_open", None)) or not callable(getattr(signal, "pidfd_send_signal", None)):
+        if members and not (callable(getattr(os, "pidfd_open", None)) and
+                            callable(getattr(signal, "pidfd_send_signal", None))):
             raise OSError("Cannot safely signal populated Case cgroup without pidfds")
         for member in set(members):
             if not member.isdecimal() or int(member) <= 0:
@@ -454,10 +455,6 @@ def _release_scope(leaf):
 def _finish_local_case(leaf, process):
     errors = []
     residual = False
-    try:
-        residual = _release_scope(leaf)
-    except (OSError, ValueError) as error:
-        errors.append(f"cgroup cleanup: {error}")
     if process is not None and process.returncode is None:
         # This is our direct unreaped child, possibly still before enrollment.
         # Never send to a numeric PID/PGID after wait has recycled the leader.
@@ -471,6 +468,12 @@ def _finish_local_case(leaf, process):
             process.wait(timeout=2)
         except (OSError, subprocess.SubprocessError) as error:
             errors.append(f"launcher reap: {error}")
+    # Reaping our own launcher does not require pidfds. Only now check whether
+    # there are other members; emptiness and successful rmdir still gate reuse.
+    try:
+        residual = _release_scope(leaf)
+    except (OSError, ValueError) as error:
+        errors.insert(0, f"cgroup cleanup: {error}")
     if errors:
         raise OSError("; ".join(errors))
     return residual
@@ -901,8 +904,18 @@ def run_all(inputs, test_root, binary_dir, output, hostfile=None, base_environme
             signal.signal(sig, handler)
     # Close the run-level window (e.g. SIGTERM during final summary write).
     # Signals after handler restoration are handled by the caller, not swallowed.
-    if rows and rows[-1]["status"] != "NOT_RUN" and _mark_cancelled(rows[-1], interrupted[0]):
+    if rows and interrupted[0] is not None and rows[-1]["status"] not in ("NOT_RUN", "CANCELLED"):
         last = rows[-1]
+        final_case = ordered[-1][1]
+        # Failed multi-node Cases already went through recovery inside the loop.
+        needs_recovery = last["status"] == "PASSED" and final_case["suite_spec"]["nodes"] > 1
+        _mark_cancelled(last, interrupted[0])
+        if needs_recovery:
+            try:
+                if not _recover_multinode(final_case, runtime, last):
+                    last["error"] += "; Remote process cleanup not confirmed (see recovery.json)"
+            except (OSError, ValueError, subprocess.SubprocessError) as error:
+                last["error"] += f"; Remote process cleanup not confirmed: {error}"
         _write_json(output / last["plan"] / last["suite"] / last["name"] / "result.json", last)
         _write_summary(output, rows)
     return rows
