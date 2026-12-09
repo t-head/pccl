@@ -56,7 +56,7 @@ c++ -std=c++17 -O1 -I"$sdk/include" pccl/.github/experiments/minimal-timeout/dev
     2>&1 | tee "$PROBE_EVIDENCE/cgroup-regressions.log"
 python3 -B "$PROBE_SCRIPT" preflight
 rc=0
-python3 -B "$xtest/run_cases.py" --input prepared/groups/g001 --profile standard --map-nvidia-devices \
+python3 -B "$(dirname "$PROBE_SCRIPT")/trace_executor.py" --input prepared/groups/g001 --profile standard --map-nvidia-devices \
   --test-root "$scratch/build" --binary-dir "$(dirname "$PROBE_BINARY")" --build-record "$scratch/archive/output_standard.build.json" \
   --pccl-revision "$LIB_SHA" --pccl-tests-revision "$BENCH_SHA" --expected-sha256 "$ARCHIVE_SHA" --output "$PROBE_EVIDENCE/results" || rc=$?
 [[ $rc == 1 ]] || { echo "Expected executor status 1 for the intentional timeout; got $rc"; exit 1; }

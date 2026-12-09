@@ -1,5 +1,5 @@
 name: Minimal 810E timeout recovery validation
-run-name: Verify PR 317 c0ac804 cleanup and two-PPU reuse
+run-name: Trace residual processes on PR 317 c0ac804 and two 810E PPUs
 on: workflow_dispatch
 permissions:
   contents: read
@@ -68,4 +68,12 @@ jobs:
           name: minimal-810e-timeout-acceptance
           path: /wl_nas/devops/pccl-810e-timeout-smoke-${{ github.run_id }}-${{ github.run_attempt }}/acceptance.json
           if-no-files-found: error
+          retention-days: 7
+      - name: Retain per-case cleanup signals even when acceptance fails
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: minimal-810e-cleanup-diagnostics
+          path: /wl_nas/devops/pccl-810e-timeout-smoke-${{ github.run_id }}-${{ github.run_attempt }}/cleanup-signals.json
+          if-no-files-found: warn
           retention-days: 7
