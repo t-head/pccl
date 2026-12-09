@@ -1,0 +1,220 @@
+name: PCCL host coverage · retry non-passing Cases from 46339756404
+
+on:
+  push:
+    branches: [codex/pccl-m890p-coverage-on-demand]
+    paths: [.github/workflows/pccl-coverage-retry-46339756404.yml]
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: pccl-m890p-host-coverage
+  cancel-in-progress: false
+
+env:
+  PCCL_REVISION: 751f7deffbbb60adc4f8c0b64b8b28d8d7c8bded
+  RUNTIME_SHA: 5bc6d9d9d8b375408fe3f20137cc7d9ea3dfbf2d96289846d4d7bed4f187beec
+  RETRY_RUN: ${{ github.run_id }}
+  RETRY_ATTEMPT: ${{ github.run_attempt }}
+  COVERAGE_KEY: pccl-m890p-retry-46339756404-${{ github.run_id }}-${{ github.run_attempt }}
+  COVERAGE_IMAGE: download.t-head.cn/docker_release/ppu:sdk2.2.0-hggcrt3-ubuntu24.04-py312-20261005
+  HPN_SDK_URL: https://zone-ci.oss-cn-hangzhou.aliyuncs.com/hpn-sdk/2.1.3/hpnsdk2.1.3-ubuntu2404-202611121836-x86_64.bin
+
+jobs:
+  stage:
+    if: github.repository == 't-head/pccl'
+    name: Verify original runtime and freeze exactly 736 non-passing Cases
+    runs-on: k8s-runner-group-cpu-thead
+    container:
+      image: ghcr.io/actions/actions-runner:latest
+    timeout-minutes: 60
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+      plan_sha: ${{ steps.plan.outputs.plan_sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: '46339756404'
+          name: pccl-m890p-gcov-46339756404-1-runtime
+          path: archive/runtime
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: '46339756404'
+          name: pccl-m890p-gcov-46339756404-1-selection
+          path: archive/selection
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: '46339756404'
+          pattern: pccl-m890p-gcov-46339756404-1-shard-*
+          path: archive/shards
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: '46339756404'
+          name: pccl-m890p-gcov-46339756404-1-diagnostics
+          path: archive/diagnostics
+      - id: plan
+        shell: bash
+        run: |
+          set -euo pipefail
+          (cd archive/runtime && echo "$RUNTIME_SHA  runtime.tar.gz" | sha256sum -c -)
+          (cd archive/diagnostics && echo 'cb247d25549a41e2deef98911987eac2b6b9b9f8e6d4bb64dcd8bfe8eaeb6bcb  profiles.tar.gz' | sha256sum -c -)
+          shared="/wl_nas/devops/$COVERAGE_KEY"
+          mkdir "$shared"
+          mkdir "$shared/runtime" "$shared/groups"
+          tar -xzf archive/runtime/runtime.tar.gz -C "$shared/runtime"
+          cp -a archive/selection "$shared/selection"
+          cp archive/diagnostics/profiles.tar.gz "$shared/baseline-profiles.tar.gz"
+          python3 -B .github/workflows/scripts/pccl_coverage_retry_46339756404.py plan "$shared" --shards archive/shards
+          chmod -R a+rX "$shared/runtime" "$shared/selection" "$shared/plan"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.COVERAGE_KEY }}-plan
+          path: /wl_nas/devops/${{ env.COVERAGE_KEY }}/plan/
+          if-no-files-found: error
+          retention-days: 30
+
+  execute:
+    needs: stage
+    name: Retry ${{ matrix.id }} · ${{ matrix.parent }} (${{ matrix.count }} Cases, one node)
+    runs-on: k8s-runner-group-cpu-thead
+    container:
+      image: ghcr.io/actions/actions-runner:latest
+    # Five-day GitHub Actions limit for a self-hosted job.
+    timeout-minutes: 7200
+    strategy:
+      fail-fast: false
+      # Every approved retry chunk is a single-node allocation.
+      max-parallel: 4
+      matrix: ${{ fromJSON(needs.stage.outputs.matrix) }}
+    env:
+      PLAN_SHA: ${{ needs.stage.outputs.plan_sha }}
+      GROUP_ID: ${{ matrix.id }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          path: pccl
+          persist-credentials: false
+      - name: Run only selected non-passing Cases on the original runtime
+        uses: t-head/ci-infra/cluster-run@04c173f28ea637e582125110966344e4a6052a7e
+        with:
+          image: ${{ env.COVERAGE_IMAGE }}
+          launch_mode: each-node
+          nnodes: '0'
+          nproc_per_node: 8
+          node_selector: board-type=ZW-M890P,nic-type=cx8
+          namespace: ppu-sched
+          # Leave time in the Actions job for setup, cleanup, and shard upload.
+          timeout_minutes: 7170
+          container_options: |
+            privileged: true
+            host_network: true
+            dns_policy: ClusterFirstWithHostNet
+          host_volumes: /dev/infiniband:/dev/infiniband
+          setup_command: |
+            set -eo pipefail
+            : "${HPN_SDK_URL:?Missing HPN SDK URL}"
+            bash /workspace/source/pccl/.github/workflows/scripts/install_hpn_sdk.sh
+            source /usr/local/PPU_SDK/envsetup.sh
+            MPI_INTERFACE=$(awk '$2 == "00000000" {print $1; exit}' /proc/net/route)
+            test -n "$MPI_INTERFACE"
+            export HWLOC_COMPONENTS=-gl
+            export OMPI_MCA_orte_base_help_aggregate=0
+            export OMPI_MCA_orte_keep_fqdn_hostnames=1
+            export OMPI_MCA_oob_tcp_if_include="$MPI_INTERFACE"
+            export OMPI_MCA_btl_tcp_if_include="$MPI_INTERFACE"
+            export NCCL_SOCKET_IFNAME="$MPI_INTERFACE"
+            export UMD_PLATFORM_TYPE=1
+            export PATH="/usr/local/openmpi/bin:$PATH"
+            ulimit -l unlimited
+            ulimit -s 65536
+          command: |
+            set -eo pipefail
+            umask 022
+            shared="/mnt/wl_nas/devops/$COVERAGE_KEY"
+            src=/workspace/source/pccl
+            if ! python3 -m venv /workspace/m890p-coverage-tools; then
+              bash "$src/.github/workflows/scripts/pccl_m890p_coverage_apt.sh" python3-venv
+              python3 -m venv --clear /workspace/m890p-coverage-tools
+            fi
+            python=/workspace/m890p-coverage-tools/bin/python
+            "$python" -m pip install --disable-pip-version-check --no-index \
+              --find-links "$shared/runtime/deps" -r "$src/tests/xtest/requirements.txt"
+            MPI_INTERFACE=$(awk '$2 == "00000000" {print $1; exit}' /proc/net/route)
+            export PATH="/workspace/m890p-coverage-tools/bin:$PATH"
+            "$python" -B "$src/.github/workflows/scripts/pccl_coverage_retry_46339756404.py" run \
+              "$shared" --group "$GROUP_ID" --iface "$MPI_INTERFACE"
+      - name: Upload this group's Case results and GCOV profiles
+        if: always() && !cancelled()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.COVERAGE_KEY }}-shard-${{ matrix.id }}
+          path: /wl_nas/devops/${{ env.COVERAGE_KEY }}/groups/${{ matrix.id }}/export/
+          if-no-files-found: warn
+          retention-days: 30
+
+  combined:
+    if: always() && !cancelled() && needs.stage.result == 'success'
+    needs: [stage, execute]
+    name: Merge original and retry counters and publish the case history
+    runs-on: k8s-runner-group-cpu-thead
+    container:
+      image: download.t-head.cn/docker_release/ppu:sdk2.2.0-hggcrt3-ubuntu24.04-py312-20261005
+    timeout-minutes: 60
+    env:
+      PLAN_SHA: ${{ needs.stage.outputs.plan_sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: driver
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.PCCL_REVISION }}
+          path: original
+          persist-credentials: false
+      - id: merge
+        name: Reconcile attempts and render union coverage with the original GCOV build notes
+        shell: bash
+        run: |
+          set -euo pipefail
+          shared="/wl_nas/devops/$COVERAGE_KEY"
+          bash driver/.github/workflows/scripts/pccl_m890p_coverage_apt.sh gcc-13 python3-venv
+          python3 -m venv "$RUNNER_TEMP/retry-gcovr"
+          export PATH="$RUNNER_TEMP/retry-gcovr/bin:$PATH"
+          python -m pip install --index-url https://pypi.org/simple gcovr==8.4
+          mkdir -p /workspace/source
+          test ! -e /workspace/source/pccl
+          cp -a original /workspace/source/pccl
+          rc=0
+          python -B driver/.github/workflows/scripts/pccl_coverage_retry_46339756404.py report \
+            "$shared" --source /workspace/source/pccl --output combined-report || rc=$?
+          if [[ -s combined-report/index.html && -s combined-report/coverage.xml && -s combined-report/summary.json ]]; then
+            echo 'ready=true' >> "$GITHUB_OUTPUT"
+          fi
+          exit "$rc"
+      - name: Publish combined HTML, XML, raw profiles and before/after case results
+        if: always() && !cancelled() && steps.merge.outputs.ready == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.COVERAGE_KEY }}-combined
+          path: combined-report/
+          if-no-files-found: error
+          retention-days: 30
+      - name: Preserve merge diagnostics if no coverage can be published
+        if: failure() && !cancelled() && steps.merge.outputs.ready != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.COVERAGE_KEY }}-merge-diagnostics
+          path: combined-report/
+          if-no-files-found: warn
+          retention-days: 30
