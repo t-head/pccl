@@ -77,12 +77,12 @@ struct ncclSymPrims {
   uint32_t barEpoch;
   uint32_t llEpoch;
 
-  __device__ ncclSymPrims(ncclSymDevComm const &comm, int numBlocks, int flags):
+  __device__ ncclSymPrims(ncclSymDevComm const &comm, int numBlocks, int flags, int blockIndex = -1):
     flags(flags),
     rank(comm.rank),
     nRanks(comm.nRanks),
     nRanks_rcp32(comm.nRanks_rcp32),
-    block(blockIdx.x),
+    block(blockIndex >= 0 ? blockIndex : blockIdx.x),
     nBlocks(numBlocks),
     nBlocks_rcp32(idivRcp32_upto64(nBlocks)),
     nBlocks_nWarps_rcp32(imulRcp32(nBlocks, nBlocks_rcp32, blockDim.x/32, idivRcp32_upto64(blockDim.x/32))),
