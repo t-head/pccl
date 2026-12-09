@@ -1,0 +1,21 @@
+{
+  "classification": {
+    "base_ref": "main",
+    "head_sha": "1f691a5205ef82c13b9ee1c9405aa2a476e02eb6",
+    "input_fingerprint": "54daaaea855e3101d5bb5a63a3c49e38c8f171e677630c7f8941fee3321d15a9",
+    "omitted_patches": [],
+    "pr_number": 330,
+    "proposal": {
+      "additional_modules": [],
+      "modules": [
+        "ci"
+      ],
+      "reason": ".github/workflows/pccl-daily-full.yml adds `segment_policy: ${{ matrix.platform == 'oam810e_eic' && 'same' || '' }}` in the daily multi-node run step, which is a CI workflow scheduling/placement behavior change. .github/xtest/test_daily_smoke.py and the xtest markdown updates adjust CI test assertions and workflow documentation to match that new daily-run policy."
+    },
+    "run_number": 396
+  },
+  "pending_run_id": 48209458776,
+  "reviewers": {
+    "ci": 359605308
+  }
+}
