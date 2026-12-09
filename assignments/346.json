@@ -1,0 +1,23 @@
+{
+  "classification": {
+    "base_ref": "main",
+    "head_sha": "71ebc4ebf699b881de2f6b95782bf989a430a36e",
+    "input_fingerprint": "9c5788ba9ef1be6e68f1c661bf0f75f63f2f2e608b138811821a8eb9ef9b86e6",
+    "omitted_patches": [],
+    "pr_number": 346,
+    "proposal": {
+      "additional_modules": [],
+      "modules": [
+        "copy-engine",
+        "symmetric"
+      ],
+      "reason": "- copy-engine: `src/collectives/device/symmetric/ce_kernel_oki.cuh` rewrites LtOki DMA command execution (one lane per queue, coordinated doorbell ringing, posted-queue masks) and `src/ce_coll_oki.cc` adds runtime block-count launch control; these are core CE/DMA transfer, queue, and completion-sync behaviors.\n- symmetric: `src/collectives/device/symmetric/primitives.cuh` extends `ncclSymPrims` with explicit barrier block indexing, used in `ce_kernel.cu` to pin the command CTA to a fixed cross-rank barrier slot when ranks use different reduce-block counts, which changes shared symmetric synchronization contract."
+    },
+    "run_number": 445
+  },
+  "pending_run_id": 48316115338,
+  "reviewers": {
+    "copy-engine": 341341178,
+    "symmetric": 333277982
+  }
+}
