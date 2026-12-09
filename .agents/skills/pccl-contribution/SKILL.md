@@ -50,7 +50,7 @@ gh issue create --repo t-head/pccl \
 4. Verify the author and matching DCO identity. Preserve authorized sign-offs, co-author trailers, compatibility information, and issue intent.
 5. Validate before committing. After creating or amending, check that the diff and message describe the complete change.
 
-When changing only the message, keep committed content unchanged. Do not rewrite existing commits solely for capitalization or spacing.
+When changing only the message, keep committed content unchanged. Do not rewrite existing commits solely for capitalization or spacing. For multi-commit PRs targeting `main`, a green `PCCL Review Gate` posts a **Suggested squash commit body** preserving source `Signed-off-by` and `Co-authored-by` trailers in order and rejecting AI tool attributions (see [review.md](../../../.github/docs/review.md#squash-commit-message-preview)).
 
 ## Push and PR
 
@@ -61,16 +61,15 @@ When changing only the message, keep committed content unchanged. Do not rewrite
 5. Use the PR template and English text covering the final change, actual validation, limitations, and a relevant open issue. For existing PRs, compare the title and description with the full `target...HEAD` diff and propose updates when behavior, design or validation changes. Check that documentation links describe the stated version. Apply authorized edits and read them back.
 6. Check CI and reviews for the current HEAD. Report pending or failed checks separately; an AI gate passing does not prove a completed review.
 
-## Review Feedback
+## Review Comments and Feedback
 
-- Evaluate each comment against the code, rules, and discussion: actionable, inapplicable/incorrect, or needing evidence.
-- Fix and validate actionable findings within the authorized scope. Explain disagreements with evidence.
-- Resolve fixed threads only after publishing and verifying the fix. Get a human decision before resolving suggestions not adopted.
-- During authorized iteration, reassess new feedback for the current HEAD. Stop when no actionable findings remain; report pending reviews and unresolved decisions.
+- Write all PR review comments and thread replies in polite, constructive, and specific English on the relevant diff line or discussion thread, explaining the behavior or rationale clearly.
+- Evaluate each incoming comment against the code, rules, and discussion: actionable, inapplicable/incorrect, or needing evidence. Fix and validate actionable findings within the authorized scope.
+- Always reply before resolving a review thread: confirm the fix (citing the update or commit) when addressed, or explain the reason and evidence when not fixing it. Resolve fixed threads only after publishing and verifying the fix, and get a human decision before resolving unadopted suggestions.
 
 ## Merge
 
-1. Verify that the PR title and description reflect the final diff and validation results, and that documentation links support their claims. Present the final repository/PR, target, HEAD SHA, method, title/message, CI and approvals, unresolved discussions, and validation limits. For squash, verify final authorship/sign-offs and preserve authorized trailers and issue intent.
+1. Verify that the PR title and description reflect the final diff and validation results, and that documentation links support their claims. Present the final repository/PR, target, HEAD SHA, method, title/message, CI and approvals, unresolved discussions, and validation limits. For squash, check any current-HEAD **Suggested squash commit body** comment, verify final authorship/sign-offs, and preserve authorized trailers and issue intent.
 2. Obtain explicit human approval for this merge. Push permission, passing CI, or a request to finish the PR is insufficient. Reuse approval only while HEAD, target, method, and message remain unchanged.
 3. Recheck immediately before merging; unmet checks or approvals block it. Do not bypass protection or enable auto-merge without explicit authorization.
 4. Guard the expected HEAD when supported. Verify and report the resulting commit and merge method.
