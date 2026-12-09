@@ -1,16 +1,20 @@
 {
   "classification": {
-    "base_sha": "c014efd792a7784724a4538760795122b7e39818",
+    "base_ref": "main",
     "head_sha": "a05dffdaef9f80c084fec48ddddc74f85420f97e",
-    "input_fingerprint": "64838b9287bcabd0db3c484723a37c7b6b73fb5f56dffeb742346b86da3cc8d6",
+    "input_fingerprint": "d8bc90e9c71a74263c3961f1c6218615c0c3182f1e0f3dec56eaf0875903491d",
+    "omitted_patches": [],
     "pr_number": 48,
     "proposal": {
+      "additional_modules": [],
       "modules": [
         "network"
       ],
-      "reason": "Main change is in IB network transport/proxy behavior: request QP count is now selected from advertised max receive capacity using IB split-size threshold settings (single QP for small groups, split for larger), with matching sender/receiver logic and related proxy local-rank initialization update in src/proxy.cc."
-    }
+      "reason": "src/transport/net_ib/p2p.cc and common.h implement the core behavior change: IB request QP count now derives from advertised max receive capacity with the new IB_SPLIT_SIZE_THRESHOLD policy (and split enable), which directly changes network backend transfer/progress behavior and sender/receiver contract. src/transport/net_ib/common.cc adds the new network parameter, and src/proxy.cc\u2019s localRank caching is a supporting proxy-progress update within the same network/proxy scope, not an independent module change."
+    },
+    "run_number": 425
   },
+  "pending_run_id": 48263760330,
   "reviewers": {
     "network": 341353320
   }
