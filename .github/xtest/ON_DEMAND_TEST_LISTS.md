@@ -89,7 +89,8 @@ The workflow supports two `workflow_dispatch` choices:
   719 eight- or sixteen-node Cases as excluded. Two-rack Suites are isolated from
   ordinary same-resource Suites and use `rack_policy: spread` with
   `rack_count: 2`. Ordinary M890P multi-node groups use `rack_policy: same`
-  for automatic same-rack placement. OAM-810E has no rack constraint.
+  for automatic same-rack placement. OAM-810E multi-node groups use
+  `segment_policy: same` instead, keeping all workers in one ICN segment.
 
 The M890P full selection adds ten communicator Cases to the preserved source
 baseline. Daily preparation also
