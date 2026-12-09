@@ -32,6 +32,14 @@ class CsvRunnerTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         try:
+            if not callable(getattr(os, 'pidfd_open', None)) or not callable(getattr(signal, 'pidfd_send_signal', None)):
+                raise OSError('real containment tests require both pidfd APIs')
+            # Symbols can exist even when the kernel or syscall policy rejects them.
+            fd = os.pidfd_open(os.getpid())
+            try:
+                signal.pidfd_send_signal(fd, 0)
+            finally:
+                os.close(fd)
             leaf = run_cases._new_local_scope({})
             leaf.rmdir()
             cls.real_scope = True
@@ -42,7 +50,7 @@ class CsvRunnerTests(unittest.TestCase):
 
     def require_scope(self):
         if not self.real_scope:
-            self.skipTest('requires a delegated Linux cgroup v2')
+            self.skipTest('requires usable pidfds and a delegated Linux cgroup v2')
 
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()
@@ -562,6 +570,50 @@ class CsvRunnerTests(unittest.TestCase):
         self.assertCountEqual(signals.call_args_list, [mock.call(41, signal.SIGKILL), mock.call(42, signal.SIGKILL)])
         leaf.rmdir.assert_not_called()
 
+    def test_without_pidfds_rechecks_scope_after_reaping_only_owned_launcher(self):
+        # Use a real child and model the kernel's population flag (also on macOS).
+        for surviving_peer in (False, True):
+            with self.subTest(peer=surviving_peer), subprocess.Popen(['sleep', '10']) as child:
+                leaf = mock.MagicMock()
+                (leaf / 'cgroup.procs').read_text.return_value = '123'
+                def populated(_):
+                    self.assertIsNotNone(child.returncode, 'scope was checked before the child was reaped')
+                    return surviving_peer
+                with mock.patch.object(run_cases, '_populated', side_effect=populated), \
+                        mock.patch.object(run_cases, '_release_scope', wraps=RELEASE_SCOPE), \
+                        mock.patch.object(os, 'pidfd_open', None, create=True), \
+                        mock.patch.object(signal, 'pidfd_send_signal', None, create=True):
+                    if surviving_peer:
+                        with self.assertRaisesRegex(OSError, 'without pidfds'):
+                            run_cases._finish_local_case(leaf, child)
+                        leaf.rmdir.assert_not_called()
+                    else:
+                        self.assertFalse(run_cases._finish_local_case(leaf, child))
+                        leaf.rmdir.assert_called_once()
+
+    def test_real_scope_probe_checks_both_pidfd_apis_and_syscall_permissions(self):
+        class Probe(CsvRunnerTests):
+            pass
+        for missing in ('open', 'send', 'denied'):
+            for required in (False, True):
+                with self.subTest(missing=missing, required=required), \
+                        mock.patch.dict(os.environ, PCCL_TEST_REQUIRE_CASE_CGROUP=str(int(required))), \
+                        mock.patch.object(os, 'pidfd_open', None if missing == 'open' else mock.Mock(return_value=41),
+                                          create=True), \
+                        mock.patch.object(signal, 'pidfd_send_signal', None if missing == 'send' else
+                                          mock.Mock(side_effect=PermissionError('denied')), create=True), \
+                        mock.patch.object(os, 'close') as close, \
+                        mock.patch.object(run_cases, '_new_local_scope') as new_scope:
+                    if required:
+                        with self.assertRaises(OSError):
+                            Probe.setUpClass()
+                    else:
+                        Probe.setUpClass()
+                    self.assertFalse(Probe.real_scope)
+                    new_scope.assert_not_called()
+                    if missing == 'denied':
+                        close.assert_called_once_with(41)
+
     def test_reap_and_signal_errors_preserve_first_cleanup_error(self):
         child = mock.Mock(returncode=None)
         child.kill.side_effect = PermissionError('signal denied')
@@ -684,6 +736,34 @@ class CsvRunnerTests(unittest.TestCase):
         self.assertEqual([row['status'] for row in rows], ['FAILED', 'PASSED'])
         self.assertTrue(marker.exists())
         recovery.assert_called_once()
+
+    def test_late_multinode_cancel_recovers_each_worker_exactly_once(self):
+        hostfile = self.root / 'hosts.cfg'
+        hostfile.write_text('worker-a\nworker-b\n')
+        for command, safe in [('true', True), ('true', False), ('exit 1', True)]:
+            delivered = False
+            write = run_cases._write_json
+            def cancel_during_summary(path, data):
+                nonlocal delivered
+                if path.name == 'summary.json' and not delivered:
+                    delivered = True
+                    signal.raise_signal(signal.SIGTERM)
+                return write(path, data)
+            def report(host, script, case_id):
+                return {'safe': safe or host == 'worker-a'}
+            with self.subTest(cmd=command, safe=safe), \
+                    mock.patch.object(run_cases, '_write_json', side_effect=cancel_during_summary), \
+                    mock.patch.object(run_cases, '_remote_recovery', side_effect=report) as recover:
+                rows = self.execute(self.inputs([{'cmd': 'true'}, {'name': 'final', 'cmd': command}], nodes=2), hostfile)
+                root = self.root / f'output-{self.output_number}'
+                last = root / 'plan/suite/final'
+                self.assertEqual([r['status'] for r in rows], ['PASSED', 'CANCELLED'])
+                self.assertCountEqual([call.args[0] for call in recover.call_args_list], ['worker-a', 'worker-b'])
+                self.assertEqual(json.loads((last / 'recovery.json').read_text())['safe'], safe)
+                self.assertEqual(json.loads((last / 'result.json').read_text()), rows[-1])
+                self.assertEqual(json.loads((root / 'summary.json').read_text())['counts'], {'PASSED': 1, 'CANCELLED': 1})
+                if not safe:
+                    self.assertIn('Remote process cleanup not confirmed', rows[-1]['error'])
 
     def test_multinode_recovery_failure_stops_remaining_cases(self):
         hostfile = self.root / 'hosts.cfg'
