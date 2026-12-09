@@ -43,6 +43,14 @@ test -f "$sdk/include/hggc_runtime.h" && test -f "$sdk/lib/libhggc_wrapper.so" |
 c++ -std=c++17 -O1 -I"$sdk/include" pccl/.github/experiments/minimal-timeout/device_probe.cc \
   -L"$sdk/lib" -Wl,-rpath,"$sdk/lib" -lhggc_wrapper -lhg_wrapper -pthread -o "$PROBE_NATIVE" \
   > "$PROBE_EVIDENCE/compile.log" 2>&1 || { head -40 "$PROBE_EVIDENCE/compile.log"; exit 1; }
+# These tests require actual kernel containment; never accept the CPU test double here.
+(cd "$xtest" && PCCL_TEST_REQUIRE_CASE_CGROUP=1 python3 -SB -W error::ResourceWarning -m unittest -v \
+    test_run_cases.CsvRunnerTests.test_background_process_fails_case_but_not_the_next_one \
+    test_run_cases.CsvRunnerTests.test_detached_forking_worker_is_gone_before_next_case \
+    test_run_cases.CsvRunnerTests.test_capped_timeout_reaps_runner_subgroup_before_next_case \
+    test_run_cases.CsvRunnerTests.test_timed_out_zombie_leader_with_live_worker_releases_lock \
+    test_run_cases.CsvRunnerTests.test_cancellation_during_publication_consistent_with_summary_and_exit) \
+    2>&1 | tee "$PROBE_EVIDENCE/cgroup-regressions.log"
 python3 -B "$PROBE_SCRIPT" preflight
 rc=0
 python3 -B "$xtest/run_cases.py" --input prepared/groups/g001 --profile standard --map-nvidia-devices \
