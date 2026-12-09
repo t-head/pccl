@@ -1,0 +1,23 @@
+{
+  "classification": {
+    "base_ref": "main",
+    "head_sha": "5251460a30135e78a9a857842855e97324db736a",
+    "input_fingerprint": "6121d9b8cd6d2301e34881104d4e37b83f5825be447d9e3dfad198cd5e728dcb",
+    "omitted_patches": [],
+    "pr_number": 340,
+    "proposal": {
+      "additional_modules": [],
+      "modules": [
+        "communicator",
+        "ras"
+      ],
+      "reason": "- communicator: `src/init.cc` changes communicator initialization-state ownership/contract by publishing `initState` with release stores, setting child comms to `ncclInProgress` during split/shrink init, and routing kernel/HGGC init failures through the common fail path (including null-child guard) so state reflects real lifecycle outcomes.\n- ras: `src/ras/collectives.cc` switches RAS status collection to an acquire load of `ncclComm->initState`, making diagnostics observe the synchronized state rather than a potentially stale/plain read."
+    },
+    "run_number": 433
+  },
+  "pending_run_id": 48273902637,
+  "reviewers": {
+    "communicator": 340404662,
+    "ras": 341751581
+  }
+}
