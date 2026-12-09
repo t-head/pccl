@@ -44,12 +44,15 @@ c++ -std=c++17 -O1 -I"$sdk/include" pccl/.github/experiments/minimal-timeout/dev
   -L"$sdk/lib" -Wl,-rpath,"$sdk/lib" -lhggc_wrapper -lhg_wrapper -pthread -o "$PROBE_NATIVE" \
   > "$PROBE_EVIDENCE/compile.log" 2>&1 || { head -40 "$PROBE_EVIDENCE/compile.log"; exit 1; }
 # These tests require actual kernel containment; never accept the CPU test double here.
-(cd "$xtest" && PCCL_TEST_REQUIRE_CASE_CGROUP=1 python3 -SB -W error::ResourceWarning -m unittest -v \
+(cd "$xtest" && PYTHONPATH="$(dirname "$PROBE_SCRIPT")" PCCL_TEST_REQUIRE_CASE_CGROUP=1 python3 -SB -W error::ResourceWarning -m unittest -v \
     test_run_cases.CsvRunnerTests.test_background_process_fails_case_but_not_the_next_one \
     test_run_cases.CsvRunnerTests.test_detached_forking_worker_is_gone_before_next_case \
     test_run_cases.CsvRunnerTests.test_capped_timeout_reaps_runner_subgroup_before_next_case \
     test_run_cases.CsvRunnerTests.test_timed_out_zombie_leader_with_live_worker_releases_lock \
-    test_run_cases.CsvRunnerTests.test_cancellation_during_publication_consistent_with_summary_and_exit) \
+    test_run_cases.CsvRunnerTests.test_cancellation_during_publication_consistent_with_summary_and_exit \
+    test_run_cases.CsvRunnerTests.test_late_multinode_cancel_recovers_each_worker_exactly_once \
+    test_run_cases.CsvRunnerTests.test_real_scope_probe_checks_both_pidfd_apis_and_syscall_permissions \
+    review_smoke.DirectChildSmoke.test_real_cgroup_without_pidfds) \
     2>&1 | tee "$PROBE_EVIDENCE/cgroup-regressions.log"
 python3 -B "$PROBE_SCRIPT" preflight
 rc=0

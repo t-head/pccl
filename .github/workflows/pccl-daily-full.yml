@@ -1,5 +1,5 @@
 name: Minimal 810E timeout recovery validation
-run-name: Verify PR 317 cgroup cleanup and two-PPU reuse
+run-name: Verify PR 317 c0ac804 cleanup and two-PPU reuse
 on: workflow_dispatch
 permissions:
   contents: read
@@ -12,7 +12,7 @@ jobs:
       image: ghcr.io/actions/actions-runner:latest
     timeout-minutes: 1470
     env:
-      CANDIDATE_REVISION: 2ae1d66fd3ea67288e27198e67810319dadfb346
+      CANDIDATE_REVISION: c0ac804e6292fa0cfb0f907cc7e669ac95bb6444
     steps:
       - name: Check out the exact PR revision under test
         uses: actions/checkout@v4
