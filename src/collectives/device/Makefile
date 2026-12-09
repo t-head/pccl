@@ -5,10 +5,10 @@
 # See LICENSE.txt for more license information
 
 include ../../../makefiles/common.mk
-include ../../../makefiles/version.mk
+include $(PCCL_ROOT)/makefiles/version.mk
 
-SRCDIR ?= $(abspath ../../../src)
-BUILDDIR ?= $(abspath ../../../build)
+SRCDIR ?= $(PCCL_ROOT)/src
+BUILDDIR ?= $(PCCL_ROOT)/build
 OBJDIR := $(BUILDDIR)/obj/collectives/device
 
 LIBSRCFILES := all_reduce.cu broadcast.cu reduce.cu all_gather.cu reduce_scatter.cu sendrecv.cu

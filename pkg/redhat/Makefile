@@ -7,8 +7,8 @@
 #
 
 include ../../makefiles/common.mk
-include ../../makefiles/version.mk
-BUILDDIR ?= $(abspath ../../build)
+include $(PCCL_ROOT)/makefiles/version.mk
+BUILDDIR ?= $(PCCL_ROOT)/build
 RPMPREPDIR := $(BUILDDIR)/redhat
 PKGDIR  := $(BUILDDIR)/pkg/rpm/
 
@@ -27,10 +27,10 @@ PKG_MULTIARCH  := $(ARCH)-linux-gnu
 endif
 
 prep : $(RPMTARGETS)
-	$(MAKE) -C ../.. lic BUILDDIR=$(BUILDDIR)
+	$(MAKE) -C $(PCCL_ROOT) lic BUILDDIR=$(BUILDDIR)
 
 build : prep
-	(cd ../..; bash ./build.sh --use_sdk)
+	(cd $(PCCL_ROOT); bash ./build.sh --use_sdk)
 	$(MAKE) -C ../txz build BUILDDIR=$(BUILDDIR)
 	@printf "Building Redhat package\n"
 	mkdir -p $(PKGDIR)

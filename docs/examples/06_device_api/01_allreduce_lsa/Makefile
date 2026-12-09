@@ -44,7 +44,7 @@ endif
 
 # Compile source files
 %.o: %.cu
-	$(HGCC) $(HGCUFLAGS) $(INCLUDES) -c $< -o $@
+	$(HGCC) $(HGFLAGS) $(INCLUDES) -c $< -o $@
 
 %.o: %.cc
 ifeq ($(MPI),1)

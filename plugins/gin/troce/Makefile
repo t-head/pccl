@@ -8,8 +8,8 @@
 .DEFAULT_GOAL := build
 include ../../../makefiles/common.mk
 
-BUILDDIR ?= $(abspath ../../../build)
-PCCL_SOURCE_HOME := $(abspath ../../..)
+BUILDDIR ?= $(PCCL_ROOT)/build
+PCCL_SOURCE_HOME := $(PCCL_ROOT)
 OBJDIR := $(BUILDDIR)/obj/plugins/gin/troce
 PLUGIN_SO := $(BUILDDIR)/lib/libpccl-gin-troce.so
 INCDIRS := $(PCCL_SOURCE_HOME)/src/include $(PCCL_SOURCE_HOME)/src/include/plugin \

@@ -8,10 +8,10 @@
 
 include ../../../makefiles/common.mk
 
-INC:= ./pccl ../../../build/include ../../../src/include
+INC := ./pccl $(PCCL_ROOT)/build/include $(PCCL_ROOT)/src/include
 
 LIB_NAME = libpccl-tuner.so
-BUILDDIR ?= $(abspath ../../../build/lib)
+BUILDDIR ?= $(PCCL_ROOT)/build/lib
 PLUGIN_SO:=$(BUILDDIR)/$(LIB_NAME)
 
 build: $(PLUGIN_SO)

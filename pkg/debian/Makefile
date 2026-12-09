@@ -7,8 +7,8 @@
 #
 
 include ../../makefiles/common.mk
-include ../../makefiles/version.mk
-BUILDDIR ?= $(abspath ../../build)
+include $(PCCL_ROOT)/makefiles/version.mk
+BUILDDIR ?= $(PCCL_ROOT)/build
 DEBPREPDIR := $(BUILDDIR)/debian
 PKGDIR  := $(BUILDDIR)/pkg/deb/
 
@@ -22,10 +22,10 @@ PKG_ARCH       ?= $(shell dpkg-architecture -qDEB_HOST_ARCH)
 PKG_MULTIARCH  ?= $(shell dpkg-architecture -qDEB_HOST_MULTIARCH)
 
 prep : $(DEBTARGETS)
-	$(MAKE) -C ../.. lic BUILDDIR=$(BUILDDIR)
+	$(MAKE) -C $(PCCL_ROOT) lic BUILDDIR=$(BUILDDIR)
 
 build : prep
-	(cd ../..; bash ./build.sh --use_sdk)
+	(cd $(PCCL_ROOT); bash ./build.sh --use_sdk)
 	@printf "Building Debian package\n"
 	(cd $(BUILDDIR); debuild -eLD_LIBRARY_PATH -uc -us -d -b)
 	mkdir -p $(PKGDIR)

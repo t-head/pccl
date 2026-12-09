@@ -7,8 +7,8 @@
 #
 
 include ../../makefiles/common.mk
-include ../../makefiles/version.mk
-BUILDDIR ?= $(abspath ../../build)
+include $(PCCL_ROOT)/makefiles/version.mk
+BUILDDIR ?= $(PCCL_ROOT)/build
 TXZPREPDIR  := $(BUILDDIR)/srctxz
 PKGDIR  := $(BUILDDIR)/pkg/srctxz/
 
@@ -22,7 +22,7 @@ PKG_ARCH       := $(shell uname -m)
 prep: $(TXZTARGETS)
 
 build: prep
-	(cd ../..; bash ./build.sh --use_sdk)
+	(cd $(PCCL_ROOT); bash ./build.sh --use_sdk)
 	@printf "Building source tar.xz package\n"
 	(cd $(BUILDDIR); bash srctxz/create_srctxz.sh)
 	mkdir -p $(PKGDIR)
