@@ -808,6 +808,11 @@ static ncclResult_t getAlgoInfo(ncclComm_t comm, ncclTaskColl* info, ncclSimInfo
   return ncclSuccess;
 }
 
+static int ll128PayloadBytes(int wireBytes) {
+  constexpr int wireSlice = WARP_SIZE * NCCL_LL128_SHMEM_ELEMS_PER_THREAD * sizeof(uint64_t);
+  return (wireBytes / wireSlice) * ncclProtoGrainSize(NCCL_PROTO_LL128);
+}
+
 // Return payload chunk bytes and matching proxy parameters from task metadata.
 // nBytes describes this CBD region; task remains the original collective.
 static ncclResult_t calcCollChunking(
@@ -892,9 +897,7 @@ static ncclResult_t calcCollChunking(
   if (task->protocol == NCCL_PROTO_LL) {
     chunkEffectiveSize = (chunkEffectiveSize / sizeof(union ncclLLFifoLine)) * sizeof(uint64_t);
   } else if (task->protocol == NCCL_PROTO_LL128) {
-    constexpr int wireSlice = WARP_SIZE * NCCL_LL128_SHMEM_ELEMS_PER_THREAD * sizeof(uint64_t);
-    constexpr int dataSlice = wireSlice / NCCL_LL128_LINEELEMS * NCCL_LL128_DATAELEMS;
-    chunkEffectiveSize = (chunkEffectiveSize / wireSlice) * dataSlice;
+    chunkEffectiveSize = ll128PayloadBytes(chunkEffectiveSize);
   }
   if (chunkEffectiveSize == 0) {
     WARN("Collective %s %s FIFO chunk is too small (%d bytes)", ncclFuncToString(task->func), ncclProtoStr[task->protocol], chunkSize);
@@ -1638,15 +1641,13 @@ struct ncclCollChannelLayout {
 };
 
 static ncclCollChannelLayout ncclComputeCollChannelLayout(
-    size_t count, size_t eltSize, size_t trafficPerByte, size_t trafficPerChannel,
+    size_t count, size_t elementsPerCell, size_t trafficPerCell, size_t trafficPerChannel,
     size_t currentTraffic, int channelId, int channelLimit) {
   ncclCollChannelLayout layout = {};
-  const size_t cellSize = ROUNDUP(DIVUP(ncclMinTrafficPerChannel, trafficPerByte), size_t(16));
-  layout.elementsPerCell = cellSize / eltSize;
-  const size_t cells = DIVUP(count * eltSize, cellSize);
+  layout.elementsPerCell = elementsPerCell;
+  const size_t cells = DIVUP(count, elementsPerCell);
   if (cells == 0) return layout;
 
-  const size_t trafficPerCell = cellSize * trafficPerByte;
   size_t cellsPerChannel = std::min(cells, DIVUP(trafficPerChannel, trafficPerCell));
   layout.cellsLo = channelId + 1 == channelLimit ? cells :
       std::min(cells, DIVUP(trafficPerChannel - currentTraffic, trafficPerCell));
@@ -1681,6 +1682,23 @@ static ncclCollChannelLayout ncclComputeCollChannelLayout(
   return layout;
 }
 
+// Ring AllGather and ReduceScatter pass a channel's slice directly to the LL128 primitive.
+// Within one FIFO chunk, each warp processes one protocol grain per loop iteration.
+static void alignSingleLl128RingLayout(const ncclTaskColl* task, size_t eltSize, size_t trafficPerByte,
+                                      int channelBudget, int fifoStepBytes, ncclCollChannelLayout& layout) {
+  const size_t elemsPerChunk = ll128PayloadBytes(fifoStepBytes) / eltSize;
+  if (channelBudget <= 0 || task->count > size_t(channelBudget) * elemsPerChunk) return;
+
+  // Keep the traffic-based layout unless rounding the fair share saves a loop on the busiest channel.
+  const size_t elemsPerRound = size_t(task->nThreads / WARP_SIZE) * ncclProtoGrainSize(NCCL_PROTO_LL128) / eltSize;
+  const size_t targetCount = ROUNDUP(DIVUP(task->count, size_t(channelBudget)), elemsPerRound);
+  if (targetCount > elemsPerChunk || std::max({layout.countLo, layout.countMid, layout.countHi}) <= targetCount) return;
+
+  const size_t trafficPerRound = elemsPerRound * eltSize * trafficPerByte;
+  layout = ncclComputeCollChannelLayout(task->count, elemsPerRound, trafficPerRound,
+      targetCount * eltSize * trafficPerByte, 0, 0, channelBudget);
+}
+
 static ncclResult_t scheduleCollTasksToPlan(ncclComm_t comm, struct ncclKernelPlan* plan, struct ncclKernelPlanBudget* budget) {
   struct ncclKernelPlanner* planner = &comm->planner;
   size_t trafficBytes = 0, workBytes = 0;
@@ -1699,6 +1717,7 @@ static ncclResult_t scheduleCollTasksToPlan(ncclComm_t comm, struct ncclKernelPl
     node = node->next;
   }
   const size_t trafficPerChannel = std::max(ncclMinTrafficPerChannel, trafficBytes / std::max(1, nChannels));
+  const bool singleColl = nPlanColls == 1;
   int channelId = 0;
   size_t currentTraffic = 0;
   while (nPlanColls != 0 && !ncclIntruQueueEmpty(&planner->collTaskQueue)) {
@@ -1720,8 +1739,14 @@ static ncclResult_t scheduleCollTasksToPlan(ncclComm_t comm, struct ncclKernelPl
       }
       const size_t eltSize = ncclTypeSize(head->datatype);
       const size_t trafficPerByte = collTrafficPerByte(head->func, comm->nRanks, head->protocol);
-      const ncclCollChannelLayout layout = ncclComputeCollChannelLayout(
-          head->count, eltSize, trafficPerByte, trafficPerChannel, currentTraffic, channelId, channelLimit);
+      const size_t cellBytes = ROUNDUP(DIVUP(ncclMinTrafficPerChannel, trafficPerByte), size_t(16));
+      ncclCollChannelLayout layout = ncclComputeCollChannelLayout(head->count, cellBytes / eltSize,
+          cellBytes * trafficPerByte, trafficPerChannel, currentTraffic, channelId, channelLimit);
+      if (singleColl && head->algorithm == NCCL_ALGO_RING && head->protocol == NCCL_PROTO_LL128 &&
+          (head->func == ncclFuncAllGather || head->func == ncclFuncReduceScatter)) {
+        alignSingleLl128RingLayout(head, eltSize, trafficPerByte, std::min(channelLimit, head->nMaxChannels),
+            comm->buffSizes[NCCL_PROTO_LL128] / NCCL_STEPS, layout);
+      }
       const int nChannels = layout.nChannels;
       if (nChannels == 0) return ncclInternalError;
 
