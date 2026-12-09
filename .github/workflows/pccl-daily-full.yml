@@ -1,5 +1,5 @@
 name: Minimal 810E timeout recovery validation
-run-name: Verify 180-second cleanup and two-PPU AllToAll
+run-name: Verify PR 317 (d57ae4e) timeout recovery on two 810E PPUs
 on: workflow_dispatch
 permissions:
   contents: read
@@ -11,17 +11,33 @@ jobs:
     container:
       image: ghcr.io/actions/actions-runner:latest
     timeout-minutes: 1470
+    env:
+      CANDIDATE_REVISION: d57ae4e59560cdef180ab7178e22e04528f8a005
     steps:
-      - uses: actions/checkout@v4
+      - name: Check out the exact PR revision under test
+        uses: actions/checkout@v4
         with:
           path: pccl
+          ref: ${{ env.CANDIDATE_REVISION }}
           persist-credentials: false
+      - name: Check out only the acceptance harness from the experiment
+        uses: actions/checkout@v4
+        with:
+          path: harness
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: .github/experiments/minimal-timeout
+          sparse-checkout-cone-mode: false
       - name: Prepare and validate both Cases before reserving PPUs
         env:
           LIB_SHA: 664b7768a08520eee8039885a6333719e73f7d5d
           BENCH_SHA: 8ddfe9454aced6b5c8cbd0c485b895e66726f826
         run: |
           set -eu
+          test "$(git -C pccl rev-parse HEAD)" = "$CANDIDATE_REVISION"
+          test ! -e pccl/.github/experiments/minimal-timeout
+          mkdir -p pccl/.github/experiments
+          cp -R harness/.github/experiments/minimal-timeout pccl/.github/experiments/
           digest=3f5791e10a3e1f3476fe4564fc37ad572e5dcb8e18407692fe1b220e9d1ab748
           python3 -SB pccl/.github/xtest/artifact_cache.py validate --directory "/wl_nas/devops/pccl-artifact-cache-47654969418/cache/standard/$digest" \
             --profile standard --pccl-revision "$LIB_SHA" --pccl-tests-revision "$BENCH_SHA" --expected-sha256 "$digest"
@@ -45,7 +61,7 @@ jobs:
           host_volumes: /dev/infiniband:/dev/infiniband
           command: |
             set -euo pipefail
-            timeout -k 15s 10m bash /workspace/source/pccl/.github/experiments/minimal-timeout/worker.sh '${{ github.sha }}' '${{ github.run_id }}' '${{ github.run_attempt }}'
+            timeout -k 15s 10m bash /workspace/source/pccl/.github/experiments/minimal-timeout/worker.sh '${{ env.CANDIDATE_REVISION }}' '${{ github.run_id }}' '${{ github.run_attempt }}'
       - name: Retain the acceptance result
         uses: actions/upload-artifact@v4
         with:
