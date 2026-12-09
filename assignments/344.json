@@ -1,0 +1,21 @@
+{
+  "classification": {
+    "base_ref": "main",
+    "head_sha": "4dc28911f67c3ca4fe7fc1ef93473801d94305da",
+    "input_fingerprint": "ceb4ff0672f1c515639011e2cfe71e867732a77f11a74f375d12d8394ed39e82",
+    "omitted_patches": [],
+    "pr_number": 344,
+    "proposal": {
+      "additional_modules": [],
+      "modules": [
+        "graph-search"
+      ],
+      "reason": "src/graph/search.cc implements the core behavior change by pruning infeasible bandwidth/channel attempts, changing GPU traversal/replay order for NVS and NET searches, and adjusting Tree vs Ring speed initialization/retry logic in ncclTopoCompute; src/graph/topo.h adds gpuOrder/gpuPrev/gpuNext state specifically to support that search algorithm, so graph-search owns the main and only substantive module-level change."
+    },
+    "run_number": 442
+  },
+  "pending_run_id": 48301155611,
+  "reviewers": {
+    "graph-search": 335834228
+  }
+}
