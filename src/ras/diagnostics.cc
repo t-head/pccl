@@ -70,6 +70,7 @@ static const struct rasDiagnosticsCheck rasDiagnosticsChecks[RAS_DIAG_CHECK_COUN
   {RAS_DIAG_CHECK_COMM_STATE, rasDiagnosticsCommStateCollectLocal, rasDiagnosticsCommStateSummarize},
   {RAS_DIAG_CHECK_HGGC_RUNTIME_VERSION, rasDiagnosticsHggcRuntimeVersionCollectLocal,
    rasDiagnosticsHggcRuntimeVersionSummarize},
+  {RAS_DIAG_CHECK_IOMMU_MODE, rasDiagnosticsIommuCollectLocal, rasDiagnosticsIommuSummarize},
 };
 
 static ncclResult_t rasDiagnosticsSummarizePeerPayloads(
