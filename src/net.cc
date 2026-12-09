@@ -10,6 +10,7 @@
 #include "comm.h"
 #include "transport.h"
 #include "param.h"
+#include "u2mm.h"
 // #include "checks.h"
 
 #include <string.h>
@@ -241,12 +242,18 @@ ncclResult_t ncclNetInit(ncclComm_t comm) {
       ncclNetStates[i] = ncclNetStateDisabled;
       if (ncclNets[i]->init(ncclDebugLogForPlugin) == ncclSuccess &&
           ncclNets[i]->devices(&ndev) == ncclSuccess && ndev > 0) {
+        if (ncclEicNet(ncclNets[i]) && nccl_u2mm_init() != ncclSuccess) {
+          WARN("NET/%s: u2mm initialization failed; disabling network backend", ncclNets[i]->name);
+          continue;
+        }
         ncclNetStates[i] = ncclNetStateEnabled;
       }
     }
     if (ncclNetStates[i] != ncclNetStateEnabled) continue;
 
     comm->ncclNet = ncclNets[i];
+    comm->useU2mmHost = ncclEicNet(comm->ncclNet) ? nccl_use_u2mm_host : 0;
+    comm->useU2mmDev = ncclEicNet(comm->ncclNet) ? nccl_use_u2mm_dev : 0;
     netPluginRefCount++;
     comm->netPluginRetained = true;
     goto exit;
