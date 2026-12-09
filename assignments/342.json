@@ -1,0 +1,21 @@
+{
+  "classification": {
+    "base_ref": "main",
+    "head_sha": "997cc8950cac2a6b650dfdfcde8b2e0cba343da6",
+    "input_fingerprint": "3aa09fb30d13d3983d6524797f3c351e50e067d9fd8d0071388a07375dceb928",
+    "omitted_patches": [],
+    "pr_number": 342,
+    "proposal": {
+      "additional_modules": [],
+      "modules": [
+        "build"
+      ],
+      "reason": "The primary substantive change is build-rule consolidation: makefiles/common.mk now defines shared HOST_CXX/HGCC_CCBIN, PPU_ARCH_FLAGS expansion, and verbose compiler flags, while plugins/kernel/Makefile, tests/unit_test/src/Makefile, and makefiles/examples.mk are refactored to consume those shared toolchain/link/arch settings. This changes compiler/linker configuration behavior across plugin, unit-test, and example artifacts, which is owned by the build system module. The .github workflow script and bench_oki doc edits are reference/gating text updates supporting the same build refactor, not independent workflow or library-behavior changes."
+    },
+    "run_number": 440
+  },
+  "pending_run_id": 48294355010,
+  "reviewers": {
+    "build": 333277982
+  }
+}
