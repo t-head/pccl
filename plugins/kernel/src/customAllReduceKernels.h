@@ -12,6 +12,7 @@
 
 #include "pccl/ext_kernel.h"
 #include "pccl/ext_kernel_dispatch.h"
+#include "pccl/ext_kernel_utils.h"
 #include "customDeviceUtils.h"
 #include <assert.h>
 #include <hggc_bf16.h>
@@ -36,40 +37,26 @@ static inline int extKernelLLEpochSize(int nRanks) {
 // single compile-time constant rather than per-region state.
 #define EXT_KERNEL_PTRS_SIZE (NCCL_MAX_LOCAL_RANKS * sizeof(void*))
 
-
-static inline void* alignPtr(void* ptr, size_t alignSize) {
-  if (((uintptr_t)ptr & (RMT_BULK_ALIGN_SIZE - 1)) != 0) {
-    size_t offset = RMT_BULK_ALIGN_SIZE - (((uintptr_t)ptr) % alignSize);
-    return (void*)((uintptr_t)ptr + offset);
-  }
-  return ptr;
-}
-
-// Compute total device memory needed for all regions (enabled data areas + peer-visible pointer tables).
-static inline size_t computeDevMemTotalSize(const struct devRegionConfig config[], int nRegions) {
-  size_t total = 0;
+// Align enabled data regions individually, then append the peer pointer tables.
+// Null output arrays let the allocation path use the same layout calculation.
+static inline size_t computeDevMemLayout(void* basePtr, const struct devRegionConfig config[],
+                                         int nRegions, void* dataBases[], void* ptrTables[]) {
+  uintptr_t addr = reinterpret_cast<uintptr_t>(basePtr);
   for (int i = 0; i < nRegions; i++) {
-    if (config[i].enabled)     total += config[i].elementSize;
-    if (config[i].peerVisible) total += EXT_KERNEL_PTRS_SIZE;
-  }
-  return total + RMT_BULK_ALIGN_SIZE;
-}
-
-// Compute base addresses for each region's data area and (if peerVisible) pointer table.
-// dataBases[region] = start of data area (undefined when !enabled)
-// ptrTables[region] = start of pointer table (undefined when !peerVisible)
-static inline void computeDevMemLayout(void* basePtr, const struct devRegionConfig config[],
-                                       int nRegions,
-                                       void* dataBases[], void* ptrTables[]) {
-  uintptr_t addr = (uintptr_t)alignPtr(basePtr, RMT_BULK_ALIGN_SIZE);
-  for (int i = 0; i < nRegions; i++) {
-    dataBases[i] = (void*)addr;
+    if (config[i].enabled) addr = ROUNDUP(addr, RMT_BULK_ALIGN_SIZE);
+    if (dataBases) dataBases[i] = reinterpret_cast<void*>(addr);
     if (config[i].enabled) addr += config[i].elementSize;
   }
   for (int i = 0; i < nRegions; i++) {
-    ptrTables[i] = (void*)addr;
+    if (ptrTables) ptrTables[i] = reinterpret_cast<void*>(addr);
     if (config[i].peerVisible) addr += EXT_KERNEL_PTRS_SIZE;
   }
+  return addr - reinterpret_cast<uintptr_t>(basePtr);
+}
+
+static inline size_t computeDevMemTotalSize(const struct devRegionConfig config[], int nRegions) {
+  // Size the layout from an aligned base and reserve headroom for the actual base.
+  return computeDevMemLayout(nullptr, config, nRegions, nullptr, nullptr) + RMT_BULK_ALIGN_SIZE;
 }
 
 struct twoShotDevParams{
@@ -328,7 +315,9 @@ pcclResult_t customAllReduceImpl(struct extKernelDevParams& devParams, struct ex
 #define ONESHOT_PUSH_FUNCS_DTYPE(dtype) \
   ONESHOT_PUSH_FUNCS_RANK(2, dtype) \
   ONESHOT_PUSH_FUNCS_RANK(4, dtype) \
-  ONESHOT_PUSH_FUNCS_RANK(8, dtype)
+  ONESHOT_PUSH_FUNCS_RANK(8, dtype) \
+  ONESHOT_PUSH_FUNCS_RANK(16, dtype) \
+  ONESHOT_PUSH_FUNCS_RANK(32, dtype)
 
 #define ONESHOT_PUSH_FUNCS() \
   ONESHOT_PUSH_FUNCS_DTYPE(half) \
@@ -352,7 +341,7 @@ static inline int dtypeToIndex(pcclDataType_t dtype) {
 #define CUSTOM_AR_DTYPES_NUM 3
 #define CUSTOM_AR_DB_NUM 2
 #define ONESHOT_PUSH_DTYPES_NUM 3
-#define ONESHOT_PUSH_RANKS_NUM 3
+#define ONESHOT_PUSH_RANKS_NUM 5
 
 // Kernel variant counts used across collectives
 #define ONESHOT_FUNCS_NUM (CUSTOM_AR_DTYPES_NUM * CUSTOM_NRANKS_NUM * CUSTOM_ALIGN_NUM)
