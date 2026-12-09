@@ -404,6 +404,7 @@ class DailySmokeTests(unittest.TestCase):
         step = re.split(r'^      - ', step, maxsplit=1, flags=re.M)[0]
         self.assertEqual(step.count(action), 1)
         self.assertIn('          nnodes: 0\n', step)
+        self.assertNotIn('segment_policy:', step)
 
     def test_cross_rack_groups_use_the_validation_action_without_duplicate_execution(self):
         text = FULL_WORKFLOW.read_text()
@@ -417,8 +418,10 @@ class DailySmokeTests(unittest.TestCase):
         self.assertIn("if: env.NODES != '1' && env.CROSS_RACK != 'true'", ordinary)
         self.assertIn("if: env.NODES != '1' && env.CROSS_RACK == 'true'", cross)
         self.assertIn('rack_policy: ${{ matrix.rack_policy }}', ordinary)
+        self.assertIn("segment_policy: ${{ matrix.platform == 'oam810e_eic' && 'same' || '' }}", ordinary)
         self.assertIn('rack_policy: ${{ matrix.rack_policy }}', cross)
         self.assertIn('rack_count: ${{ matrix.rack_count }}', cross)
+        self.assertNotIn('segment_policy:', cross)
         self.assertIn('node_selector: ${{ matrix.node_selector }}', cross)
         for section in (ordinary, cross):
             self.assertNotIn("cluster-ssh \"$host\" 'hostname'", section)

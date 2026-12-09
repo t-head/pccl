@@ -255,8 +255,9 @@ node count, actual ranks per node, shared environment and cross-rack allocation,
 groups by `--max-cases`. The two-rack performance Suites are isolated from
 ordinary Suites use `rack_policy: spread` and `rack_count: 2` in `groups.json`.
 Every other M890P multi-node execution uses `rack_policy: same`, selecting one
-rack automatically without naming it. OAM-810E leaves rack placement
-unconstrained. Single-node executions do not set a rack policy.
+rack automatically without naming it. Only daily OAM-810E multi-node runs use
+`segment_policy: same` to keep all workers in one automatically selected ICN
+segment, without a rack constraint. Single-node runs set neither policy.
 For 810E, the scheduler allocation is derived from each Case command instead of
 always requesting the full 16-card node. MPI ranks are divided by node count;
 CommAbort also multiplies MPI processes by its thread and GPU counts, while
