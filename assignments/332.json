@@ -1,0 +1,23 @@
+{
+  "classification": {
+    "base_ref": "main",
+    "head_sha": "d3f8a24eb2033e9226c6c9516cd40e0be3ea3093",
+    "input_fingerprint": "efbb6bbd00ce86089098ad8c08f68e03379783ae3c19cb8d5ac4f6870a98cba9",
+    "omitted_patches": [],
+    "pr_number": 332,
+    "proposal": {
+      "additional_modules": [],
+      "modules": [
+        "device-topology",
+        "communicator"
+      ],
+      "reason": "- **device-topology**: `src/graph/topo.cc`/`src/graph/topo.h` add `ncclTopoGetNetPropertiesSnapshot()` and guard it with the same mutex used for NIC autodiscovery in `ncclTopoGetSystem`, changing how NIC/device properties are discovered and snapshotted for callers (including per-device validity handling and NET v6 member mapping).\n- **communicator**: `src/init.cc` publishes `comm->initState` with release semantics and initializes split/shrink children as `ncclInProgress`, while `src/ras/collectives.cc` reads with acquire semantics; this is a substantive communicator-init state contract/synchronization change that snapshot/RAS paths rely on."
+    },
+    "run_number": 405
+  },
+  "pending_run_id": 48238757797,
+  "reviewers": {
+    "communicator": 340404662,
+    "device-topology": 341349555
+  }
+}
