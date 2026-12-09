@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import csv
+import errno
 import io
 import json
 import os
@@ -17,8 +18,9 @@ from unittest import mock
 
 import run_cases
 
+RELEASE_SCOPE = run_cases._release_scope
 
-HAS_PIDFD = hasattr(os, 'pidfd_open') and hasattr(signal, 'pidfd_send_signal')
+
 SOURCE = 'a' * 40
 RUNNER = 'b' * 40
 HEADER = '# size count type redop root cpu_time algbw busbw #wrong cpu_time algbw busbw #wrong'
@@ -27,9 +29,31 @@ SUMMARY = '# Out of bounds values : 0 OK'
 
 
 class CsvRunnerTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        try:
+            leaf = run_cases._new_local_scope({})
+            leaf.rmdir()
+            cls.real_scope = True
+        except OSError:
+            cls.real_scope = False
+            if os.getenv('PCCL_TEST_REQUIRE_CASE_CGROUP') == '1':
+                raise
+
+    def require_scope(self):
+        if not self.real_scope:
+            self.skipTest('requires a delegated Linux cgroup v2')
+
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()
         self.root = Path(self.temporary.name)
+        if not self.real_scope:
+            # Format/command tests still launch real shells on laptops and
+            # unprivileged CI. Only kernel-containment tests require a worker.
+            for patch in (mock.patch.object(run_cases, '_new_local_scope', return_value=self.root),
+                          mock.patch.object(run_cases, '_release_scope', return_value=False)):
+                patch.start()
+                self.addCleanup(patch.stop)
         self.input = self.root / 'input'
         (self.input / 'envs').mkdir(parents=True)
         self.test_root = self.root / 'build-output'
@@ -412,13 +436,13 @@ class CsvRunnerTests(unittest.TestCase):
         self.assertIn('wrong values', rows[0]['error'])
 
     def test_timeout_terminates_case_and_preserves_log(self):
-        rows = self.execute(self.inputs([{'cmd': 'printf "before timeout\\n"; sleep 30'}], timeout=1))
+        rows = self.execute(self.inputs([{'cmd': 'printf "before timeout\\n"; exec sleep 30'}], timeout=1))
         self.assertEqual(rows[0]['status'], 'TIMEOUT')
         self.assertLess(rows[0]['duration_seconds'], 5)
         self.assertIn('before timeout', (self.root / 'output-1/plan/suite/case_0/raw.log').read_text())
 
-    @unittest.skipUnless(HAS_PIDFD, 'safe subgroup signalling requires pidfds')
     def test_capped_timeout_reaps_runner_subgroup_before_next_case(self):
+        self.require_scope()
         # A real subgroup owns a resource and ignores TERM. The following
         # Case must be able to acquire it immediately, not after a grace sleep.
         lock = self.root / 'device.lock'
@@ -443,10 +467,10 @@ class CsvRunnerTests(unittest.TestCase):
         self.assertEqual(rows[0]['error'], 'Case exceeded 3 seconds')
 
     def test_optional_cap_can_never_extend_the_suite_deadline(self):
-        inputs = self.inputs([{'cmd': 'sleep 2', 'timeout_cap_seconds': 180}, {'cmd': 'true'}], timeout=1)
+        inputs = self.inputs([{'cmd': 'exec sleep 2', 'timeout_cap_seconds': 180}, {'cmd': 'true'}], timeout=1)
         self.assertNotIn('timeout_cap_seconds', inputs['cases'][1])
         rows = self.execute(inputs)
-        self.assertEqual([row['status'] for row in rows], ['TIMEOUT', 'PASSED' if HAS_PIDFD else 'NOT_RUN'])
+        self.assertEqual([row['status'] for row in rows], ['TIMEOUT', 'PASSED'])
         self.assertIn('Case exceeded 1 seconds', rows[0]['error'])
 
     def test_invalid_case_timeout_caps_are_rejected_during_prepare(self):
@@ -454,135 +478,130 @@ class CsvRunnerTests(unittest.TestCase):
             with self.subTest(value=value), self.assertRaisesRegex(ValueError, 'Case timeout cap'):
                 self.inputs([{'cmd': 'true', 'timeout_cap_seconds': value}])
 
-    @unittest.skipUnless(HAS_PIDFD, 'requires pidfds')
-    def test_cleanup_does_not_signal_a_process_from_another_session(self):
-        other = subprocess.Popen(['sleep', '30'], start_new_session=True)
-        try:
-            run_cases._signal_session_member(os.getsid(0), other.pid, signal.SIGKILL)
-            with self.assertRaises(subprocess.TimeoutExpired):
-                other.wait(timeout=0.15)
-        finally:
-            other.kill()
-            other.wait()
+    def test_missing_delegation_stops_before_launch(self):
+        with mock.patch.object(run_cases, '_new_local_scope', side_effect=PermissionError('no delegation')), \
+                mock.patch.object(subprocess, 'Popen') as launch:
+            rows = self.execute(self.inputs([{'cmd': 'true'}, {'cmd': 'true'}]))
+        launch.assert_not_called()
+        self.assertEqual([r['status'] for r in rows], ['FAILED', 'NOT_RUN'])
+        self.assertIn('no delegation', rows[1]['error'])
 
-    def test_missing_pidfd_never_signals_by_pid_or_runs_the_next_case(self):
-        marker = self.root / 'must-not-run'
-        for module, name in ((os, 'pidfd_open'), (signal, 'pidfd_send_signal')):
-            with self.subTest(missing=name), mock.patch.object(module, name, None, create=True), \
-                    mock.patch.object(os, 'kill', side_effect=AssertionError('bare PID signal')):
-                rows = self.execute(self.inputs([{'cmd': 'exec sleep 10'}, {'cmd': f'touch {marker}'}], timeout=1))
-                self.assertEqual([r['status'] for r in rows], ['TIMEOUT', 'NOT_RUN'])
-                self.assertIn('without pidfd', rows[0]['error'])
-                self.assertIn('not confirmed', rows[1]['error'])
-                self.assertFalse(marker.exists())
+    def test_rejected_enrollment_never_executes_the_command(self):
+        leaf = self.root / 'reject-attach'
+        (leaf / 'cgroup.procs').mkdir(parents=True)
+        marker = self.root / 'not-started'
+        with mock.patch.object(run_cases, '_new_local_scope', return_value=leaf), \
+                mock.patch.object(run_cases, '_release_scope', return_value=False):
+            rows = self.execute(self.inputs([{'cmd': f'touch {marker}'}, {'cmd': 'true'}]))
+        self.assertFalse(marker.exists())
+        self.assertEqual([r['status'] for r in rows], ['FAILED', 'NOT_RUN'])
+        self.assertIn('could not join', rows[1]['error'])
 
-    def test_cancellation_while_leader_is_owned_attempts_recovery(self):
-        wait = subprocess.Popen.wait
+    def test_background_process_fails_case_but_not_the_next_one(self):
+        self.require_scope()
+        rows = self.execute(self.inputs([{'cmd': 'sleep 10 & exit 0'}, {'cmd': 'true'}]))
+        self.assertEqual([r['status'] for r in rows], ['FAILED', 'PASSED'])
+        self.assertIn('residual local processes', rows[0]['error'])
 
-        def cancel_on_wait_timeout(proc, *args, **kwargs):
-            try:
-                return wait(proc, *args, **kwargs)
-            except subprocess.TimeoutExpired:
-                signal.raise_signal(signal.SIGTERM)
-                raise
+    def test_empty_pid_sample_does_not_prove_empty_cgroup(self):
+        leaf = mock.MagicMock()
+        procs = (leaf / 'cgroup.procs').read_text
+        procs.side_effect = ['', '41', '41']
+        # Use the real cleanup function even on an unprivileged runner.
+        with mock.patch.object(run_cases, '_populated', side_effect=[True, True, False]), \
+                mock.patch.object(run_cases.time, 'sleep'), \
+                mock.patch.object(os, 'pidfd_open', return_value=64, create=True), \
+                mock.patch.object(signal, 'pidfd_send_signal', create=True) as send, \
+                mock.patch.object(os, 'close'):
+            self.assertTrue(RELEASE_SCOPE(leaf))
+        send.assert_called_once_with(64, signal.SIGKILL)
+        leaf.rmdir.assert_called_once()
 
-        with mock.patch.object(subprocess.Popen, 'wait', cancel_on_wait_timeout):
-            rows = self.execute(self.inputs([{'cmd': 'exec sleep 20'}, {'cmd': 'true'}]))
-        self.assertEqual([r['status'] for r in rows], ['CANCELLED', 'NOT_RUN'])
-        self.assertNotIn('already reaped', rows[0]['error'])
-        self.assertEqual('not confirmed' in rows[0]['error'], not HAS_PIDFD)
+    def test_enrollment_race_retries_until_leaf_is_sealed(self):
+        leaf = mock.MagicMock()
+        leaf.rmdir.side_effect = [OSError(errno.EBUSY, 'launcher joining'), None]
+        (leaf / 'cgroup.procs').read_text.return_value = '17'
+        with mock.patch.object(run_cases, '_populated', side_effect=[False, True, False]), \
+                mock.patch.object(os, 'pidfd_open', return_value=53, create=True), \
+                mock.patch.object(signal, 'pidfd_send_signal', create=True) as send, \
+                mock.patch.object(os, 'close'), mock.patch.object(run_cases.time, 'sleep'):
+            self.assertTrue(RELEASE_SCOPE(leaf))
+        send.assert_called_once_with(53, signal.SIGKILL)
+        self.assertEqual(leaf.rmdir.call_count, 2)
 
-    def test_cancellation_during_successful_wait_is_not_published_as_passed(self):
-        # A real shell exits successfully while its separate subgroup is still
-        # live. Use a pipe to release the worker without ever signalling by PID.
-        fifo = self.root / 'release'
-        os.mkfifo(fifo)
-        release = os.open(fifo, os.O_RDWR | os.O_NONBLOCK)
+    def test_detached_forking_worker_is_gone_before_next_case(self):
+        self.require_scope()
+        lock = self.root / 'inherited.lock'
         (self.runner / 'run_test.py').write_text(
-            'import os, select, sys\n'
-            'ready_r, ready_w = os.pipe()\n'
-            'if os.fork() == 0:\n'
-            '    os.setpgrp()\n'
-            '    with open(sys.argv[1], "rb", buffering=0) as gate:\n'
-            '        os.write(ready_w, b"1")\n'
-            '        select.select([gate], [], [], 10)\n'
-            '    os._exit(0)\n'
-            'assert os.read(ready_r, 1) == b"1"\n')
-        wait = subprocess.Popen.wait
+            'import fcntl, os, sys, time\n'
+            f'f = open({str(lock)!r}, "a")\n'
+            'fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)\n'
+            'if "check" in sys.argv: sys.exit(0)\n'
+            'if os.fork(): sys.exit(0)\n'
+            'os.setsid()\n'
+            'if os.fork(): os._exit(0)\n'
+            'time.sleep(10)\n')
+        rows = self.execute(self.inputs([{'cmd': 'python3 run_test.py'}, {'cmd': 'python3 run_test.py check'}]))
+        self.assertEqual([r['status'] for r in rows], ['FAILED', 'PASSED'])
+        self.assertIn('residual', rows[0]['error'])
 
+    def test_inaccessible_member_does_not_prevent_peer_cleanup_or_confirm_empty(self):
+        leaf = mock.MagicMock()
+        (leaf / 'cgroup.procs').read_text.return_value = '41 42'
+        def send(fd, sig):
+            if fd == 41:
+                raise PermissionError('denied')
+        with mock.patch.object(run_cases, '_populated', return_value=True), \
+                mock.patch.object(run_cases.time, 'monotonic', side_effect=[0, 0, 4]), \
+                mock.patch.object(run_cases.time, 'sleep'), \
+                mock.patch.object(os, 'pidfd_open', side_effect=int, create=True), \
+                mock.patch.object(signal, 'pidfd_send_signal', side_effect=send, create=True) as signals, \
+                mock.patch.object(os, 'close'):
+            with self.assertRaisesRegex(OSError, '41.*denied'):
+                RELEASE_SCOPE(leaf)
+        self.assertCountEqual(signals.call_args_list, [mock.call(41, signal.SIGKILL), mock.call(42, signal.SIGKILL)])
+        leaf.rmdir.assert_not_called()
+
+    def test_reap_and_signal_errors_preserve_first_cleanup_error(self):
+        child = mock.Mock(returncode=None)
+        child.kill.side_effect = PermissionError('signal denied')
+        child.wait.side_effect = subprocess.TimeoutExpired('wait', 2)
+        with mock.patch.object(run_cases, '_release_scope', side_effect=OSError('remaining PID 123')):
+            with self.assertRaisesRegex(OSError, 'remaining PID 123.*signal denied.*launcher reap:.*timed out'):
+                run_cases._finish_local_case(self.root, child)
+
+    def test_cancellation_during_publication_consistent_with_summary_and_exit(self):
+        write = run_cases._write_json
+        for target in ('result.json', 'summary.json'):
+            delivered = False
+            def cancel_during_write(path, data):
+                nonlocal delivered
+                if path.name == target and not delivered:
+                    delivered = True
+                    signal.raise_signal(signal.SIGTERM)
+                write(path, data)
+            with self.subTest(file=target), mock.patch.object(run_cases, '_write_json', side_effect=cancel_during_write):
+                rows = self.execute(self.inputs([{'cmd': 'true'}]))
+                root = self.root / f'output-{self.output_number}'
+                self.assertEqual(rows[0]['status'], 'CANCELLED')
+                self.assertEqual(rows[0]['return_code'], 0)
+                self.assertEqual(json.loads((root / 'plan/suite/case_0/result.json').read_text()), rows[0])
+                self.assertEqual(json.loads((root / 'summary.json').read_text())['counts'], {'CANCELLED': 1})
+                with (root / 'results.csv').open() as f:
+                    self.assertEqual(next(csv.DictReader(f))['status'], 'CANCELLED')
+
+    def test_cancellation_during_wait_preserves_cleanup_error(self):
+        wait = subprocess.Popen.wait
         def cancel_on_exit(proc, *args, **kwargs):
             rc = wait(proc, *args, **kwargs)
             signal.raise_signal(signal.SIGTERM)
             return rc
-
-        try:
-            with mock.patch.object(subprocess.Popen, 'wait', cancel_on_exit), \
-                    mock.patch.object(os, 'killpg', wraps=os.killpg) as killpg, \
-                    mock.patch.object(run_cases, '_stop_local_session') as scan:
-                rows = self.execute(self.inputs([{'cmd': f'python3 run_test.py {shlex.quote(str(fifo))}'}, {'cmd': 'true'}]))
-                self.assertEqual([r['status'] for r in rows], ['CANCELLED', 'NOT_RUN'])
-                self.assertEqual(rows[0]['return_code'], 0)
-                self.assertIn('not confirmed', rows[0]['error'])
-                self.assertIn('already reaped', rows[1]['error'])
-                self.assertEqual(json.loads((self.root / 'output-1/plan/suite/case_0/result.json').read_text()), rows[0])
-                scan.assert_not_called()
-                self.assertTrue(all(call.args[1] == 0 for call in killpg.call_args_list))
-        finally:
-            os.write(release, b'1')
-            os.close(release)
-
-    def test_unconfirmed_session_cleanup_stops_the_next_case(self):
-        with mock.patch.object(run_cases, '_live_session_pids', side_effect=OSError('no process snapshot')):
-            rows = self.execute(self.inputs([{'cmd': 'sleep 5', 'timeout_cap_seconds': 1}, {'cmd': 'true'}], timeout=10))
-        self.assertEqual([row['status'] for row in rows], ['TIMEOUT', 'NOT_RUN'])
-        self.assertIn('Case exceeded', rows[0]['error'])
-        self.assertIn('no process snapshot', rows[0]['error'])
+        with mock.patch.object(subprocess.Popen, 'wait', cancel_on_exit), \
+                mock.patch.object(run_cases, '_release_scope', side_effect=OSError('population unavailable')):
+            rows = self.execute(self.inputs([{'cmd': 'true'}, {'cmd': 'true'}]))
+        self.assertEqual([r['status'] for r in rows], ['CANCELLED', 'NOT_RUN'])
+        self.assertIn('population unavailable', rows[0]['error'])
         self.assertIn('not confirmed', rows[1]['error'])
-
-    def test_linux_snapshot_counts_live_threads_by_process(self):
-        snapshot = "2 I 0\n\n 41 Z 41\n 41 S 41\n 41 R 41\n 42 Z 41\n 43 S 43\n"
-        with mock.patch.object(sys, 'platform', 'linux'), \
-                mock.patch.object(subprocess, 'check_output', return_value=snapshot) as ps:
-            self.assertEqual(run_cases._live_session_pids(41), {41})
-            ps.assert_called_once_with(['/bin/ps', '-A', '-L', '-o', 'pid=,state=,sid='], text=True, timeout=1)
-            ps.return_value = "41 Z 41\n1 S 1\n"
-            self.assertEqual(run_cases._live_session_pids(41), set())
-            for malformed in ('  ', '41', '41 Z', 'missing S 41', '0 S 41', '41 S -', '41 0 41', '41 Z 41 extra'):
-                ps.return_value = malformed
-                with self.subTest(snapshot=malformed), self.assertRaisesRegex(ValueError, 'process snapshot'):
-                    run_cases._live_session_pids(41)
-
-    def test_bsd_session_lookup_only_ignores_processes_that_disappeared(self):
-        with mock.patch.object(sys, 'platform', 'darwin'), \
-                mock.patch.object(subprocess, 'check_output', return_value='10 Ss\n11 S\n12 Z+\n'), \
-                mock.patch.object(os, 'getsid', side_effect=[ProcessLookupError(), 9]) as getsid:
-            self.assertEqual(run_cases._live_session_pids(9), {11})
-            self.assertEqual(getsid.call_count, 2)
-            getsid.side_effect = PermissionError('membership unknown')
-            with self.assertRaisesRegex(PermissionError, 'membership unknown'):
-                run_cases._live_session_pids(9)
-
-    @mock.patch.object(os, 'pidfd_open', create=True)
-    @mock.patch.object(signal, 'pidfd_send_signal', create=True)
-    def test_one_denied_signal_does_not_skip_peers_or_confirm_cleanup(self, _send, _open):
-        def signal_member(sid, pid, sig):
-            if pid == 41:
-                raise PermissionError('signal denied')
-
-        with mock.patch.object(run_cases, '_live_session_pids', return_value={41, 42}) as scan, \
-                mock.patch.object(run_cases, '_signal_session_member', side_effect=signal_member) as send, \
-                mock.patch.object(run_cases.time, 'monotonic', side_effect=[0, 0, 0.1, 0.6, 3]), \
-                mock.patch.object(run_cases.time, 'sleep'):
-            with self.assertRaisesRegex(OSError, 'PID 41: signal denied'):
-                run_cases._stop_local_session(40)
-            self.assertCountEqual(send.call_args_list, [mock.call(40, 41, signal.SIGTERM)] * 2 + [
-                mock.call(40, 42, signal.SIGTERM), mock.call(40, 41, signal.SIGKILL), mock.call(40, 42, signal.SIGKILL)])
-            self.assertEqual(scan.call_count, 4)
-
-        with mock.patch.object(run_cases, '_live_session_pids', side_effect=[{41, 42}, set()]), \
-                mock.patch.object(run_cases, '_signal_session_member', side_effect=signal_member), \
-                mock.patch.object(run_cases.time, 'sleep'):
-            run_cases._stop_local_session(40)  # A fresh snapshot confirmed both exited.
 
     def test_unexpected_error_before_launch_is_not_replaced_by_a_result(self):
         failure = KeyError('stage failed')
@@ -595,7 +614,7 @@ class CsvRunnerTests(unittest.TestCase):
         failure = KeyError('wait failed')
         for secondary in (None, OSError('reap failed')):
             with self.subTest(secondary=secondary), mock.patch.object(subprocess, 'Popen') as popen, \
-                    mock.patch.object(run_cases, '_stop_local_session') as session, \
+                    mock.patch.object(run_cases, '_release_scope') as scope, \
                     mock.patch.object(sys, 'stderr', new_callable=io.StringIO) as diagnostics:
                 child = popen.return_value
                 child.pid, child.returncode = 40, None
@@ -603,7 +622,7 @@ class CsvRunnerTests(unittest.TestCase):
                 with self.assertRaises(KeyError) as cm:
                     self.execute(self.inputs([{'cmd': 'true'}]))
                 self.assertIs(cm.exception, failure)
-                session.assert_called_once_with(40)
+                scope.assert_called_once()
                 self.assertEqual(child.wait.call_args_list[-1], mock.call(timeout=2))
                 if secondary:
                     self.assertIn('reap failed', diagnostics.getvalue())
@@ -611,8 +630,8 @@ class CsvRunnerTests(unittest.TestCase):
                 self.assertTrue((directory / 'raw.log').exists())
                 self.assertFalse((directory / 'result.json').exists())
 
-    @unittest.skipUnless(sys.platform.startswith('linux') and HAS_PIDFD, 'requires Linux procfs and pidfds')
     def test_timed_out_zombie_leader_with_live_worker_releases_lock(self):
+        self.require_scope()
         lock = self.root / 'worker.lock'
         (self.runner / 'run_test.py').write_text(
             'import ctypes, fcntl, os, signal, sys, threading, time\n'
@@ -641,12 +660,6 @@ class CsvRunnerTests(unittest.TestCase):
                       (self.root / 'output-1/plan/suite/case_0/raw.log').read_text())
         self.assertEqual([row['status'] for row in rows], ['TIMEOUT', 'PASSED'])
         self.assertEqual(rows[0]['error'], 'Case exceeded 3 seconds')
-
-    def test_passing_case_does_not_scan_sessions(self):
-        with mock.patch.object(run_cases, '_live_session_pids') as scan:
-            rows = self.execute(self.inputs([{'cmd': 'true'}]))
-        self.assertEqual(rows[0]['status'], 'PASSED')
-        scan.assert_not_called()
 
     def test_multinode_binds_real_hostfile_and_runs_on_controller(self):
         hostfile = self.root / 'allocated-hosts.cfg'

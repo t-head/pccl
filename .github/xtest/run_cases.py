@@ -12,6 +12,7 @@ import argparse
 from concurrent.futures import ThreadPoolExecutor
 import csv
 from decimal import Decimal, InvalidOperation
+import errno
 import json
 import os
 from pathlib import Path
@@ -20,6 +21,7 @@ import shlex
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 import uuid
 
@@ -378,90 +380,100 @@ def _stop_group(process, grace=0.5):
     return existed
 
 
-def _live_session_pids(sid):
-    # Linux can report a zombie thread-group leader while a sibling thread
-    # still holds devices. Inspect each thread, but signal each process only once.
-    linux = sys.platform.startswith("linux")
-    args = ["-A", "-L", "-o", "pid=,state=,sid="] if linux else ["-A", "-o", "pid=,stat="]
-    output = subprocess.check_output(["/bin/ps", *args], text=True, timeout=1)
-    if not output.strip():  # ps itself should be visible.
-        raise ValueError("Empty process snapshot; cannot confirm Case cleanup")
-    members = set()
-    for line in output.splitlines():
-        fields = line.split()
-        if not fields:
-            continue
-        if (len(fields) != (3 if linux else 2) or not fields[0].isdecimal() or int(fields[0]) < 1
-                or not fields[1][0].isalpha()
-                or (linux and (len(fields[1]) != 1 or not fields[2].isdecimal()))):
-            raise ValueError(f"Malformed process snapshot row: {line!r}")
-        pid = int(fields[0])
-        if fields[1].startswith("Z"):
-            continue
-        try:
-            # BSD ps does not expose a numeric session ID. A process can exit
-            # during lookup; other errors leave session membership unknown.
-            member_sid = int(fields[2]) if linux else os.getsid(pid)
-        except ProcessLookupError:
-            continue
-        if member_sid == sid:
-            members.add(pid)
-    return members
+def _own_cgroup():
+    """Only allocate below the runner's own cgroup v2, never a host sibling."""
+    root = Path("/sys/fs/cgroup")
+    for line in Path("/proc/self/cgroup").read_text().splitlines():
+        if line.startswith("0::/"):
+            relative = Path(line[4:])
+            if ".." not in relative.parts and not relative.is_absolute():
+                # The mount can expose the full hierarchy or just our subtree.
+                for parent in (root / relative, root):
+                    procs = parent / "cgroup.procs"
+                    if procs.is_file() and str(os.getpid()) in procs.read_text().split():
+                        return parent
+    raise OSError("Cannot identify the runner's own cgroup v2")
 
 
-def _signal_session_member(sid, pid, sig):
-    # A member can disappear between the snapshot and the signal. Pin its
-    # identity on Linux, then recheck membership before signalling it.
-    try:
-        fd = os.pidfd_open(pid)
-        try:
-            if os.getsid(pid) == sid:
-                signal.pidfd_send_signal(fd, sig)
-        finally:
-            os.close(fd)
-    except ProcessLookupError:
-        pass
+def _populated(leaf):
+    events = dict(line.split() for line in (leaf / "cgroup.events").read_text().splitlines())
+    if events.get("populated") not in ("0", "1"):
+        raise ValueError("Missing cgroup population state")
+    return events["populated"] == "1"
 
 
-def _stop_local_session(sid):
-    # run_test.py uses setpgrp(): killing just the shell group can leave the
-    # benchmark running. Its unreaped shell pins the SID throughout recovery.
-    start = time.monotonic()
-    notified = set()
+def _new_local_scope(runtime):
+    if "local_cgroup_parent" not in runtime:
+        runtime["local_cgroup_parent"] = _own_cgroup()
+    return Path(tempfile.mkdtemp(prefix="pccl-case-", dir=runtime["local_cgroup_parent"]))
+
+
+def _release_scope(leaf):
+    # An empty PID list is NOT proof of cleanup. The kernel's hierarchical
+    # populated flag includes concurrent forks and live threads. Successful
+    # rmdir seals the empty leaf against a launcher that has not joined yet.
+    deadline = time.monotonic() + 3
+    procs = leaf / "cgroup.procs"
+    signalled = False
     signal_errors = {}
-    while members := _live_session_pids(sid):
-        if not callable(getattr(os, "pidfd_open", None)) or not callable(getattr(signal, "pidfd_send_signal", None)):
-            raise OSError("Live Case processes cannot be safely signalled without pidfd support")
-        elapsed = time.monotonic() - start
-        if elapsed >= 3:
-            errors = "; ".join(f"PID {pid}: {signal_errors[pid]}" for pid in sorted(members & signal_errors.keys()))
-            raise OSError(f"Live processes remain in Case session {sid}: {sorted(members)}"
-                          + (f" ({errors})" if errors else ""))
-        force = elapsed >= 0.5
-        for pid in (members if force else members - notified):
+    while True:
+        if not _populated(leaf):
             try:
-                _signal_session_member(sid, pid, signal.SIGKILL if force else signal.SIGTERM)
+                leaf.rmdir()
+                return signalled
             except OSError as error:
-                signal_errors[pid] = str(error)
-            else:
-                notified.add(pid)
-                signal_errors.pop(pid, None)
+                if error.errno != errno.EBUSY or time.monotonic() >= deadline:
+                    raise
+                # An enrolling launcher won the race to the empty leaf.
+                continue
+        members = procs.read_text().split()
+        if time.monotonic() >= deadline:
+            failures = {pid: signal_errors[pid] for pid in members if pid in signal_errors}
+            raise OSError(f"Case cgroup still populated; visible PIDs: {members}; signal errors: {failures}")
+        if not callable(getattr(os, "pidfd_open", None)) or not callable(getattr(signal, "pidfd_send_signal", None)):
+            raise OSError("Cannot safely signal populated Case cgroup without pidfds")
+        for member in set(members):
+            if not member.isdecimal() or int(member) <= 0:
+                raise ValueError(f"Invalid Case cgroup PID: {member!r}")
+            try:
+                fd = os.pidfd_open(int(member))
+                try:
+                    if member in procs.read_text().split():
+                        signal.pidfd_send_signal(fd, signal.SIGKILL)
+                        signalled = True
+                        signal_errors.pop(member, None)
+                finally:
+                    os.close(fd)
+            except ProcessLookupError:
+                pass
+            except OSError as error:
+                signal_errors[member] = str(error)
         time.sleep(0.05)
 
 
-def _stop_owned_session(process):
-    # The only wait/reap owner is this runner. Keep the shell unreaped until
-    # the last signal, so its original process-group ID cannot be recycled.
+def _finish_local_case(leaf, process):
+    errors = []
+    residual = False
     try:
-        _stop_local_session(process.pid)
-    except BaseException:
+        residual = _release_scope(leaf)
+    except (OSError, ValueError) as error:
+        errors.append(f"cgroup cleanup: {error}")
+    if process is not None and process.returncode is None:
+        # This is our direct unreaped child, possibly still before enrollment.
+        # Never send to a numeric PID/PGID after wait has recycled the leader.
         try:
-            os.killpg(process.pid, signal.SIGKILL)  # Only the anchored shell group, never an unpinned PID.
+            process.kill()
         except ProcessLookupError:
             pass
-        raise
-    finally:
-        process.wait(timeout=2)
+        except OSError as error:
+            errors.append(f"launcher stop: {error}")
+        try:
+            process.wait(timeout=2)
+        except (OSError, subprocess.SubprocessError) as error:
+            errors.append(f"launcher reap: {error}")
+    if errors:
+        raise OSError("; ".join(errors))
+    return residual
 
 
 def _number(value):
@@ -569,7 +581,7 @@ def run_case(case, runtime, interrupted):
     process = None
     return_code = None
     row = None
-    session_confirmed = False
+    leaf = None
     try:
         bindings = {"test_root": str(runtime["test_root"]), "binary_dir": str(runtime["binary_dir"]),
                     "result_dir": str(directory),
@@ -619,11 +631,20 @@ def run_case(case, runtime, interrupted):
         command = _with_ib_environment(command)
         _stage_work(work, runtime["runner_root"], runtime["binary_dir"], runtime["hostfile"])
         (directory / "command.txt").write_text(command + "\n", encoding="utf-8")
-        popen_command = ["/bin/sh", "-c", command]
         if suite["nodes"] > 1:
             launcher = runtime["test_root"] / "pccl" / ".github" / "xtest" / "remote_recovery.py"
             popen_command = [sys.executable, str(launcher), "--case-id", runtime["recovery_id"],
                              f"--launch={command}"]
+        else:
+            try:
+                leaf = _new_local_scope(runtime)
+            except (OSError, ValueError) as error:
+                runtime["local_cleanup_error"] = f"Single-node Case containment unavailable: {error}"
+                raise OSError(runtime["local_cleanup_error"]) from error
+            # The shell builtin attaches itself before it can spawn the command.
+            # Pass the original command as data; preserve its shell semantics.
+            enroll = 'printf "0\\n" > "$1/cgroup.procs" || { : > "$3"; exit 125; }; exec /bin/sh -c "$2"'
+            popen_command = ["/bin/sh", "-c", enroll, "pccl-case", str(leaf), command, str(directory / "join.failed")]
         with log_path.open("wb") as output:
             process = subprocess.Popen(popen_command, cwd=work, env=environment,
                                        stdout=output, stderr=subprocess.STDOUT, start_new_session=True)
@@ -639,6 +660,9 @@ def run_case(case, runtime, interrupted):
                     break
                 except subprocess.TimeoutExpired:
                     pass
+        if leaf is not None and return_code == 125 and (directory / "join.failed").exists():
+            runtime["local_cleanup_error"] = "Single-node Case containment unavailable: launcher could not join cgroup"
+            raise OSError(runtime["local_cleanup_error"])
         metrics = _check_result(case, return_code, log_path)
         if metrics:
             with (directory / "metrics.csv").open("w", newline="", encoding="utf-8") as stream:
@@ -655,19 +679,12 @@ def run_case(case, runtime, interrupted):
     except (OSError, ValueError) as error:
         row = _result_row(case, "FAILED", started, return_code=return_code, error=str(error))
     finally:
-        if process is not None:
+        if leaf is not None or process is not None:
             try:
-                if suite["nodes"] != 1:
-                    if _stop_group(process) and row is not None and row["status"] == "PASSED":
-                        row = _result_row(case, "FAILED", started, return_code=return_code,
-                                          error="Command left residual local processes")
-                elif process.returncode is None:
-                    _stop_owned_session(process)
-                    session_confirmed = True
-                elif _group_exists(process.pid):
-                    # The shell was reaped by wait(). Its numeric ID no longer
-                    # proves ownership. Observe, but do not signal that group.
-                    raise OSError("Process group still present after the Case leader was reaped")
+                residual = _finish_local_case(leaf, process) if leaf is not None else _stop_group(process)
+                if residual and row is not None and row["status"] == "PASSED":
+                    row = _result_row(case, "FAILED", started, return_code=return_code,
+                                      error="Command left residual local processes")
             except Exception as error:
                 if row is None:
                     # An unexpected execution error is already unwinding. Report
@@ -686,19 +703,22 @@ def run_case(case, runtime, interrupted):
     # An unexpected exception propagates past this point: never publish a
     # placeholder result or hide the original failure with a write error.
     row["raw_log"] = "raw.log" if log_path.is_file() else ""
-    # Sample cancellation at the result boundary, including signals received
-    # during wait(), result checking or teardown. A reaped leader cannot pin a SID.
-    signum = interrupted[0]
-    if signum is not None:
-        if row["status"] != "CANCELLED":
-            row["error"] = "; ".join(filter(None, [f"Cancelled by signal {signum}", row["error"]]))
-            row["status"] = "CANCELLED"
-        if (suite["nodes"] == 1 and process is not None and not session_confirmed
-                and not runtime.get("local_cleanup_error")):
-            runtime["local_cleanup_error"] = "Single-node process cleanup not confirmed: Case leader already reaped"
-            row["error"] += "; " + runtime["local_cleanup_error"]
-    _write_json(directory / "result.json", row)
+    result_path = directory / "result.json"
+    _mark_cancelled(row, interrupted[0])
+    _write_json(result_path, row)
+    # Atomic rename is the Case publication boundary. A cancellation received
+    # during the first write must be reflected on disk and in the returned row.
+    if _mark_cancelled(row, interrupted[0]):
+        _write_json(result_path, row)
     return row
+
+
+def _mark_cancelled(row, signum):
+    if signum is None or row["status"] == "CANCELLED":
+        return False
+    row["error"] = "; ".join(filter(None, [f"Cancelled by signal {signum}", row["error"]]))
+    row["status"] = "CANCELLED"
+    return True
 
 
 def _not_run(case, reason):
@@ -871,14 +891,20 @@ def run_all(inputs, test_root, binary_dir, output, hostfile=None, base_environme
                     reason = "Stopped after multi-node recovery failure; remote process cleanup is not confirmed"
                     rows.extend(_not_run(remaining, reason) for _, remaining in ordered[len(rows):])
                     break
+        expected = {(case["plan"], case["suite"], case["name"]) for case in inputs["cases"]}
+        actual = {(row["plan"], row["suite"], row["name"]) for row in rows}
+        if len(rows) != len(inputs["cases"]) or actual != expected:
+            raise ValueError("Execution count does not match the selected Cases")
+        _write_summary(output, rows)
     finally:
         for sig, handler in previous.items():
             signal.signal(sig, handler)
-    expected = {(case["plan"], case["suite"], case["name"]) for case in inputs["cases"]}
-    actual = {(row["plan"], row["suite"], row["name"]) for row in rows}
-    if len(rows) != len(inputs["cases"]) or actual != expected:
-        raise ValueError("Execution count does not match the selected Cases")
-    _write_summary(output, rows)
+    # Close the run-level window (e.g. SIGTERM during final summary write).
+    # Signals after handler restoration are handled by the caller, not swallowed.
+    if rows and rows[-1]["status"] != "NOT_RUN" and _mark_cancelled(rows[-1], interrupted[0]):
+        last = rows[-1]
+        _write_json(output / last["plan"] / last["suite"] / last["name"] / "result.json", last)
+        _write_summary(output, rows)
     return rows
 
 

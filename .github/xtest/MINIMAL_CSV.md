@@ -123,19 +123,20 @@ and intentionally remains present when `NCCL_IB_DISABLE=1`.
   a cap can shorten but never extend it. This is the outer process deadline,
   independent of `run_test.py`'s inner timer. It does not change the benchmark
   command, PR sanity bundles, Pod grouping or daily/weekly queue budgets.
-- An ordinary single-node failure does not stop later Cases. After a timeout or
-  cancellation, the runner also terminates any live processes in the Case's
-  POSIX session, including a subgroup created by `run_test.py`. On Linux, a
-  process with a zombie leader is still live if another thread is running.
-  Passing Cases do not scan the process table. Signals to individual session
-  members require pidfds; the runner never falls back to a bare PID. If live
-  members cannot be identified safely or cleanup is otherwise unconfirmed,
-  the runner retains the failure and marks the rest of the group `NOT_RUN`.
-  Cancellation observed before result publication is recorded as `CANCELLED`,
-  even if the command exited successfully. If the shell has already been
-  reaped, the runner reports unconfirmed cleanup rather than signalling its old ID.
-  This session check is not a cgroup and does not cover a program that starts
-  a separate session with `setsid()`.
+- Single-node execution requires a delegated Linux cgroup v2 under the
+  runner's own cgroup; validation/preparation does not. Each Case shell joins
+  a new child cgroup before running the original command. No CPU, memory or
+  device limit is set. Descendants inherit membership, including those that
+  change process group or start a new POSIX session.
+- Before another Case starts, the executor checks the kernel's `populated`
+  flag, signals remaining members using pidfds when necessary, and removes
+  the empty cgroup. It does not infer emptiness from a process list or require
+  `cgroup.kill`. A command that exits successfully but leaves a live worker
+  to kill is `FAILED`; after confirmed cleanup the next Case can still run.
+  An unavailable cgroup or unconfirmed cleanup stops the group (`NOT_RUN`).
+  The result retains cleanup errors as well as any launcher-stop/reap errors.
+- Cancellation during Case-result or final-summary publication is reflected in
+  the persisted Case, the summary and the run outcome, even for the last Case.
 - Multi-node commands run only on the master. After a multi-node Case does not
   pass, the runner cleans its per-execution-group cgroup on every worker. It
   continues only when the Case was not cancelled and every worker confirms
