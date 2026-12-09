@@ -1,0 +1,21 @@
+{
+  "classification": {
+    "base_ref": "main",
+    "head_sha": "cddcdf16fbf0a3df4e42d8b670fcfc8f4ca4995e",
+    "input_fingerprint": "00259b2c78e5894fdd9ee2b190d45a35d8ae7dd17510f5b93b871ab9ee08e639",
+    "omitted_patches": [],
+    "pr_number": 348,
+    "proposal": {
+      "additional_modules": [],
+      "modules": [
+        "build"
+      ],
+      "reason": "makefiles/common.mk introduces shared HGCC_COMPRESS logic (including conditional --compress-mode=size and KEEP gating) and applies it to both HGFLAGS and HGLDFLAGS, which is a compiler/linker flag policy change owned by the build system; src/collectives/device/Makefile removes duplicated local compression flags and reorders dlink flags to preserve build-time override precedence, reinforcing the same build-rule behavior."
+    },
+    "run_number": 448
+  },
+  "pending_run_id": 48325239391,
+  "reviewers": {
+    "build": 341355176
+  }
+}
