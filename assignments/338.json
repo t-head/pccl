@@ -1,0 +1,21 @@
+{
+  "classification": {
+    "base_ref": "main",
+    "head_sha": "7918fdd3044d6fb2baade9b31217d8b1487f1a35",
+    "input_fingerprint": "99ea92f92a9face152482876c3f589a4592218dd75a1c17941ca7641aa282984",
+    "omitted_patches": [],
+    "pr_number": 338,
+    "proposal": {
+      "additional_modules": [],
+      "modules": [
+        "device-api"
+      ],
+      "reason": "src/dev_runtime.cc and src/include/dev_runtime.h implement the core behavior change: new PCCL_WIN_GIN_ONLY registration capability masks, window lifecycle/lookup semantics, and API contract enforcement (e.g., pcclCommWindowRegister flag validation, ncclDevrGetLsaRankPtr/pcclGetPeerDevicePointer rejection without LSA capability). This is a direct change to device window/LSA API semantics and host/device window contracts, so device-api owns the primary review over supporting caller/doc updates in enqueue/group/examples."
+    },
+    "run_number": 417
+  },
+  "pending_run_id": 48250065622,
+  "reviewers": {
+    "device-api": 335834228
+  }
+}
