@@ -1,55 +1,27 @@
 name: Minimal 810E timeout recovery validation
-run-name: Verify PR 317 (d57ae4e) timeout recovery on two 810E PPUs
+run-name: Probe 810E Case cgroup support
 on: workflow_dispatch
 permissions:
   contents: read
 jobs:
   verify:
     if: github.repository == 't-head/pccl' && github.ref == 'refs/heads/experiment/810e-timeout-recovery-minimal'
-    name: One 810E node, two PPUs, one forced timeout
+    name: 810E cgroup capability
     runs-on: k8s-runner-group-cpu-thead
     container:
       image: ghcr.io/actions/actions-runner:latest
     timeout-minutes: 1470
-    env:
-      CANDIDATE_REVISION: d57ae4e59560cdef180ab7178e22e04528f8a005
     steps:
-      - name: Check out the exact PR revision under test
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
         with:
-          path: pccl
-          ref: ${{ env.CANDIDATE_REVISION }}
           persist-credentials: false
-      - name: Check out only the acceptance harness from the experiment
-        uses: actions/checkout@v4
-        with:
-          path: harness
-          ref: ${{ github.sha }}
-          persist-credentials: false
-          sparse-checkout: .github/experiments/minimal-timeout
-          sparse-checkout-cone-mode: false
-      - name: Prepare and validate both Cases before reserving PPUs
-        env:
-          LIB_SHA: 664b7768a08520eee8039885a6333719e73f7d5d
-          BENCH_SHA: 8ddfe9454aced6b5c8cbd0c485b895e66726f826
-        run: |
-          set -eu
-          test "$(git -C pccl rev-parse HEAD)" = "$CANDIDATE_REVISION"
-          test ! -e pccl/.github/experiments/minimal-timeout
-          mkdir -p pccl/.github/experiments
-          cp -R harness/.github/experiments/minimal-timeout pccl/.github/experiments/
-          digest=3f5791e10a3e1f3476fe4564fc37ad572e5dcb8e18407692fe1b220e9d1ab748
-          python3 -SB pccl/.github/xtest/artifact_cache.py validate --directory "/wl_nas/devops/pccl-artifact-cache-47654969418/cache/standard/$digest" \
-            --profile standard --pccl-revision "$LIB_SHA" --pccl-tests-revision "$BENCH_SHA" --expected-sha256 "$digest"
-          python3 -SB pccl/.github/experiments/minimal-timeout/probe.py prepare prepared
-          sha256sum pccl/.github/xtest/run_cases.py pccl/.github/xtest/group_cases.py > candidate.sha256
-      - name: Hold real contexts, confirm cleanup and check a 32 KiB AllToAll
+      - name: Verify a new child cgroup inside the worker allocation
         uses: t-head/ci-infra/cluster-run@b8bccd58db59ba91b42fef8dd89749585afae94d
         with:
           image: download.t-head.cn/docker_release/ppu:sdk2.2.1-hggcrt3-ubuntu24.04-py312-20261123
           namespace: ppu-sched
           nnodes: 0
-          nproc_per_node: 2
+          nproc_per_node: 1
           node_selector: board-type=OAM-810E,nic-type=eic
           timeout_minutes: 1440
           cleanup_policy: always
@@ -61,11 +33,33 @@ jobs:
           host_volumes: /dev/infiniband:/dev/infiniband
           command: |
             set -euo pipefail
-            timeout -k 15s 10m bash /workspace/source/pccl/.github/experiments/minimal-timeout/worker.sh '${{ env.CANDIDATE_REVISION }}' '${{ github.run_id }}' '${{ github.run_attempt }}'
-      - name: Retain the acceptance result
-        uses: actions/upload-artifact@v4
-        with:
-          name: minimal-810e-timeout-acceptance
-          path: /wl_nas/devops/pccl-810e-timeout-smoke-${{ github.run_id }}-${{ github.run_attempt }}/acceptance.json
-          if-no-files-found: error
-          retention-days: 7
+            uname -r
+            cat /proc/self/cgroup
+            grep ' - cgroup2 ' /proc/self/mountinfo
+            python3 - <<'PYTHON'
+            from pathlib import Path
+            import os, subprocess, tempfile, time
+            root = Path('/sys/fs/cgroup')
+            rel = next(s[3:] for s in Path('/proc/self/cgroup').read_text().splitlines() if s.startswith('0::'))
+            parent = root / rel.lstrip('/')
+            assert str(os.getpid()) in (parent / 'cgroup.procs').read_text().split(), 'not our own cgroup'
+            with tempfile.TemporaryDirectory(prefix='pccl-probe-', dir=parent) as tmp:
+                leaf = Path(tmp)
+                with subprocess.Popen(['/bin/sh', '-c', 'echo 0 > "$1/cgroup.procs" && exec sleep 30', 'probe', tmp]) as child:
+                    try:
+                        for _ in range(100):
+                            if 'populated 1' in (leaf/'cgroup.events').read_text(): break
+                            time.sleep(.02)
+                        else: raise RuntimeError('child not enrolled')
+                        (leaf/'cgroup.kill').write_text('1')
+                        assert child.wait(timeout=3) == -9
+                        for _ in range(100):
+                            if 'populated 0' in (leaf/'cgroup.events').read_text(): break
+                            time.sleep(.02)
+                        else: raise RuntimeError('leaf still populated')
+                    finally:
+                        if child.poll() is None: child.kill()
+                # cgroupfs pseudo-files must not be unlinked by TemporaryDirectory.
+                leaf.rmdir()
+            print('owned cgroup: create, attach, kill, empty, remove: PASS')
+            PYTHON
