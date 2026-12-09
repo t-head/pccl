@@ -413,15 +413,12 @@ def _signal_session_member(sid, pid, sig):
     # A member can disappear between the snapshot and the signal. Pin its
     # identity on Linux, then recheck membership before signalling it.
     try:
-        if hasattr(os, "pidfd_open") and hasattr(signal, "pidfd_send_signal"):
-            fd = os.pidfd_open(pid)
-            try:
-                if os.getsid(pid) == sid:
-                    signal.pidfd_send_signal(fd, sig)
-            finally:
-                os.close(fd)
-        elif os.getsid(pid) == sid:
-            os.kill(pid, sig)
+        fd = os.pidfd_open(pid)
+        try:
+            if os.getsid(pid) == sid:
+                signal.pidfd_send_signal(fd, sig)
+        finally:
+            os.close(fd)
     except ProcessLookupError:
         pass
 
@@ -433,6 +430,8 @@ def _stop_local_session(sid):
     notified = set()
     signal_errors = {}
     while members := _live_session_pids(sid):
+        if not callable(getattr(os, "pidfd_open", None)) or not callable(getattr(signal, "pidfd_send_signal", None)):
+            raise OSError("Live Case processes cannot be safely signalled without pidfd support")
         elapsed = time.monotonic() - start
         if elapsed >= 3:
             errors = "; ".join(f"PID {pid}: {signal_errors[pid]}" for pid in sorted(members & signal_errors.keys()))
@@ -448,6 +447,21 @@ def _stop_local_session(sid):
                 notified.add(pid)
                 signal_errors.pop(pid, None)
         time.sleep(0.05)
+
+
+def _stop_owned_session(process):
+    # The only wait/reap owner is this runner. Keep the shell unreaped until
+    # the last signal, so its original process-group ID cannot be recycled.
+    try:
+        _stop_local_session(process.pid)
+    except BaseException:
+        try:
+            os.killpg(process.pid, signal.SIGKILL)  # Only the anchored shell group, never an unpinned PID.
+        except ProcessLookupError:
+            pass
+        raise
+    finally:
+        process.wait(timeout=2)
 
 
 def _number(value):
@@ -555,6 +569,7 @@ def run_case(case, runtime, interrupted):
     process = None
     return_code = None
     row = None
+    session_confirmed = False
     try:
         bindings = {"test_root": str(runtime["test_root"]), "binary_dir": str(runtime["binary_dir"]),
                     "result_dir": str(directory),
@@ -642,12 +657,17 @@ def run_case(case, runtime, interrupted):
     finally:
         if process is not None:
             try:
-                try:
-                    if suite["nodes"] == 1 and process.returncode is None and (
-                            row is None or row["status"] in ("TIMEOUT", "CANCELLED")):
-                        _stop_local_session(process.pid)
-                finally:
-                    residual = _stop_group(process)
+                if suite["nodes"] != 1:
+                    if _stop_group(process) and row is not None and row["status"] == "PASSED":
+                        row = _result_row(case, "FAILED", started, return_code=return_code,
+                                          error="Command left residual local processes")
+                elif process.returncode is None:
+                    _stop_owned_session(process)
+                    session_confirmed = True
+                elif _group_exists(process.pid):
+                    # The shell was reaped by wait(). Its numeric ID no longer
+                    # proves ownership. Observe, but do not signal that group.
+                    raise OSError("Process group still present after the Case leader was reaped")
             except Exception as error:
                 if row is None:
                     # An unexpected execution error is already unwinding. Report
@@ -663,13 +683,20 @@ def run_case(case, runtime, interrupted):
                 elif row["status"] == "PASSED":
                     row = _result_row(case, "FAILED", started, return_code=return_code,
                                       error=f"Process cleanup failed: {error}")
-            else:
-                if residual and row is not None and row["status"] == "PASSED":
-                    row = _result_row(case, "FAILED", started, return_code=return_code,
-                                      error="Command left residual local processes")
     # An unexpected exception propagates past this point: never publish a
     # placeholder result or hide the original failure with a write error.
     row["raw_log"] = "raw.log" if log_path.is_file() else ""
+    # Sample cancellation at the result boundary, including signals received
+    # during wait(), result checking or teardown. A reaped leader cannot pin a SID.
+    signum = interrupted[0]
+    if signum is not None:
+        if row["status"] != "CANCELLED":
+            row["error"] = "; ".join(filter(None, [f"Cancelled by signal {signum}", row["error"]]))
+            row["status"] = "CANCELLED"
+        if (suite["nodes"] == 1 and process is not None and not session_confirmed
+                and not runtime.get("local_cleanup_error")):
+            runtime["local_cleanup_error"] = "Single-node process cleanup not confirmed: Case leader already reaped"
+            row["error"] += "; " + runtime["local_cleanup_error"]
     _write_json(directory / "result.json", row)
     return row
 

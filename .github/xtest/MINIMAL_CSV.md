@@ -127,9 +127,13 @@ and intentionally remains present when `NCCL_IB_DISABLE=1`.
   cancellation, the runner also terminates any live processes in the Case's
   POSIX session, including a subgroup created by `run_test.py`. On Linux, a
   process with a zombie leader is still live if another thread is running.
-  Passing Cases do not scan the process table. If a snapshot is incomplete
-  or processes remain after the cleanup deadline, the runner retains the
-  original failure and marks the rest of the group `NOT_RUN`.
+  Passing Cases do not scan the process table. Signals to individual session
+  members require pidfds; the runner never falls back to a bare PID. If live
+  members cannot be identified safely or cleanup is otherwise unconfirmed,
+  the runner retains the failure and marks the rest of the group `NOT_RUN`.
+  Cancellation observed before result publication is recorded as `CANCELLED`,
+  even if the command exited successfully. If the shell has already been
+  reaped, the runner reports unconfirmed cleanup rather than signalling its old ID.
   This session check is not a cgroup and does not cover a program that starts
   a separate session with `setsid()`.
 - Multi-node commands run only on the master. After a multi-node Case does not
