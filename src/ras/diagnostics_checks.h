@@ -11,6 +11,16 @@
 
 #include "diagnostics.h"
 
+ncclResult_t rasDiagnosticsPpuModelCollectLocal(const struct rasDiagnosticsContext* ctx,
+                                              struct rasDiagnosticsLocalData* data);
+ncclResult_t rasDiagnosticsPpuModelSummarize(const struct rasDiagnosticsContext* ctx,
+                                           const struct rasDiagnosticsReporter* reporter, const char* data, int nData);
+
+ncclResult_t rasDiagnosticsHggcDriverVersionCollectLocal(const struct rasDiagnosticsContext* ctx,
+                                                       struct rasDiagnosticsLocalData* data);
+ncclResult_t rasDiagnosticsHggcDriverVersionSummarize(
+  const struct rasDiagnosticsContext* ctx, const struct rasDiagnosticsReporter* reporter, const char* data, int nData);
+
 ncclResult_t rasDiagnosticsNcclEnvCollectLocal(const struct rasDiagnosticsContext* ctx,
                                             struct rasDiagnosticsLocalData* data);
 ncclResult_t rasDiagnosticsNcclEnvSummarize(const struct rasDiagnosticsContext* ctx,
@@ -20,5 +30,15 @@ ncclResult_t rasDiagnosticsCommStateCollectLocal(const struct rasDiagnosticsCont
 ncclResult_t rasDiagnosticsCommStateSummarize(const struct rasDiagnosticsContext* ctx,
                                               const struct rasDiagnosticsReporter* reporter,
                                               const char* data, int nData);
+
+ncclResult_t rasDiagnosticsSystemDriverVersionCollectLocal(const struct rasDiagnosticsContext* ctx,
+                                                         struct rasDiagnosticsLocalData* data);
+ncclResult_t rasDiagnosticsSystemDriverVersionSummarize(
+  const struct rasDiagnosticsContext* ctx, const struct rasDiagnosticsReporter* reporter, const char* data, int nData);
+
+ncclResult_t rasDiagnosticsHggcRuntimeVersionCollectLocal(const struct rasDiagnosticsContext* ctx,
+                                                       struct rasDiagnosticsLocalData* data);
+ncclResult_t rasDiagnosticsHggcRuntimeVersionSummarize(
+  const struct rasDiagnosticsContext* ctx, const struct rasDiagnosticsReporter* reporter, const char* data, int nData);
 
 #endif // NCCL_RAS_DIAGNOSTICS_CHECKS_H_
