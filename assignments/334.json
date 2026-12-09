@@ -1,0 +1,21 @@
+{
+  "classification": {
+    "base_ref": "main",
+    "head_sha": "f682f899576282d4f2ed9de32164be12ecb31a96",
+    "input_fingerprint": "1ad4d20a75dd18f46f051f8c11b43fba57455d5568f7b0fefdb4a652646dcf5b",
+    "omitted_patches": [],
+    "pr_number": 334,
+    "proposal": {
+      "additional_modules": [],
+      "modules": [
+        "ci"
+      ],
+      "reason": "The main functional change is CI test orchestration and dataset coverage expansion: `.github/workflows/pccl-weekly-full.yml` adds a new scheduled 8/16-node dispatch path (artifact resolution + workflow dispatch + timeout policy), while `.github/xtest/test_lists/{op_perf_rdma_shm.json,symetric_perf_shm.json,postsil_unit_test_shm.json}` and related `test_*.py` updates materially change generated fulltest selection and scheduled grouping behavior. `.github/workflows/scripts/pccl_for_test_hggcrt13_ubuntu24_build.sh` adding `pcclCommMemManagerTest` is part of that same CI test-bundle execution path, not a separate runtime module change."
+    },
+    "run_number": 406
+  },
+  "pending_run_id": 48241518562,
+  "reviewers": {
+    "ci": 359605308
+  }
+}
