@@ -11,6 +11,11 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'xtest'))
 import run_cases
+import probe
+
+
+class StopSmoke(Exception):
+    """Stop this experiment, without changing a result written by the runner."""
 
 
 def fd_pid(fd):
@@ -82,6 +87,12 @@ def main():
             with patch.object(run_cases, '_finish_local_case', traced_finish):
                 row = execute(case, runtime, interrupted)
             record.update(status=row['status'], return_code=row['return_code'])
+            try:
+                probe.require(case['name'] == probe.CASES[len(report['cases']) - 1], 'Unexpected execution order')
+                probe.check_case(path.parent, row, record['signals'])
+            except (RuntimeError, OSError, ValueError, KeyError, IndexError) as error:
+                record['first_failure'] = str(error)
+                raise StopSmoke(f"{case['name']}: {error}") from error
             return row
         finally:
             # Persist after cleanup, on both passing and failing Cases, not in the signal path.
@@ -93,7 +104,11 @@ def main():
                 print(f'Could not retain cleanup diagnostics (errno={error.errno})', file=sys.stderr)
 
     with patch.object(run_cases, 'run_case', traced_case):
-        return run_cases.main()
+        try:
+            return run_cases.main()
+        except StopSmoke as error:
+            print(f'Stopping at first unexpected result: {error}', file=sys.stderr, flush=True)
+            return 2
 
 
 if __name__ == '__main__':

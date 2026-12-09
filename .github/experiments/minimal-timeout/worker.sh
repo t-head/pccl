@@ -59,5 +59,6 @@ rc=0
 python3 -B "$(dirname "$PROBE_SCRIPT")/trace_executor.py" --input prepared/groups/g001 --profile standard --map-nvidia-devices \
   --test-root "$scratch/build" --binary-dir "$(dirname "$PROBE_BINARY")" --build-record "$scratch/archive/output_standard.build.json" \
   --pccl-revision "$LIB_SHA" --pccl-tests-revision "$BENCH_SHA" --expected-sha256 "$ARCHIVE_SHA" --output "$PROBE_EVIDENCE/results" || rc=$?
+if [[ $rc == 2 ]]; then echo "Stopped before any further Case; see per-Case results and cleanup diagnostics"; exit 2; fi
 [[ $rc == 1 ]] || { echo "Expected executor status 1 for the intentional timeout; got $rc"; exit 1; }
 python3 -B "$PROBE_SCRIPT" gate

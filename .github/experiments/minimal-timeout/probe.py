@@ -24,7 +24,8 @@ import run_cases
 PLAN = "pccl_810e_postsil_daily_single_node1_plan"
 SUITE = "postsil_daily_810e_single_node_suite"
 HOLD = "alltoall_algo_timeout_probe_01_hold_ranks_2"
-NEXT = "alltoall_algo_timeout_probe_02_check_ranks_2"
+TRIALS = tuple(f"alltoall_algo_timeout_probe_02_check_ranks_2_iter_{i:02d}" for i in range(1, 11))
+CASES = (HOLD, *TRIALS)
 NBYTES = 32768
 
 
@@ -70,16 +71,11 @@ def prepare(root):
     )
     rows = []
     # Keep the shell alive while the child creates its own process group, like run_test.py.
-    for name, check, cmd in [
-        (HOLD, "exit_code", 'python3 "$PROBE_SCRIPT" hold; rc=$?; exit "$rc"'),
-        (
-            NEXT,
-            "validation_summary",
-            'python3 "$PROBE_SCRIPT" guard && exec alltoall_perf -t 1 -g 2 -d int8 '
-            "-b 32768 -e 32768 -f 1 -n 2 -w 1 --core_dump 0 --elapsed_type 0 -a 2 -R 0 -x 0 -p 0",
-        ),
-    ]:
-        rows.append(dict(plan=PLAN, suite=SUITE, name=name, check=check, cmd=cmd))
+    command = ('python3 "$PROBE_SCRIPT" guard && exec alltoall_perf -t 1 -g 2 -d int8 '
+               '-b 32768 -e 32768 -f 1 -n 2 -w 1 --core_dump 0 --elapsed_type 0 -a 2 -R 0 -x 0 -p 0')
+    rows.append(dict(plan=PLAN, suite=SUITE, name=HOLD, check="exit_code",
+                     cmd='python3 "$PROBE_SCRIPT" hold; rc=$?; exit "$rc"'))
+    rows.extend(dict(plan=PLAN, suite=SUITE, name=name, check="validation_summary", cmd=command) for name in TRIALS)
     write_csv(data / "standard.csv", run_cases.CASE_FIELDS, rows)
     write_csv(data / "notsm.csv", run_cases.CASE_FIELDS, [])
     plan = group_cases.build_plan(data, 500, allowed_nodes={1})
@@ -93,7 +89,7 @@ def prepare(root):
     selected = run_cases.load_inputs(root / "groups/g001", "standard")["cases"]
     require(
         [(c["name"], c["timeout_cap_seconds"]) for c in selected]
-        == [(HOLD, 180), (NEXT, 180)],
+        == [(name, 180) for name in CASES],
         "Unexpected Case deadlines",
     )
 
@@ -325,7 +321,10 @@ def guard(root):
             and Path(shutil.which("alltoall_perf")).resolve() == binary,
             "Unexpected benchmark binary",
         )
-        (root / "guard.json").write_text(
+        case_dir = Path.cwd().parent
+        require(case_dir.name in TRIALS and case_dir.parent == root / "results" / PLAN / SUITE,
+                "Guard is not in a trial work directory")
+        (case_dir / "guard.json").write_text(
             json.dumps(
                 {
                     "old_pid_state": state,
@@ -339,22 +338,20 @@ def guard(root):
     print("Original holder is no longer live; running AllToAll", flush=True)
 
 
-def gate(root):
-    results = root / "results"
-    rows = list(csv.DictReader((results / "results.csv").open()))
-    require(
-        [(x["name"], x["status"]) for x in rows]
-        == [(HOLD, "TIMEOUT"), (NEXT, "PASSED")],
-        "Expected TIMEOUT then PASSED",
-    )
-    require(
-        rows[0]["error"] == "Case exceeded 180 seconds"
-        and 179.9 <= float(rows[0]["duration_seconds"]) <= 195,
-        "Wrong outer deadline",
-    )
-    require(rows[1]["return_code"] == "0", "Collective did not exit successfully")
+def check_case(root, row, signals):
+    name = row["name"]
+    if name == HOLD:
+        require(row["status"] == "TIMEOUT" and row["error"] == "Case exceeded 180 seconds"
+                and 179.9 <= float(row["duration_seconds"]) <= 195, "Wrong holder deadline or cleanup")
+        require((root / "holder.json").is_file(), "Holder never acquired devices")
+        return
+    require(name in TRIALS, "Unexpected collective")
+    require(row["status"] == "PASSED" and str(row["return_code"]) == "0",
+            f"{name}: {row['status']}: {row['error']}")
+    require(not any(event["outcome"] == "sent" for event in signals), "Unexpected collective cleanup signal")
     h = json.loads((root / "holder.json").read_text())
-    g = json.loads((root / "guard.json").read_text())
+    directory = root / "results" / PLAN / SUITE / name
+    g = json.loads((directory / "guard.json").read_text())
     require(
         g["lock_reacquired"]
         and g["native_pid_no_longer_live"]
@@ -362,7 +359,7 @@ def gate(root):
         and h["pgid"] == h["pid"] != h["sid"],
         "Missing recovery evidence",
     )
-    raw = (results / PLAN / SUITE / NEXT / "raw.log").read_text()
+    raw = (directory / "raw.log").read_text()
     ranks = re.findall(
         r"\bRank\s+(\d+).*?device\s+(\d+)\s+\[(0x[\da-fA-F]+)\]\s+PPU-ZW810E", raw
     )
@@ -385,20 +382,26 @@ def gate(root):
         and run_cases.SUMMARY.search(raw),
         "Missing validated out-of-place measurement",
     )
+
+
+def gate(root):
+    with (root / "results/results.csv").open() as stream:
+        rows = list(csv.DictReader(stream))
+    trace = json.loads((root / "cleanup-signals.json").read_text())
+    require(trace["executor_revision"] == os.environ["PROBE_HEAD"], "Wrong trace revision")
+    require(tuple(row["name"] for row in rows) == tuple(c["name"] for c in trace["cases"]) == CASES,
+            "Incomplete, duplicated or out-of-order trial evidence")
+    for row, record in zip(rows, trace["cases"]):
+        require(row["status"] == record["status"], "Case result and trace disagree")
+        check_case(root, row, record["signals"])
     report = {
-        "result": "PASS",
-        "native_pid_no_longer_live": g["native_pid_no_longer_live"],
-        "ctypes_preflight": json.loads((root / "preflight.json").read_text())["ctypes"],
-        "executor_revision": os.environ["PROBE_HEAD"],
-        "binary_archive_sha256": os.environ["ARCHIVE_SHA"],
-        "holder_deadline_seconds": 180,
-        "holder_elapsed_seconds": float(rows[0]["duration_seconds"]),
-        "old_pid_no_longer_live": True,
-        "lock_reacquired_before_benchmark": True,
-        "verified_same_810e_ppus": 2,
-        "alltoall_bytes": NBYTES,
-        "alltoall_wrong": 0,
-        "alltoall_elapsed_seconds": float(rows[1]["duration_seconds"]),
+        "result": "PASS", "executor_revision": os.environ["PROBE_HEAD"],
+        "binary_archive_sha256": os.environ["ARCHIVE_SHA"], "holder_deadline_seconds": 180,
+        "holder_elapsed_seconds": float(rows[0]["duration_seconds"]), "verified_same_810e_ppus": 2,
+        "pci_addresses": json.loads((root / "holder.json").read_text())["bdf"],
+        "alltoall_bytes": NBYTES, "out_of_place_wrong_per_trial": [0] * len(TRIALS),
+        "alltoall_elapsed_seconds": [float(r["duration_seconds"]) for r in rows[1:]],
+        "trials_passed": len(TRIALS),
     }
     (root / "acceptance.json").write_text(json.dumps(report, indent=2) + "\n")
     print(json.dumps(report), flush=True)

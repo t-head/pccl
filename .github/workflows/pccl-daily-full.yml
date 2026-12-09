@@ -1,5 +1,5 @@
 name: Minimal 810E timeout recovery validation
-run-name: Trace residual processes on PR 317 c0ac804 and two 810E PPUs
+run-name: Verify one timeout and up to ten AllToAll trials on the same 810E pair
 on: workflow_dispatch
 permissions:
   contents: read
@@ -28,7 +28,7 @@ jobs:
           persist-credentials: false
           sparse-checkout: .github/experiments/minimal-timeout
           sparse-checkout-cone-mode: false
-      - name: Prepare and validate both Cases before reserving PPUs
+      - name: Validate one holder and ten identical collectives before reserving PPUs
         env:
           LIB_SHA: 664b7768a08520eee8039885a6333719e73f7d5d
           BENCH_SHA: 8ddfe9454aced6b5c8cbd0c485b895e66726f826
@@ -43,7 +43,7 @@ jobs:
             --profile standard --pccl-revision "$LIB_SHA" --pccl-tests-revision "$BENCH_SHA" --expected-sha256 "$digest"
           python3 -SB pccl/.github/experiments/minimal-timeout/probe.py prepare prepared
           sha256sum pccl/.github/xtest/run_cases.py pccl/.github/xtest/group_cases.py > candidate.sha256
-      - name: Hold real contexts, confirm cleanup and check a 32 KiB AllToAll
+      - name: Force one timeout and run up to ten 32 KiB AllToAll trials
         uses: t-head/ci-infra/cluster-run@b8bccd58db59ba91b42fef8dd89749585afae94d
         with:
           image: download.t-head.cn/docker_release/ppu:sdk2.2.1-hggcrt3-ubuntu24.04-py312-20261123
@@ -74,6 +74,10 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: minimal-810e-cleanup-diagnostics
-          path: /wl_nas/devops/pccl-810e-timeout-smoke-${{ github.run_id }}-${{ github.run_attempt }}/cleanup-signals.json
+          path: |
+            /wl_nas/devops/pccl-810e-timeout-smoke-${{ github.run_id }}-${{ github.run_attempt }}/cleanup-signals.json
+            /wl_nas/devops/pccl-810e-timeout-smoke-${{ github.run_id }}-${{ github.run_attempt }}/results/*/*/*/raw.log
+            /wl_nas/devops/pccl-810e-timeout-smoke-${{ github.run_id }}-${{ github.run_attempt }}/results/*/*/*/result.json
+            /wl_nas/devops/pccl-810e-timeout-smoke-${{ github.run_id }}-${{ github.run_attempt }}/results/*/*/*/guard.json
           if-no-files-found: warn
           retention-days: 7
