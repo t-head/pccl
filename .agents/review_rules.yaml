@@ -230,6 +230,8 @@ rules:
       - "Compare the PR title and description with the complete target...HEAD diff, not superseded designs. Verify that linked documentation supports the stated version; a pinned commit is not a defect by itself."
       - "When public APIs, environment variables, CLI flags or workflow behavior change, check whether the corresponding user-facing documentation needs an update. Do not require documentation changes for internal refactors with no user-visible impact."
       - "Cite the conflicting description and implementation when reporting inconsistencies. Report factual mismatches or missing guidance needed to use the changed behavior, not wording or style preferences."
+      - "Keep documentation scoped to its audience and single source of truth: link to canonical specs or configs instead of duplicating volatile counts/matrices or appending patch-history prose to overview guides."
+      - "Verify that relative links and file paths added or updated in documentation exist in the repository, and that documented CLI flags match their respective commands."
 
   - category: "Commit Message Requirements"
     items:
