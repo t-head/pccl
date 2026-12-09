@@ -1,0 +1,25 @@
+{
+  "classification": {
+    "base_ref": "main",
+    "head_sha": "6a93f1ad0b9dfc3f49f1d69dbd6855dab43ab7b4",
+    "input_fingerprint": "a516980bf0837f0583d05f1276e4b115ce422c9c8df27dae2a66be46675c5b83",
+    "omitted_patches": [],
+    "pr_number": 339,
+    "proposal": {
+      "additional_modules": [
+        "gin"
+      ],
+      "modules": [
+        "network",
+        "communicator"
+      ],
+      "reason": "- **network**: `src/net.cc` is the core change, replacing v6-only loading with v12-first ABI handling plus v11-v6 adapters, per-communicator net context init/finalize, explicit `PCCL_NET_PLUGIN` path loading, and new request/property semantics propagated through `src/transport/net.cc`, `src/transport/net_ib/*`, and `src/transport/net_socket.cc`.\n- **communicator**: `src/init.cc` and `src/include/comm.h` introduce shared `netContext` ownership for split communicators (`ncclNetInitFromParent`) and adjust finalize timing via shared-resource refcount, which is an independent communicator lifecycle/resource-ownership contract change.\n- **gin**: `plugins/gin/troce/gin_host_troce.cc`, `plugins/gin/troce/gin_troce.cc`, and `src/transport/net_ib/gin.cc` make GIN backend behavior changes for the new net ABI (ctx-aware listen/connect, v12 property path, size_t recv/send plumbing, and TROCE link-layer-aware SL fallback)."
+    },
+    "run_number": 420
+  },
+  "pending_run_id": 48252599455,
+  "reviewers": {
+    "communicator": 335730053,
+    "network": 341355176
+  }
+}
