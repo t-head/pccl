@@ -1,0 +1,23 @@
+{
+  "classification": {
+    "base_ref": "main",
+    "head_sha": "18b9f1bf5b804c255a9b0525c93cc26fe33d6c0a",
+    "input_fingerprint": "f23ca1c819936406109c65420a4bd3f0fea1ac1ebac30d69528999e4edb25455",
+    "omitted_patches": [],
+    "pr_number": 351,
+    "proposal": {
+      "additional_modules": [],
+      "modules": [
+        "build",
+        "ci"
+      ],
+      "reason": "- build: `makefiles/common.mk` changes the core build contract by defaulting empty `PPU_ARCHS` to `all-ppu` and deriving `PPU_ARCH_FLAGS` from that value, which is the main functional behavior change and therefore takes priority.\n- ci: `.github/workflows/scripts/build.sh` and `pccl_for_test_hggcrt13_ubuntu24_build.sh` remove hardcoded `PPU_ARCHS=ppu_10,ppu_15` from CI make invocations (validated by `.github/xtest/test_daily_smoke.py` updates), an independently substantive CI execution-path change needing CI expertise."
+    },
+    "run_number": 474
+  },
+  "pending_run_id": 48510693971,
+  "reviewers": {
+    "build": 341349555,
+    "ci": 333302477
+  }
+}
