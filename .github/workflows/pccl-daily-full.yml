@@ -616,6 +616,8 @@ jobs:
             set -euo pipefail
             source /usr/local/PPU_SDK/envsetup.sh
             : "${HPN_SDK_URL:?Selected HPN SDK URL was not forwarded to this worker}"
+            TMPDIR=$(bash /workspace/source/pccl/.github/workflows/scripts/worker_apt_tmp.sh)
+            export TMPDIR
             bash /workspace/source/pccl/.github/workflows/scripts/configure_worker_apt.sh
             bash /workspace/source/pccl/.github/workflows/scripts/install_hpn_sdk.sh
             MPI_INTERFACE=$(awk '$2 == "00000000" {print $1; exit}' /proc/net/route)
@@ -722,6 +724,8 @@ jobs:
             set -euo pipefail
             source /usr/local/PPU_SDK/envsetup.sh
             : "${HPN_SDK_URL:?Selected HPN SDK URL was not forwarded to this worker}"
+            TMPDIR=$(bash /workspace/source/pccl/.github/workflows/scripts/worker_apt_tmp.sh)
+            export TMPDIR
             bash /workspace/source/pccl/.github/workflows/scripts/configure_worker_apt.sh
             bash /workspace/source/pccl/.github/workflows/scripts/install_hpn_sdk.sh
             MPI_INTERFACE=$(awk '$2 == "00000000" {print $1; exit}' /proc/net/route)
@@ -823,6 +827,8 @@ jobs:
             set -euo pipefail
             source /usr/local/PPU_SDK/envsetup.sh
             : "${HPN_SDK_URL:?Selected HPN SDK URL was not forwarded to this worker}"
+            TMPDIR=$(bash /workspace/source/pccl/.github/workflows/scripts/worker_apt_tmp.sh)
+            export TMPDIR
             bash /workspace/source/pccl/.github/workflows/scripts/configure_worker_apt.sh
             bash /workspace/source/pccl/.github/workflows/scripts/install_hpn_sdk.sh
             MPI_INTERFACE=$(awk '$2 == "00000000" {print $1; exit}' /proc/net/route)

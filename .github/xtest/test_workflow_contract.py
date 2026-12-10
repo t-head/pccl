@@ -296,6 +296,9 @@ class WorkflowContractTests(unittest.TestCase):
             self.assertEqual(workflow.count('HPN_SDK_URL:?Selected HPN SDK URL'), installs)
             self.assertEqual(workflow.count('scripts/configure_worker_apt.sh'), installs)
             self.assertEqual(len(re.findall(
+                r'(?m)^ +TMPDIR=\$\((bash \S*/scripts/)worker_apt_tmp\.sh\)\n'
+                r' +export TMPDIR\n +\1configure_worker_apt\.sh$', workflow)), installs)
+            self.assertEqual(len(re.findall(
                 r'(?m)^ +(bash \S*/scripts/)configure_worker_apt\.sh\n +\1install_hpn_sdk\.sh$',
                 workflow)), installs)
             self.assertNotIn('apt-get update', workflow)
