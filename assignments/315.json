@@ -1,0 +1,21 @@
+{
+  "classification": {
+    "base_ref": "main",
+    "head_sha": "fe367ecb8c104800f6e7cfe39bc9df087e22c731",
+    "input_fingerprint": "ca056ae59496b9c2d23e6d66ce86343055fc9f3a5ad11f5006f205daf4d2564f",
+    "omitted_patches": [],
+    "pr_number": 315,
+    "proposal": {
+      "additional_modules": [],
+      "modules": [
+        "ras"
+      ],
+      "reason": "The main functional change is a new RAS diagnostic check that reports communicator path-type coverage, implemented by adding RAS_DIAG_CHECK_PATHS wiring in src/ras/diagnostics.cc and src/ras/diagnostics.h plus full collect/summarize logic in src/ras/diagnostics_paths.cc; this is diagnostics/reporting behavior owned by ras, while it only reads existing topology data/types without changing device-topology contracts."
+    },
+    "run_number": 455
+  },
+  "pending_run_id": 48454475376,
+  "reviewers": {
+    "ras": 341751581
+  }
+}
