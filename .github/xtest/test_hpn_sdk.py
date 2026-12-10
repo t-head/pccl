@@ -13,7 +13,7 @@ SCRIPT = ROOT / '.github/workflows/scripts/install_hpn_sdk.sh'
 APT_HELPER = SCRIPT.with_name('configure_worker_apt.sh')
 URL = ('https://zone-ci.oss-cn-hangzhou.aliyuncs.com/hpn-sdk/2.1.3/'
        'hpnsdk2.1.3-ubuntu2404-202611121836-x86_64.bin')
-MIRRORS = ('mirrors.tuna.tsinghua.edu.cn', 'mirrors.ustc.edu.cn')
+MIRRORS = ('mirrors.tuna.tsinghua.edu.cn', 'mirrors.ustc.edu.cn', 'mirrors.aliyun.com')
 
 
 class HpnSdkInstallTests(unittest.TestCase):
@@ -185,9 +185,15 @@ class WorkerAptTests(unittest.TestCase):
     def test_can_select_ustc_after_tsinghua_fails(self):
         result = self.configure(success=MIRRORS[1])
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assert_mirror_order(MIRRORS)
+        self.assert_mirror_order(MIRRORS[:2])
         self.assertIn(f'https://{MIRRORS[1]}/ubuntu/', self.sources.read_text())
         self.assertTrue(self.settings.is_file())
+
+    def test_can_select_aliyun_only_after_both_preferred_mirrors_fail(self):
+        result = self.configure(success=MIRRORS[2])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assert_mirror_order(MIRRORS)
+        self.assertIn(f'https://{MIRRORS[2]}/ubuntu/', self.sources.read_text())
 
     def test_all_mirrors_failed_no_default_fallback(self):
         result = self.configure()

@@ -4,7 +4,7 @@ set -euo pipefail
 
 configure_worker_apt() (
     local codename=$1 apt_dir=$2 work mirror pocket status
-    local -a mirrors=(mirrors.tuna.tsinghua.edu.cn mirrors.ustc.edu.cn)
+    local -a mirrors=(mirrors.tuna.tsinghua.edu.cn mirrors.ustc.edu.cn mirrors.aliyun.com)
     [[ $codename =~ ^[a-z]+$ ]] || { echo '[worker-apt] Invalid Ubuntu codename' >&2; return 1; }
     work=$(mktemp -d)
     trap 'rm -rf -- "$work"' EXIT

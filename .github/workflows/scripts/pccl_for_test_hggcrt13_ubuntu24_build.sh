@@ -79,6 +79,7 @@ prepare_yum_sources() {
 name=CentOS 7.9.2009 vault (public mirror)
 baseurl=http://mirrors.tuna.tsinghua.edu.cn/centos-vault/7.9.2009/os/x86_64/
         http://mirrors.nju.edu.cn/centos-vault/7.9.2009/os/x86_64/
+        http://mirrors.aliyun.com/centos-vault/7.9.2009/os/x86_64/
 failovermethod=priority
 enabled=1
 gpgcheck=0
@@ -87,6 +88,7 @@ gpgcheck=0
 name=EPEL 7 (public mirror)
 baseurl=http://mirrors.ustc.edu.cn/epel-archive/7/x86_64/
         http://mirrors.nju.edu.cn/epel/7/x86_64/
+        http://mirrors.aliyun.com/epel/7/x86_64/
 failovermethod=priority
 enabled=1
 gpgcheck=0
@@ -302,6 +304,7 @@ ensure_cxx17_compiler() {
 name=CentOS 7.9.2009 SCLo rh (public mirror)
 baseurl=http://mirrors.tuna.tsinghua.edu.cn/centos-vault/7.9.2009/sclo/x86_64/rh/
         http://mirrors.nju.edu.cn/centos-vault/7.9.2009/sclo/x86_64/rh/
+        http://mirrors.aliyun.com/centos-vault/7.9.2009/sclo/x86_64/rh/
 failovermethod=priority
 enabled=1
 gpgcheck=0
@@ -492,7 +495,7 @@ dump_pccl_link_diagnostics() {
 }
 
 # Public Ubuntu mirrors, tried in this order.
-APT_MIRRORS="mirrors.tuna.tsinghua.edu.cn mirrors.ustc.edu.cn"
+APT_MIRRORS="mirrors.tuna.tsinghua.edu.cn mirrors.ustc.edu.cn mirrors.aliyun.com"
 
 write_public_apt_sources() {
     local mirror="$1"
