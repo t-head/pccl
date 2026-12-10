@@ -482,6 +482,8 @@ jobs:
               # package name instead of the os/hggcrt pair, which those rows share.
               pkg_name = row[4] if len(row) > 4 else f"pccl_hggcrt{hggcrt}_{os_label}"
               for_test = "_for_test_" in pkg_name
+              if not for_test:
+                  continue  # Verification branch: build only the daily input bundle.
               if os_label not in selected_os or hggcrt not in selected_hggcrt:
                   continue
               if not image:
@@ -858,7 +860,7 @@ jobs:
           retention-days: 30
 
       - name: Start full test for this bundle
-        if: matrix.bundle_name != '' && steps.for-test-artifact.outcome == 'success'
+        if: ${{ false }} # Dispatch only the smoke dataset manually.
         # This only submits a separate run. Even a dispatch failure cannot gate transfer back.
         continue-on-error: true
         timeout-minutes: 2
@@ -900,7 +902,7 @@ jobs:
     # A failed row must not keep the other packages away from the artifact server: what did build is
     # still transferred, and a package whose artifact is missing fails here instead of being skipped
     # silently.
-    if: ${{ !cancelled() && needs.prepare.result == 'success' }}
+    if: ${{ false }} # Verification only; do not publish release packages.
     # The called workflow downloads the artifact with the token of this job, so the scope it needs
     # is granted on this side: a called workflow can narrow permissions but never add them.
     permissions:
