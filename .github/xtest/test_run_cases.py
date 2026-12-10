@@ -494,6 +494,35 @@ class CsvRunnerTests(unittest.TestCase):
         self.assertEqual([r['status'] for r in rows], ['FAILED', 'NOT_RUN'])
         self.assertIn('no delegation', rows[1]['error'])
 
+    def test_own_cgroup_resolves_mounts_and_checks_membership(self):
+        mount_point = self.root / 'cgroup view'
+        escaped_mount_point = str(mount_point).replace(' ', r'\040')
+        (mount_point / 'job').mkdir(parents=True)
+        procs = mount_point / 'job/cgroup.procs'
+        procs.write_text(f'{os.getpid()}\n')
+        read_text = Path.read_text
+
+        def read_proc(path, *args, **kwargs):
+            if str(path) == '/proc/self/cgroup':
+                return f'0::{membership}\n'
+            if str(path) == '/proc/self/mountinfo':
+                return f'42 21 0:26 {mount_root} {escaped_mount_point} rw - {fs_type} cgroup rw\n'
+            return read_text(path, *args, **kwargs)
+
+        with mock.patch.object(Path, 'read_text', read_proc):
+            for membership, mount_root in (('/delegated/job', '/delegated'),
+                                           ('/job', '/'), ('/job', '/..')):
+                with self.subTest(membership=membership, mount_root=mount_root):
+                    fs_type = 'cgroup2'
+                    self.assertEqual(run_cases._own_cgroup(), mount_point / 'job')
+                    fs_type = 'cgroup'
+                    with self.assertRaisesRegex(OSError, 'Cannot identify'):
+                        run_cases._own_cgroup()
+            membership, mount_root, fs_type = '/delegated/job', '/delegated', 'cgroup2'
+            procs.write_text(f'{os.getpid()}0\n')
+            with self.assertRaisesRegex(OSError, 'Cannot identify'):
+                run_cases._own_cgroup()
+
     def test_rejected_enrollment_never_executes_the_command(self):
         leaf = self.root / 'reject-attach'
         (leaf / 'cgroup.procs').mkdir(parents=True)
@@ -649,6 +678,7 @@ class CsvRunnerTests(unittest.TestCase):
             signal.raise_signal(signal.SIGTERM)
             return rc
         with mock.patch.object(subprocess.Popen, 'wait', cancel_on_exit), \
+                mock.patch.object(run_cases, '_new_local_scope', return_value=self.root), \
                 mock.patch.object(run_cases, '_release_scope', side_effect=OSError('population unavailable')):
             rows = self.execute(self.inputs([{'cmd': 'true'}, {'cmd': 'true'}]))
         self.assertEqual([r['status'] for r in rows], ['CANCELLED', 'NOT_RUN'])
@@ -666,6 +696,7 @@ class CsvRunnerTests(unittest.TestCase):
         failure = KeyError('wait failed')
         for secondary in (None, OSError('reap failed')):
             with self.subTest(secondary=secondary), mock.patch.object(subprocess, 'Popen') as popen, \
+                    mock.patch.object(run_cases, '_new_local_scope', return_value=self.root), \
                     mock.patch.object(run_cases, '_release_scope') as scope, \
                     mock.patch.object(sys, 'stderr', new_callable=io.StringIO) as diagnostics:
                 child = popen.return_value
@@ -833,6 +864,30 @@ class CsvRunnerTests(unittest.TestCase):
             rows = self.execute(self.inputs([{'cmd': 'exit 1'}, {'cmd': f'touch {marker}'}], nodes=2), hostfile)
         self.assertEqual([row['status'] for row in rows], ['FAILED', 'NOT_RUN'])
         self.assertFalse(marker.exists())
+
+    def test_multinode_launcher_reap_failure_stops_even_after_remote_recovery(self):
+        hostfile = self.root / 'hosts.cfg'
+        hostfile.write_text('worker-a\nworker-b\n')
+        marker = self.root / 'must-not-exist'
+        stop_group = run_cases._stop_group
+
+        def stop_then_fail(process):
+            # Reap the real fixture process before simulating a failed reap.
+            stop_group(process)
+            raise subprocess.TimeoutExpired('launcher wait', 2)
+
+        inputs = self.inputs([{'cmd': 'exec sleep 4'}, {'cmd': f'touch {marker}'}], nodes=2, timeout=1)
+        with mock.patch.object(run_cases, '_stop_group', side_effect=stop_then_fail), \
+                mock.patch.object(run_cases, '_recover_multinode', return_value=True) as recover:
+            rows = self.execute(inputs, hostfile)
+        recover.assert_called_once()
+        self.assertFalse(marker.exists())
+        self.assertEqual([row['status'] for row in rows], ['TIMEOUT', 'NOT_RUN'])
+        self.assertIn('Case exceeded 1 seconds', rows[0]['error'])
+        self.assertIn('launcher wait', rows[0]['error'])
+        self.assertIn('Multi-node local process cleanup not confirmed', rows[1]['error'])
+        result = self.root / 'output-1/plan/suite/case_0/result.json'
+        self.assertEqual(json.loads(result.read_text()), rows[0])
 
     def test_remote_recovery_faults_are_unsafe_and_controller_pid_is_forwarded(self):
         script = self.root / 'remote_recovery.py'
