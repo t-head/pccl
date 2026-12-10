@@ -268,7 +268,8 @@ class DailySmokeTests(unittest.TestCase):
             with self.subTest(binary=binary):
                 self.assertIn(f'${{NATIVE_UNIT_BUILD}}/{binary}', make_command)
                 self.assertIn(f'${{NATIVE_UNIT_BUILD}}/{binary}', copy_command)
-        self.assertIn('PPU_ARCHS=ppu_10,ppu_15 MPI=1', text)
+        self.assertIn('MPI=1', make_command)
+        self.assertNotIn('PPU_ARCHS=', make_command)
         self.assertIn('${source_home}/pccl-tests/build/', copy_command)
         self.assertIn('${GRAPH_SEARCH_BUILD}/graphSearchTest', copy_command)
         self.assertGreater(text.index('Build PCCL native unit tests'), text.index('Build pccl-tests'))
@@ -511,7 +512,8 @@ class ForTestBundleTests(unittest.TestCase):
         self.assertLessEqual(required, set(for_test_bundle.BINARIES))
         for binary in required:
             self.assertRegex(script, rf'\b{re.escape(binary)}\b')
-        self.assertIn('PPU_ARCHS=ppu_10,ppu_15 MPI=1', script)
+        self.assertIn('PCCL_HOME="${source_home}/pccl/build" MPI=1', script)
+        self.assertNotIn('PPU_ARCHS=', script)
         self.assertEqual(workflow.count('--binary-dir "$build_output/pccl_build/multi_process"'), 3)
         self.assertNotIn("--pccl-revision '${{ github.sha }}'", workflow)
 

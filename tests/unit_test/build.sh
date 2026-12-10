@@ -17,7 +17,7 @@ dry_run=0
 verbose=0
 ppu_option=""
 warp_exec_mode="simd"
-ppu_archs="ppu_10,ppu_15"
+ppu_archs=""
 cpu_num=0
 
 function usage
@@ -40,7 +40,7 @@ function usage
     echo "    verbose:         Print detailed build output, including all executed commands."
     echo "    warp_exec_mode:  Specify the warp execution mode (simd/simt, default: simd)."
     echo "    ppu_option:      For compiler optimize & bug fix."
-    echo "    ppu_archs:       Specify the ppu archs, any combination of ppu_10,ppu_15."
+    echo "    ppu_archs:       Specify the ppu archs (comma-separated; default: all-ppu)."
 }
 
 function build_test
@@ -56,7 +56,9 @@ function build_test
     if [[ $dry_run -eq 1 ]]; then
         build_cmd_str="${build_cmd_str} --dry-run"
     fi
-    build_cmd_str="${build_cmd_str} PPU_ARCHS=${ppu_archs}"
+    if [[ -n "${ppu_archs}" ]]; then
+        build_cmd_str="${build_cmd_str} PPU_ARCHS=${ppu_archs}"
+    fi
     if [[ $warp_exec_mode == "simt" ]]; then
         build_cmd_str="${build_cmd_str} USE_SIMT=1"
     fi

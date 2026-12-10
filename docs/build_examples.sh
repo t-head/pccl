@@ -15,7 +15,7 @@
 # makefiles/{common,examples}.mk understand.
 #
 # Common usage (from the pccl repo root):
-#   ./docs/build_examples.sh                       # build every example, mix 1.0+1.5
+#   ./docs/build_examples.sh                       # build every example
 #   ./docs/build_examples.sh --use_mpi --rebuild   # MPI build (binary also runs single-process)
 #   ./docs/build_examples.sh --example alltoall_gin
 #   ./docs/build_examples.sh --example 6.2         # group.index shorthand
@@ -30,7 +30,7 @@ source "$(dirname "$0")/../argparse.bash" || exit 1
 argparse "$@" <<EOF || exit 1
 parser.add_argument('--rebuild', default=False, action='store_true', help="make clean each example before rebuilding")
 parser.add_argument('--use_mpi', default=False, action='store_true', help="Build with MPI=1. The resulting binary still runs as a single process when invoked directly (OpenMPI singleton); mpirun -np N works as usual.")
-parser.add_argument('--ppu_archs', default='ppu_10,ppu_15', type=str, help="Comma-separated hgcc target archs for fat binaries. Default 'ppu_10,ppu_15' mixes 1.0 and 1.5.")
+parser.add_argument('--ppu_archs', default='', type=str, help="Comma-separated hgcc target archs for fat binaries; empty defaults to all-ppu.")
 parser.add_argument('--mpi_home', default='', type=str, help="MPI install prefix (used with --use_mpi)")
 parser.add_argument('--debug', default=False, action='store_true', help="Build with -O0 -g")
 parser.add_argument('--verbose', default=False, action='store_true', help="make VERBOSE=1")
@@ -172,10 +172,10 @@ rm -f /dev/null.o 2>/dev/null  # cleanup if -o /dev/null didn't work as expected
 
 MAKE_VARS=(
   "PPU_SDK=$PPU_SDK"
-  "PPU_ARCHS=$PPU_ARCHS"
   "PCCL_SRC_ROOT=$PCCL_ROOT"
   "FILE_PREFIX_MAP=$FILE_PREFIX_MAP"
 )
+[[ -n "$PPU_ARCHS" ]] && MAKE_VARS+=("PPU_ARCHS=$PPU_ARCHS")
 [[ $USE_MPI ]]  && MAKE_VARS+=("MPI=1" "MPI_HOME=$MPI_HOME")
 [[ $DEBUG ]]    && MAKE_VARS+=("DEBUG=1")
 [[ $VERBOSE ]]  && MAKE_VARS+=("VERBOSE=1")
@@ -188,7 +188,7 @@ echo "  pccl root    : $PCCL_ROOT"
 echo "  rebuild      : ${REBUILD:-0}"
 echo "  use_mpi      : ${USE_MPI:-0}    MPI_HOME=$MPI_HOME"
 echo "  ppu_sdk      : $PPU_SDK"
-echo "  ppu_archs    : $PPU_ARCHS"
+echo "  ppu_archs    : ${PPU_ARCHS:-all-ppu}"
 echo "  debug        : ${DEBUG:-0}"
 echo "  jobs         : -j$JOBS"
 echo "  examples     : ${#LEAF_DIRS[@]} target(s)"

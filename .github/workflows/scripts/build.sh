@@ -90,7 +90,7 @@ rm -f ${NATIVE_UNIT_BUILD}/collPcclUnitTest \
   ${NATIVE_UNIT_BUILD}/pcclCommAbortTest
 make -C ${source_home}/pccl/tests/unit_test/src \
   PCCL_HOME=${source_home}/pccl/build \
-  PPU_ARCHS=ppu_10,ppu_15 MPI=1 \
+  MPI=1 \
   BUILDDIR=${NATIVE_UNIT_BUILD} \
   ${NATIVE_UNIT_BUILD}/collPcclUnitTest \
   ${NATIVE_UNIT_BUILD}/hggcGraphUnitTest \
