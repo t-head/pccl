@@ -807,7 +807,7 @@ for binary in collPcclUnitTest hggcGraphUnitTest pcclCommAbortTest \
     native_mpi_targets+=("${native_mpi_dir}/${binary}")
 done
 env -u LDFLAGS make -j"${cpu_num}" -C "${source_home}/pccl/tests/unit_test/src" \
-    PCCL_HOME="${source_home}/pccl/build" PPU_ARCHS=ppu_10,ppu_15 MPI=1 \
+    PCCL_HOME="${source_home}/pccl/build" MPI=1 \
     BUILDDIR="${native_mpi_dir}" "${native_mpi_targets[@]}"
 
 mkdir -p ${build_output}/pccl_build

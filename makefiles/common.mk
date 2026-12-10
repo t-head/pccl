@@ -11,7 +11,6 @@ PCCL_ROOT := $(abspath $(dir $(COMMON_MK))..)
 
 # Build against the installed PPU SDK.
 PPU_SDK ?= /usr/local/PPU_SDK
-SPLIT_ARCHS ?= $(shell echo $(PPU_ARCHS) | tr ',' ' ')
 
 HGCC ?= $(PPU_SDK)/bin/hgcc
 ifeq ($(wildcard $(HGCC)),)
@@ -134,7 +133,8 @@ ifeq ($(CC), 1)
   LDFLAGS +=  -fprofile-arcs
 endif
 
-PPU_ARCH_FLAGS := $(SPLIT_ARCHS:%=-arch=%)
+PPU_ARCHS := all-ppu
+PPU_ARCH_FLAGS := $(addprefix -arch=,$(shell echo "$(PPU_ARCHS)" | tr ',' ' '))
 HGFLAGS += $(PPU_ARCH_FLAGS)
 HGLDFLAGS += $(PPU_ARCH_FLAGS)
 

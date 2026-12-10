@@ -31,7 +31,7 @@ parser.add_argument('--warp_exec_mode', default='simd', type=str, help="Choose b
 parser.add_argument('--ppu_option', default="", type=str, help="For compiler optimize & bug fix.")
 parser.add_argument('--use_sdk', default=True, action='store_true', help="Accepted for compatibility; builds always use the PPU SDK.")
 parser.add_argument('--bypass_mode', default=0, type=int, help="Enable bypass operations, 0: no bypass, 1: load bypass, 2: store bypass, 3: both load/store bypass, 4: net bypass.", choices=[0, 1, 2, 3, 4])
-parser.add_argument('--ppu_archs', default='ppu_10,ppu_15', type=str, help="Set ppu archs.")
+parser.add_argument('--ppu_archs', default='', type=str, help="Comma-separated target PPU archs; empty defaults to all-ppu.")
 parser.add_argument('--enable_tests', default=False, action='store_true', help="Enable tests.")
 parser.add_argument('--no_tsm', default=False, action='store_true', help="Not using TSM to implement kernels.")
 parser.add_argument('--no_hgtx', default=False, action='store_true', help="Disable hgtx when compiling.")
@@ -103,7 +103,9 @@ function build_dir
         fi
     fi
 
-    build_cmd_str="${build_cmd_str} PPU_ARCHS=${PPU_ARCHS}"
+    if [[ -n "${PPU_ARCHS}" ]]; then
+        build_cmd_str="${build_cmd_str} PPU_ARCHS=${PPU_ARCHS}"
+    fi
     if [[ $WARP_EXEC_MODE == "simt" ]]; then
         build_cmd_str="${build_cmd_str} USE_SIMT=1"
     fi
@@ -155,7 +157,6 @@ function build_dir
 
 # build pccl
 PCCL_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-echo "PPU_ARCHS=${PPU_ARCHS}"
 build_dir "$PCCL_ROOT" pccl_origin
 
 if [[ $EXAMPLES ]]; then
@@ -166,12 +167,13 @@ if [[ $EXAMPLES ]]; then
     fi
     echo "=== Building examples under docs/examples/ ==="
 
-    examples_args=(--ppu_archs "${PPU_ARCHS}")
+    examples_args=()
     if command -v mpicxx >/dev/null 2>&1; then
         examples_args+=(--use_mpi)
     else
         echo "WARNING: no MPI install found. Building non-MPI examples only." >&2
     fi
+    [[ -n "${PPU_ARCHS}" ]] && examples_args+=(--ppu_archs "${PPU_ARCHS}")
     [[ $REBUILD ]]     && examples_args+=(--rebuild)
     [[ $VERBOSE ]]     && examples_args+=(--verbose)
     [[ $IGNORE_FAIL ]] && examples_args+=(--ignore_fail)
