@@ -79,11 +79,7 @@ static ncclResult_t ncclGinIbTroceGetProperties(int dev, ncclNetProperties_v12_t
   int ibDev = ncclGinIbTroceGetIbDevIndex(dev);
   if (ibDev < 0) return ncclInvalidArgument;
 
-  ncclNetProperties_v6_t source = {};
-  NCCLCHECK(ncclIbGetPhysProperties(ibDev, &source));
-
-  memset(props, 0, sizeof(*props));
-  ncclGinIbFillV12Properties(source, props);
+  NCCLCHECK(ncclIbGetPhysProperties(ibDev, props));
   props->netDeviceType = PCCLX_NET_DEVICE_GIN_TROCE;
   props->netDeviceVersion = PCCLX_GIN_TROCE_VERSION;
   props->vProps.devs[0] = dev;
@@ -91,10 +87,10 @@ static ncclResult_t ncclGinIbTroceGetProperties(int dev, ncclNetProperties_v12_t
   return ncclSuccess;
 }
 
-static ncclResult_t ncclGinIbTroceListen(void* /*ctx*/, int dev, void* handle, void** output) {
+static ncclResult_t ncclGinIbTroceListen(void* ctx, int dev, void* handle, void** output) {
   int ibDev = ncclGinIbTroceGetIbDevIndex(dev);
   if (ibDev < 0) return ncclInvalidArgument;
-  return ncclNetIb.listen(ibDev, handle, output);
+  return ncclNetIb.listen(ctx, ibDev, handle, output);
 }
 
 static ncclResult_t ncclGinIbTroceConnect(void* ctx, void** handles, int ranks, int rank,

@@ -656,10 +656,11 @@ struct pcclComm {
 
   // Backend and allocation modes selected for this communicator.
   ncclNet_t* ncclNet;
+  void* netContext;
   int useU2mmHost;
   int useU2mmDev;
 
-  // Reference taken by ncclNetInit() and released by ncclNetFinalize().
+  // Shared with split communicators; released with the last shared resource reference.
   bool netPluginRetained;
 
   // RMA state

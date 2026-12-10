@@ -125,17 +125,13 @@ void* ncclIbAsyncThreadMain(void* args) {
   return NULL;
 }
 
-ncclResult_t ncclIbInitDevices(ncclDebugLogger_t logFunction, void* /*config*/) {
-  return ncclIbInit(logFunction);
-}
-
 ncclResult_t ncclIbFinalizeDevices() {
   return ncclSuccess;
 }
 
 ncclResult_t ncclIbSetTrafficClass(void* ctx, int trafficClass) {
   if (ctx == nullptr) return ncclSuccess;
-  struct ncclNetCommConfig_t* netCommConfig = (struct ncclNetCommConfig_t*)ctx;
+  ncclNetCommConfig_t* netCommConfig = (ncclNetCommConfig_t*)ctx;
   netCommConfig->trafficClass = trafficClass;
   return ncclSuccess;
 }
@@ -171,5 +167,10 @@ ncclNet_t ncclNetIb = {
         ncclIbTest,
         ncclIbCloseSend,
         ncclIbCloseRecv,
-        ncclIbCloseListen
+        ncclIbCloseListen,
+        NULL,
+        NULL,
+        NULL,
+        ncclIbFinalize,
+        NULL
 };
