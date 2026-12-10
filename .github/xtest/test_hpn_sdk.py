@@ -13,7 +13,7 @@ SCRIPT = ROOT / '.github/workflows/scripts/install_hpn_sdk.sh'
 APT_HELPER = SCRIPT.with_name('configure_worker_apt.sh')
 URL = ('https://zone-ci.oss-cn-hangzhou.aliyuncs.com/hpn-sdk/2.1.3/'
        'hpnsdk2.1.3-ubuntu2404-202611121836-x86_64.bin')
-MIRRORS = ('mirrors.aliyun.com', 'mirrors.tuna.tsinghua.edu.cn', 'mirrors.ustc.edu.cn')
+MIRRORS = ('mirrors.tuna.tsinghua.edu.cn', 'mirrors.ustc.edu.cn')
 
 
 class HpnSdkInstallTests(unittest.TestCase):
@@ -165,11 +165,11 @@ class WorkerAptTests(unittest.TestCase):
         self.assertEqual(self.deb822.read_text(), 'original deb822 source\n')
 
     def test_uses_first_successful_mirror_for_system_apt(self):
-        selected = MIRRORS[1]
+        selected = MIRRORS[0]
         result = self.configure(success=selected)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn(f'Selected Ubuntu mirror for this worker: {selected}', result.stderr)
-        self.assert_mirror_order(MIRRORS[:2])
+        self.assert_mirror_order(MIRRORS[:1])
         config = self.settings.read_text()
         self.assertIn(f'Dir::Etc::sourcelist "{self.sources}";', config)
         self.assertIn('Dir::Etc::sourceparts "-";', config)
@@ -182,11 +182,11 @@ class WorkerAptTests(unittest.TestCase):
         self.assertIn('signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg', sources)
         self.assert_original_sources_unchanged()
 
-    def test_can_select_ustc_after_both_preferred_mirrors_fail(self):
-        result = self.configure(success=MIRRORS[2])
+    def test_can_select_ustc_after_tsinghua_fails(self):
+        result = self.configure(success=MIRRORS[1])
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assert_mirror_order(MIRRORS)
-        self.assertIn(f'https://{MIRRORS[2]}/ubuntu/', self.sources.read_text())
+        self.assertIn(f'https://{MIRRORS[1]}/ubuntu/', self.sources.read_text())
         self.assertTrue(self.settings.is_file())
 
     def test_all_mirrors_failed_no_default_fallback(self):

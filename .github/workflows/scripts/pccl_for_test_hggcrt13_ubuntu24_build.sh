@@ -77,13 +77,17 @@ prepare_yum_sources() {
     cat > /etc/yum.repos.d/ci-public.repo <<'REPO'
 [ci-centos7-vault]
 name=CentOS 7.9.2009 vault (public mirror)
-baseurl=http://mirrors.aliyun.com/centos-vault/7.9.2009/os/x86_64/
+baseurl=http://mirrors.tuna.tsinghua.edu.cn/centos-vault/7.9.2009/os/x86_64/
+        http://mirrors.nju.edu.cn/centos-vault/7.9.2009/os/x86_64/
+failovermethod=priority
 enabled=1
 gpgcheck=0
 
 [ci-epel7]
 name=EPEL 7 (public mirror)
-baseurl=http://mirrors.aliyun.com/epel/7/x86_64/
+baseurl=http://mirrors.ustc.edu.cn/epel-archive/7/x86_64/
+        http://mirrors.nju.edu.cn/epel/7/x86_64/
+failovermethod=priority
 enabled=1
 gpgcheck=0
 REPO
@@ -292,12 +296,13 @@ ensure_cxx17_compiler() {
     # while devtoolset-10 and -11 bring binutils 2.35/2.36.1 and their assembler understands them.
     for toolset in devtoolset-11 devtoolset-10 devtoolset-9 devtoolset-8; do
         if [ ! -f "/opt/rh/${toolset}/enable" ] && command -v yum >/dev/null 2>&1; then
-            # SCL lives in the CentOS 7 vault; aliyun mirrors it whereas vault.centos.org does not
-            # answer on the CI network.
+            # Use the archived SCLo packages from the CentOS 7 vault mirror.
             cat > /etc/yum.repos.d/ci-sclo.repo <<'REPO'
 [ci-centos7-sclo-rh]
 name=CentOS 7.9.2009 SCLo rh (public mirror)
-baseurl=http://mirrors.aliyun.com/centos-vault/7.9.2009/sclo/x86_64/rh/
+baseurl=http://mirrors.tuna.tsinghua.edu.cn/centos-vault/7.9.2009/sclo/x86_64/rh/
+        http://mirrors.nju.edu.cn/centos-vault/7.9.2009/sclo/x86_64/rh/
+failovermethod=priority
 enabled=1
 gpgcheck=0
 REPO
@@ -486,9 +491,8 @@ dump_pccl_link_diagnostics() {
     echo "symmetric genobj: $(ls -1 "${sym_root}/genobj/symmetric" 2>/dev/null | wc -l) files under ${sym_root}/genobj/symmetric"
 }
 
-# Public Ubuntu mirrors, tried in this order. The first one is the historical default; the others
-# only exist so that one slow mirror cannot fail a whole matrix row.
-APT_MIRRORS="mirrors.aliyun.com mirrors.tuna.tsinghua.edu.cn mirrors.ustc.edu.cn"
+# Public Ubuntu mirrors, tried in this order.
+APT_MIRRORS="mirrors.tuna.tsinghua.edu.cn mirrors.ustc.edu.cn"
 
 write_public_apt_sources() {
     local mirror="$1"
@@ -558,23 +562,25 @@ install_build_dependencies() {
         if [ -n "${codename}" ] && \
             ! grep -RqsE 'mirrors\.aliyun\.com|archive\.ubuntu\.com|security\.ubuntu\.com' \
                 /etc/apt/sources.list /etc/apt/sources.list.d/ 2>/dev/null; then
-            echo "Replacing non-public apt sources with mirrors.aliyun.com"
+            echo "Replacing non-public apt sources with mirrors.tuna.tsinghua.edu.cn"
             rm -f /etc/apt/sources.list.d/*.sources
             printf '%s\n' \
-                "deb http://mirrors.aliyun.com/ubuntu/ ${codename} main restricted universe multiverse" \
-                "deb http://mirrors.aliyun.com/ubuntu/ ${codename}-updates main restricted universe multiverse" \
-                "deb http://mirrors.aliyun.com/ubuntu/ ${codename}-backports main restricted universe multiverse" \
-                "deb http://mirrors.aliyun.com/ubuntu/ ${codename}-security main restricted universe multiverse" \
+                "deb http://mirrors.tuna.tsinghua.edu.cn/ubuntu/ ${codename} main restricted universe multiverse" \
+                "deb http://mirrors.tuna.tsinghua.edu.cn/ubuntu/ ${codename}-updates main restricted universe multiverse" \
+                "deb http://mirrors.tuna.tsinghua.edu.cn/ubuntu/ ${codename}-backports main restricted universe multiverse" \
+                "deb http://mirrors.tuna.tsinghua.edu.cn/ubuntu/ ${codename}-security main restricted universe multiverse" \
                 > /etc/apt/sources.list
         else
             if [ -f /etc/apt/sources.list ]; then
-                sed -i 's|archive.ubuntu.com|mirrors.aliyun.com|g' /etc/apt/sources.list
-                sed -i 's|security.ubuntu.com|mirrors.aliyun.com|g' /etc/apt/sources.list
+                sed -i 's|mirrors\.aliyun\.com|mirrors.tuna.tsinghua.edu.cn|g' /etc/apt/sources.list
+                sed -i 's|archive.ubuntu.com|mirrors.tuna.tsinghua.edu.cn|g' /etc/apt/sources.list
+                sed -i 's|security.ubuntu.com|mirrors.tuna.tsinghua.edu.cn|g' /etc/apt/sources.list
             fi
-            for f in /etc/apt/sources.list.d/*.sources; do
+            for f in /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources; do
                 [ -f "$f" ] || continue
-                sed -i 's|archive.ubuntu.com|mirrors.aliyun.com|g' "$f"
-                sed -i 's|security.ubuntu.com|mirrors.aliyun.com|g' "$f"
+                sed -i 's|mirrors\.aliyun\.com|mirrors.tuna.tsinghua.edu.cn|g' "$f"
+                sed -i 's|archive.ubuntu.com|mirrors.tuna.tsinghua.edu.cn|g' "$f"
+                sed -i 's|security.ubuntu.com|mirrors.tuna.tsinghua.edu.cn|g' "$f"
             done
         fi
         # apt pulls in tzdata, whose postinst asks debconf for a geographic area. The worker pod has
