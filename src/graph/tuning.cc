@@ -59,10 +59,16 @@ static int getNthreads(const char* name, int env, int min, int max, int def) {
 // Enable everything but LL128, but only LL128 for allreduce.
 ncclResult_t ncclParseList(const char* str, const char* prefixElems[], int nprefixes, const char* elems[], int nelems, int* list) {
   ncclResult_t ret = ncclSuccess;
-  char* fullStr = strdup(str);
-  char* tmpFullStr;
-  char* fullToken = strtok_r(fullStr, ";", &tmpFullStr);
+   int* defaultList = nullptr;
+   char* fullStr = nullptr;
+   char* tmpFullStr = nullptr;
+   char* fullToken = nullptr;
   char* subToken = nullptr;
+   size_t listCount = (size_t)nprefixes * nelems;
+   NCCLCHECKGOTO(ncclCalloc(&defaultList, listCount), ret, exit);
+   memcpy(defaultList, list, listCount * sizeof(int));
+   fullStr = strdup(str);
+   fullToken = strtok_r(fullStr, ";", &tmpFullStr);
   while (fullToken) {
     subToken = strdup(fullToken);
     char* tmpSubStr;
@@ -92,7 +98,9 @@ ncclResult_t ncclParseList(const char* str, const char* prefixElems[], int npref
     for (int p=0; p<nprefixes; p++) {
       if (prefix && strcasecmp(prefix, prefixElems[p]) != 0) continue;
       foundPrefix = true;
-      for (int e=0; e<nelems; e++) list[p*nelems+e] = unset;
+      for (int e=0; e<nelems; e++) {
+        list[p*nelems+e] = unset ? defaultList[p*nelems+e] : 0;
+      }
 
       char* tokStr = strdup(elemList);
       char* tmpStr;
@@ -130,6 +138,7 @@ ncclResult_t ncclParseList(const char* str, const char* prefixElems[], int npref
 exit:
   ncclFree(subToken);
   ncclFree(fullStr);
+   ncclFree(defaultList);
   return ret;
 }
 
