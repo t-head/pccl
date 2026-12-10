@@ -382,16 +382,40 @@ def _stop_group(process, grace=0.5):
 
 def _own_cgroup():
     """Only allocate below the runner's own cgroup v2, never a host sibling."""
-    root = Path("/sys/fs/cgroup")
-    for line in Path("/proc/self/cgroup").read_text().splitlines():
-        if line.startswith("0::/"):
-            relative = Path(line[4:])
-            if ".." not in relative.parts and not relative.is_absolute():
-                # The mount can expose the full hierarchy or just our subtree.
-                for parent in (root / relative, root):
-                    procs = parent / "cgroup.procs"
-                    if procs.is_file() and str(os.getpid()) in procs.read_text().split():
-                        return parent
+    membership = next((Path(line[3:]) for line in Path("/proc/self/cgroup").read_text().splitlines()
+                       if line.startswith("0::/")), None)
+    if membership is None or ".." in membership.parts:
+        raise OSError("Cannot identify the runner's own cgroup v2")
+
+    def mount_path(field):
+        # mountinfo escapes whitespace and backslashes with octal sequences.
+        return Path(re.sub(r"\\(040|011|012|134)", lambda m: chr(int(m[1], 8)), field))
+
+    pid = str(os.getpid())
+    for line in Path("/proc/self/mountinfo").read_text().splitlines():
+        left, _, right = line.partition(" - ")
+        fields = left.split()
+        if len(fields) < 6 or right.split()[:1] != ["cgroup2"]:
+            continue
+        mount_root, mount_point = map(mount_path, fields[3:5])
+        if not mount_root.is_absolute() or not mount_point.is_absolute() or ".." in mount_point.parts:
+            continue
+        # Bind mounts may expose a subtree; cgroup namespaces may instead
+        # report membership relative to the visible root. Check PID membership
+        # before accepting any candidate, including a mount of the leaf itself.
+        candidates = [mount_point / membership.relative_to(membership.anchor), mount_point]
+        if ".." not in mount_root.parts:
+            try:
+                candidates.insert(0, mount_point / membership.relative_to(mount_root))
+            except ValueError:
+                pass
+        for parent in dict.fromkeys(candidates):
+            try:
+                procs = (parent / "cgroup.procs").read_text().split()
+            except OSError:
+                continue
+            if pid in procs:
+                return parent
     raise OSError("Cannot identify the runner's own cgroup v2")
 
 
@@ -695,14 +719,12 @@ def run_case(case, runtime, interrupted):
                     print(f"Case process cleanup also failed: {error}", file=sys.stderr)
                 elif not isinstance(error, (OSError, ValueError, subprocess.SubprocessError)):
                     raise
-                elif suite["nodes"] == 1:
-                    runtime["local_cleanup_error"] = f"Single-node process cleanup not confirmed: {error}"
+                else:
+                    scope = "Single-node process" if suite["nodes"] == 1 else "Multi-node local process"
+                    runtime["local_cleanup_error"] = f"{scope} cleanup not confirmed: {error}"
                     row["error"] = "; ".join(filter(None, [row["error"], runtime["local_cleanup_error"]]))
                     if row["status"] == "PASSED":
                         row["status"] = "FAILED"
-                elif row["status"] == "PASSED":
-                    row = _result_row(case, "FAILED", started, return_code=return_code,
-                                      error=f"Process cleanup failed: {error}")
     # An unexpected exception propagates past this point: never publish a
     # placeholder result or hide the original failure with a write error.
     row["raw_log"] = "raw.log" if log_path.is_file() else ""
