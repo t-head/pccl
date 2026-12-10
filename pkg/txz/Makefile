@@ -7,8 +7,8 @@
 #
 
 include ../../makefiles/common.mk
-include ../../makefiles/version.mk
-BUILDDIR ?= $(abspath ../../build)
+include $(PCCL_ROOT)/makefiles/version.mk
+BUILDDIR ?= $(PCCL_ROOT)/build
 TXZPREPDIR  := $(BUILDDIR)/txz
 PKGDIR  := $(BUILDDIR)/pkg/txz/
 
@@ -19,10 +19,10 @@ TXZTARGETS := $(patsubst %, $(TXZPREPDIR)/%, $(TXZGEN))
 PKG_ARCH   := $(shell uname -m)
 
 prep: $(TXZTARGETS)
-	$(MAKE) -C ../.. lic BUILDDIR=$(BUILDDIR)
+	$(MAKE) -C $(PCCL_ROOT) lic BUILDDIR=$(BUILDDIR)
 
 build: prep
-	(cd ../..; bash ./build.sh --use_sdk)
+	(cd $(PCCL_ROOT); bash ./build.sh --use_sdk)
 	@printf "Building tar.xz package\n"
 	(cd $(BUILDDIR); bash txz/create_txz.sh)
 	mkdir -p $(PKGDIR)

@@ -6,6 +6,9 @@
 # See LICENSE.txt for more license information
 #
 
+COMMON_MK := $(abspath $(lastword $(MAKEFILE_LIST)))
+PCCL_ROOT := $(abspath $(dir $(COMMON_MK))..)
+
 # Build against the installed PPU SDK.
 PPU_SDK ?= /usr/local/PPU_SDK
 SPLIT_ARCHS ?= $(shell echo $(PPU_ARCHS) | tr ',' ' ')
@@ -109,9 +112,15 @@ else
   HGLDFLAGS += -dlto
 endif
 
+HOST_CXX ?= $(CXX)
+ifeq ($(strip $(HOST_CXX)),)
+  HOST_CXX := g++
+endif
 ifneq ($(PPU_HOST_ARCH),$(PPU_TARGET_ARCH))
-  HGFLAGS += -ccbin ${PPU_TARGET_ARCH}-linux-gnu-g++
-  HGLDFLAGS += -ccbin ${PPU_TARGET_ARCH}-linux-gnu-g++
+  HOST_CXX := $(PPU_TARGET_ARCH)-linux-gnu-g++
+  HGCC_CCBIN := -ccbin $(HOST_CXX)
+  HGFLAGS += $(HGCC_CCBIN)
+  HGLDFLAGS += $(HGCC_CCBIN)
 endif
 
 ifeq ($(CC), 1)
@@ -119,11 +128,9 @@ ifeq ($(CC), 1)
   LDFLAGS +=  -fprofile-arcs
 endif
 
-define append_arch
-$(eval HGFLAGS += -arch=$(1))
-$(eval HGLDFLAGS += -arch=$(1))
-endef
-TMP := $(foreach arch,$(SPLIT_ARCHS), $(call append_arch,$(arch)))
+PPU_ARCH_FLAGS := $(SPLIT_ARCHS:%=-arch=%)
+HGFLAGS += $(PPU_ARCH_FLAGS)
+HGLDFLAGS += $(PPU_ARCH_FLAGS)
 
 ########## GCOV ##########
 GCOV ?= 0 # disable by default.
@@ -142,9 +149,8 @@ else
   HGFLAGS  += -dopt 0 -G -g
 endif
 
-# TODO: Currently "--llvm-options -v" is not supported
 ifneq ($(VERBOSE), 0)
-  HGFLAGS += -Xcompiler -Wall,-Wextra,-Wno-unused-parameter # --llvm-options -v
+  HGFLAGS += -Xcompiler -Wall,-Wextra,-Wno-unused-parameter -res-usage
   CXXFLAGS  += -Wall -Wextra -fpermissive
 else
   CXXFLAGS  += -Werror

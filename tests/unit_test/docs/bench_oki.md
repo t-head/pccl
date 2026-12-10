@@ -6,7 +6,7 @@ Currently accepts named arguments only. Use `--help` to see all defaults, ranges
 ## Build and Environment
 
 Run all commands from the repository root. Requires a PPU SDK with ltOki support, matching PCCL runtime libraries, and devices capable of P2P communication. Replace example paths with actual installation paths.
-The unit-test build compiles this SIMT RDC target when ltOki is enabled; it's skipped when `USE_OKI=0`.
+The unit-test build compiles this SIMT RDC target when ltOki is enabled; it's skipped when `HGGC_HAS_OKI=0`.
 This target is not affected by other unit-test `--warp_exec_mode` settings.
 
 ```bash

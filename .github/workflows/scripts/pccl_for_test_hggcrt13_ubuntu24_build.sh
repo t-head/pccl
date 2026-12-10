@@ -735,7 +735,7 @@ build_log=/tmp/pccl-build.log
 # Two passes, test-free first. A test build replaces `binary` with `tests` in src/Makefile, so
 # pcclras/pcclparam only exist in a test-free pass and the pccl_build/bin/pcclras copy below needs
 # them; building the library first also lets the test pass reuse it incrementally.
-# The test pass then runs with `env -u LDFLAGS`: tests/unit_test/src/makefiles/common.mk forwards
+# The test pass then runs with `env -u LDFLAGS`: tests/unit_test/src/Makefile forwards
 # every word of the host LDFLAGS through hgcc's -Xcompiler, which takes a comma-separated list, so
 # the -Wl,--allow-shlib-undefined exported above would arrive as "-Wl" plus
 # "--allow-shlib-undefined" and the link would fail with
