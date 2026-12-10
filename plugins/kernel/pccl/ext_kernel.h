@@ -76,10 +76,23 @@ typedef pcclDataType_t ncclDataType_t;
  * Reduction operations
  *========================================================================*/
 typedef enum {
-  ncclDevSum, ncclDevProd, ncclDevMax, ncclDevMin,
-  ncclDevPreMulSum, ncclDevSumPostDiv,
-  ncclNumDevRedOps
-} pcclDevRedOp_t ;
+  pcclExtDevSum = 0,
+  pcclExtDevProd = 1,
+  pcclExtDevMinMax = 2,
+  pcclExtDevPreMulSum = 3,
+  pcclExtDevSumPostDiv = 4,
+  pcclExtNumDevRedOps = 5
+} pcclExtDevRedOp_v2_t;
+
+typedef enum {
+  ncclDevSum = 0,
+  ncclDevProd = 1,
+  ncclDevMax = 2,
+  ncclDevMin = 3,
+  ncclDevPreMulSum = 4,
+  ncclDevSumPostDiv = 5,
+  ncclNumDevRedOps = 6
+} pcclDevRedOp_t;
 
 typedef pcclDevRedOp_t ncclDevRedOp_t;
 
@@ -189,6 +202,26 @@ typedef void (*ncclDebugLogger_t)(pcclDebugLogLevel level, unsigned long flags, 
  * The pccl core converts from its internal ncclTaskColl before calling
  * the plugin interface.
  *========================================================================*/
+struct pcclExtTaskColl_v2 {
+  ncclFunc_t func;
+  pcclExtDevRedOp_v2_t op;
+  ncclDataType_t datatype;
+  // Sum/Prod: scalarArg = 0, scalarArgIsPtr = false.
+  // MinMax: scalarArg = (isSignedInteger ? signBit : 0) ^ (isMax ? allBits : 0).
+  // PreMulSum: scalarBits(datatype); SumPostDiv: (divisor << 1) | isSigned.
+  // scalarArgIsPtr: scalarArg = deviceScalarAddress.
+  uint64_t scalarArg;
+  bool scalarArgIsPtr;
+  size_t count;
+  void const* sendbuff;
+  void* recvbuff;
+  int regUsed;
+  uintptr_t sendbuffOffset;
+  uintptr_t recvbuffOffset;
+  uintptr_t* sendbuffRmtAddrs;
+  uintptr_t* recvbuffRmtAddrs;
+};
+
 struct pcclExtTaskColl {
   ncclFunc_t func;
   ncclDevRedOp_t op;
@@ -237,6 +270,18 @@ typedef struct {
 
   pcclResult_t (*kernelPluginInit)(const struct pcclExtKernelInitInfo* info, void** params, ssize_t* workspaceSize, ncclDebugLogger_t logfn);
   pcclResult_t (*kernelPluginConfigWorkspace)(void** ptrs, int nGpus, void* params);
+  pcclResult_t (*kernelPluginAvailCheck)(const struct pcclExtTaskColl_v2* task, const void* params, bool* usingExtKernel);
+  pcclResult_t (*kernelPluginBuildParams)(const struct pcclExtTaskColl_v2* task, void* params);
+  pcclResult_t (*kernelPluginExecute)(void* params, hggcStream_t stream);
+  pcclResult_t (*kernelPluginDump)(void* params, const char* filename);
+  pcclResult_t (*kernelPluginDestroy)(void* params);
+} pcclExtKernel_v2_t;
+
+typedef struct {
+  const char* name;
+
+  pcclResult_t (*kernelPluginInit)(const struct pcclExtKernelInitInfo* info, void** params, ssize_t* workspaceSize, ncclDebugLogger_t logfn);
+  pcclResult_t (*kernelPluginConfigWorkspace)(void** ptrs, int nGpus, void* params);
   pcclResult_t (*kernelPluginAvailCheck)(const struct pcclExtTaskColl* task, const void* params, bool* usingExtKernel);
   pcclResult_t (*kernelPluginBuildParams)(const struct pcclExtTaskColl* task, void* params);
   pcclResult_t (*kernelPluginExecute)(void* params, hggcStream_t stream);
@@ -244,8 +289,10 @@ typedef struct {
   pcclResult_t (*kernelPluginDestroy)(void* params);
 } pcclExtKernel_v1_t;
 
-typedef pcclExtKernel_v1_t pcclExtKernel_t;
+#define PCCL_EXT_KERNEL_PLUGIN_SYMBOL_V1 "pcclExtKernelPlugin_v1"
+#define PCCL_EXT_KERNEL_PLUGIN_SYMBOL_V2 "pcclExtKernelPlugin_v2"
 
-#define PCCL_EXT_KERNEL_PLUGIN_SYMBOL "pcclExtKernelPlugin_v1"
+typedef pcclExtKernel_v1_t pcclExtKernel_t;
+#define PCCL_EXT_KERNEL_PLUGIN_SYMBOL PCCL_EXT_KERNEL_PLUGIN_SYMBOL_V1
 
 #endif /* EXT_KERNEL_PCCL_SDK_H_ */

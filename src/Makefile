@@ -52,6 +52,8 @@ TESTSDIR = $(abspath ../tests)
 INCDIR := $(BUILDDIR)/include
 LIBDIR := $(BUILDDIR)/lib
 OBJDIR := $(BUILDDIR)/obj
+KERNEL_ENABLE_HEADER := $(OBJDIR)/include/kernel_enable_generated.h
+CXXFLAGS += -I$(OBJDIR)/include
 PKGDIR := $(BUILDDIR)/lib/pkgconfig
 BINDIR := $(BUILDDIR)/bin
 ##### target files
@@ -148,7 +150,22 @@ graph_search_test: lib
 unit_test: lib
 	cd $(TESTSDIR)/unit_test && ./build.sh --ppu_archs $(PPU_ARCHS)
 
-$(DEVICELIB): ALWAYS_REBUILD $(INCTARGETS)
+$(KERNEL_ENABLE_HEADER): collectives/device/generate.py
+	@printf "Generating %-35s > %s\n" kernel-capabilities "$@"
+	python3 $< --kernel-enable-header "$@"
+
+ifneq ($(MAKECMDGOALS),clean)
+ifneq ($(shell test -s "$(KERNEL_ENABLE_HEADER)" && printf yes),yes)
+.PHONY: FORCE_KERNEL_ENABLE_HEADER
+$(KERNEL_ENABLE_HEADER): FORCE_KERNEL_ENABLE_HEADER
+endif
+endif
+
+# Generate the shared tables before host compilation or the device submake.
+$(LIBOBJ): | $(KERNEL_ENABLE_HEADER)
+$(OBJDIR)/graph/tuning.o: $(KERNEL_ENABLE_HEADER)
+
+$(DEVICELIB): ALWAYS_REBUILD $(INCTARGETS) $(KERNEL_ENABLE_HEADER)
 	$(MAKE) -C collectives/device
 
 release_yaml :
