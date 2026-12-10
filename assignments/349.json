@@ -1,0 +1,21 @@
+{
+  "classification": {
+    "base_ref": "main",
+    "head_sha": "6a0a3471c9b722c604c399464bf1ee05d107739a",
+    "input_fingerprint": "b225e1004692eaa4477713c24871c2ad139fede002f2df0f67345553931e85b1",
+    "omitted_patches": [],
+    "pr_number": 349,
+    "proposal": {
+      "additional_modules": [],
+      "modules": [
+        "tuning"
+      ],
+      "reason": "src/graph/tuning.cc in ncclTopoTuneModel changes FC eligibility from algoEnable[a] to per-collective indexing (algoEnable[c*NCCL_NUM_ALGORITHMS+a]) under ncclTuningCustomEnable, which is a built-in algorithm-selection policy fix owned by tuning and is the main functional behavior change."
+    },
+    "run_number": 477
+  },
+  "pending_run_id": 48511625724,
+  "reviewers": {
+    "tuning": 341751581
+  }
+}
