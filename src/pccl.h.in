@@ -214,8 +214,7 @@ pcclResult_t  pcclCommUserRank(const pcclComm_t comm, int* rank);
 pcclResult_t  pcclGetVersion(int *version);
 pcclResult_t  pcclGetUniqueId(pcclUniqueId* uniqueId);
 
-// Grouped collectives may execute concurrently. Put dependent collectives in
-// separate groups on the same stream (or order them with stream events).
+// group operation
 pcclResult_t  pcclGroupStart();
 pcclResult_t  pcclGroupEnd();
 

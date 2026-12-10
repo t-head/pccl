@@ -98,7 +98,7 @@ struct alignas(16) pcclSymkDevWorkArgs {
 };
 
 static_assert(sizeof(pcclSymkDevWorkArgs) == alignUp(sizeof(ncclSymkDevComm)+2*sizeof(int),16),
-              "Keep the upstream channel and work offsets");
+              "wholeWork must fit in the aligned Symk argument header");
 
 union pcclSymkDevWorkArgs4K {
   struct pcclSymkDevWorkArgs args;

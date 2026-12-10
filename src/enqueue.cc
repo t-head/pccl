@@ -1552,7 +1552,6 @@ static ncclResult_t scheduleP2pTasksToPlan(ncclComm_t comm, int* p2pEpoch, int* 
           }
           planner->nTasksP2p = 0;
           planner->nTasksP2pAlltoall = 0;
-          ncclMemoryPoolFree(&comm->memPool_ncclKernelPlan, plan);
           return ncclInvalidUsage;
         }
         return ncclSuccess;

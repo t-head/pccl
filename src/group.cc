@@ -227,7 +227,7 @@ ncclResult_t ncclCommGroupRegisterSymmetric(struct ncclAsyncJob* job_) {
   }
 
   // CE registration can reenter Symk initialization, which must already be complete.
-  if (comm->symkState.initialized) {
+  if (!ncclIntruQueueEmpty(&comm->devrState.regTaskQueue) && comm->symkState.initialized) {
     NCCLCHECKGOTO(ncclCeInit(comm), ret, fail_registration);
   }
   while (!ncclIntruQueueEmpty(&comm->devrState.regTaskQueue)) {
