@@ -1,0 +1,21 @@
+{
+  "classification": {
+    "base_ref": "main",
+    "head_sha": "4f2f6154b07a9eb820daaac9706371b6e3b0dc9f",
+    "input_fingerprint": "7591aed898b125bb33ecc069324df6b8c5953076c03a21768d2cbee3cd9b6963",
+    "omitted_patches": [],
+    "pr_number": 352,
+    "proposal": {
+      "additional_modules": [],
+      "modules": [
+        "ci"
+      ],
+      "reason": "The main substantive change is CI worker environment reliability and test-orchestration setup: .github/workflows/source-sanity.yml and pccl-daily-full.yml now create/export TMPDIR and run scripts/configure_worker_apt.sh before install_hpn_sdk.sh, while new scripts/configure_worker_apt.sh and worker_apt_tmp.sh implement mirror failover and writable _apt temp handling; related xtest updates enforce these workflow contracts and the --run-attempt removal for report generation."
+    },
+    "run_number": 515
+  },
+  "pending_run_id": 48553960070,
+  "reviewers": {
+    "ci": 359605308
+  }
+}
