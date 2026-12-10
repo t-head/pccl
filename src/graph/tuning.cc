@@ -59,16 +59,16 @@ static int getNthreads(const char* name, int env, int min, int max, int def) {
 // Enable everything but LL128, but only LL128 for allreduce.
 ncclResult_t ncclParseList(const char* str, const char* prefixElems[], int nprefixes, const char* elems[], int nelems, int* list) {
   ncclResult_t ret = ncclSuccess;
-   int* defaultList = nullptr;
-   char* fullStr = nullptr;
-   char* tmpFullStr = nullptr;
-   char* fullToken = nullptr;
+  int* defaultList = nullptr;
+  char* fullStr = nullptr;
+  char* tmpFullStr = nullptr;
+  char* fullToken = nullptr;
   char* subToken = nullptr;
-   size_t listCount = (size_t)nprefixes * nelems;
-   NCCLCHECKGOTO(ncclCalloc(&defaultList, listCount), ret, exit);
-   memcpy(defaultList, list, listCount * sizeof(int));
-   fullStr = strdup(str);
-   fullToken = strtok_r(fullStr, ";", &tmpFullStr);
+  size_t listCount = (size_t)nprefixes * nelems;
+  NCCLCHECKGOTO(ncclCalloc(&defaultList, listCount), ret, exit);
+  memcpy(defaultList, list, listCount * sizeof(int));
+  fullStr = strdup(str);
+  fullToken = strtok_r(fullStr, ";", &tmpFullStr);
   while (fullToken) {
     subToken = strdup(fullToken);
     char* tmpSubStr;
@@ -138,7 +138,7 @@ ncclResult_t ncclParseList(const char* str, const char* prefixElems[], int npref
 exit:
   ncclFree(subToken);
   ncclFree(fullStr);
-   ncclFree(defaultList);
+  ncclFree(defaultList);
   return ret;
 }
 
@@ -485,7 +485,8 @@ ncclResult_t ncclTopoTuneModel(ncclComm_t comm, int minCompCap, int maxCompCap, 
       pEnable = 0;
     }
 
-    if ((c == ncclFuncBroadcast || c == ncclFuncReduce) && (a == NCCL_ALGO_FC && algoEnable[a] == 2)) {
+    if ((c == ncclFuncBroadcast || c == ncclFuncReduce) && a == NCCL_ALGO_FC &&
+        algoEnable[c*NCCL_NUM_ALGORITHMS+a] == ncclTuningCustomEnable) {
       // disable fc algo of broadcast and reduce by default
       pEnable = 0;
     }
