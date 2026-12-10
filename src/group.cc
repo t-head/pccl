@@ -423,6 +423,7 @@ static void groupCleanup(ncclComm_t* groupCommHeadPtr, struct ncclIntruQueue<str
         // A registration job that never started still owns its queued tasks.
         while (!ncclIntruQueueEmpty(&comm->devrState.regTaskQueue)) {
           auto* task = ncclIntruQueueDequeue(&comm->devrState.regTaskQueue);
+          *task->outWinDev = nullptr;
           ncclFree(task);
         }
         while (!ncclIntruQueueEmpty(&comm->suspendTaskQueue)) {
@@ -626,7 +627,7 @@ static ncclResult_t groupLaunch(struct ncclAsyncJob *job_, ncclSimInfo_t* simInf
         comm = cliqueHead;
         do {
           struct ncclGroupSymmetricJob* job;
-          NCCLCHECKGOTO(ncclCalloc(&job, 1), ret, fail_sym_jobs);
+          NCCLCHECKGOTO(ncclCalloc(&job, 1), ret, done_sym_jobs);
           job->base.func = ncclCommGroupRegisterSymmetric;
           job->base.undo = nullptr;
           job->base.destructor = free;
@@ -638,17 +639,14 @@ static ncclResult_t groupLaunch(struct ncclAsyncJob *job_, ncclSimInfo_t* simInf
           comm = comm->groupNext[type];
         } while (comm != nullptr && comm->intraComm0 == cliqueHead->intraComm0);
         ret = asyncJobLaunch(&asyncSymJobs, groupAbortFlag);
-        if (ret != ncclSuccess) {
-        fail_sym_jobs:
-          while (!ncclIntruQueueEmpty(&asyncSymJobs)) {
-            ncclIntruQueueEnqueue(asyncJobsMain, ncclIntruQueueDequeue(&asyncSymJobs));
-          }
-          goto fail;
-        }
+      done_sym_jobs:
+        // No registration worker is live here. Free the local jobs without
+        // promoting a recoverable standalone error to a communicator abort.
         while (!ncclIntruQueueEmpty(&asyncSymJobs)) {
           struct ncclAsyncJob* job = ncclIntruQueueDequeue(&asyncSymJobs);
           if (job->destructor) job->destructor((void*)job);
         }
+        if (ret != ncclSuccess) goto fail;
         cliqueHead = comm;
       } while (cliqueHead != nullptr);
     }

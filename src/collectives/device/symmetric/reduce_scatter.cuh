@@ -280,7 +280,7 @@ __device__ __forceinline__ void pccl_symRun_ReduceScatter_LL_body(
   int nRanks = prim.nRanks;
   int rank = prim.rank;
   int t = threadIdx.x;
-  int tn = ncclSymkMaxThreads;
+  const int tn = blockDim.x;
   ncclCoopCta cta;
 
   #pragma unroll 1

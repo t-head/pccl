@@ -268,6 +268,9 @@ template<template<typename> class Red, typename T>
 __device__ __forceinline__ void pccl_symRun_AllReduce_RSxLD_AGxST(pcclSymkDevWorkArgs const* args) {
   ncclSymkArgsHandler handler(args);
   ncclLsaBarrierSession<ncclCoopCta> bar(ncclCoopCta(), handler.comm, pcclTeamTagLsa{}, blockIdx.x);
+  ncclSymkPrims rendezvous(handler.comm, 0, 1, handler.comm.resourceWindow_inlined.stride4G, bar);
+  rendezvous.barrierArrive(ncclCoopCta(), /*release=*/false);
+  bool waitNeeded = true;
   handler.forEachWork<T, true, false>([&](int workBlock, int workNBlocks, size_t nElts, size_t nAllElts,
                             ncclSymPtr<T> input, ncclSymPtr<T> output) {
     bool incPrecision = handler.incPrecision();
@@ -283,21 +286,20 @@ __device__ __forceinline__ void pccl_symRun_AllReduce_RSxLD_AGxST(pcclSymkDevWor
                        threadIdx.x/WARP_SIZE, blockDim.x/WARP_SIZE);
     int gtn = nRanks*prim.nBlocks*blockDim.x;
 
-    prim.barrierArrive(ncclCoopCta(), /*release=*/false);
-    //prim.barrierWait(ncclCoopCta(), /*acquire=*/false);
     if (incPrecision) {
       using Acc = typename ncclSymAccumType<Red, T, true>::Type;
       Red<Acc> red(redOpArg);
-      allreduce<Red<Acc>, T, true>(prim, gtn, gt, /*waitNeeded=*/true, red, input.localPtr(), output.localPtr(), nElts);
+      allreduce<Red<Acc>, T, true>(prim, gtn, gt, waitNeeded, red, input.localPtr(), output.localPtr(), nElts);
     } else {
       using Acc = typename ncclSymAccumType<Red, T, false>::Type;
       Red<Acc> red(redOpArg);
-      allreduce<Red<Acc>, T, false>(prim, gtn, gt, /*waitNeeded=*/true, red, input.localPtr(), output.localPtr(), nElts);
+      allreduce<Red<Acc>, T, false>(prim, gtn, gt, waitNeeded, red, input.localPtr(), output.localPtr(), nElts);
     }
 
-    prim.barrierArrive(ncclCoopCta(), /*release=*/true);
-    prim.barrierWait(ncclCoopCta(), /*acquire=*/false);
+    waitNeeded = false;
   });
+  rendezvous.barrierArrive(ncclCoopCta(), /*release=*/true);
+  rendezvous.barrierWait(ncclCoopCta(), /*acquire=*/false);
 }
 
 template<template<typename> class Red, typename T>
@@ -314,7 +316,6 @@ __device__ __forceinline__ void pccl_symRun_AllReduce_AGxLL_R_impl(pcclSymkDevWo
     int /*const&*/ rank = prim.rank;
 
     using Pack = BytePack<8>;
-    using AccPack = BytePack<8*sizeof(Acc)/sizeof(T)>;
     constexpr int EltPerPack = 8/sizeof(T);
     constexpr int UnrollPeers = sizeof(T) == 2 ? 4 : 8;
     int nElts = nSliceElts;
@@ -330,7 +331,7 @@ __device__ __forceinline__ void pccl_symRun_AllReduce_AGxLL_R_impl(pcclSymkDevWo
 
     ncclCoopCta cta;
     int t = threadIdx.x;
-    int tn = ncclSymkMaxThreads;
+    const int tn = blockDim.x;
 
     if (__builtin_expect(packAligned, true)) {
       #pragma unroll 1

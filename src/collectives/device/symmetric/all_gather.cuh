@@ -231,6 +231,9 @@ template<bool RingTraverseOrder>
 __device__ __forceinline__ void pccl_symRun_AllGather_ST_impl(pcclSymkDevWorkArgs const* args) {
   ncclSymkArgsHandler handler(args);
   ncclLsaBarrierSession<ncclCoopCta> bar(ncclCoopCta(), handler.comm, pcclTeamTagLsa{}, blockIdx.x);
+  ncclSymkPrims rendezvous(handler.comm, 0, 1, handler.comm.resourceWindow_inlined.stride4G, bar);
+  rendezvous.barrierArrive(ncclCoopCta(), /*release=*/false);
+  bool waitNeeded = true;
   handler.forEachWork<char>([&](int workBlock, int workNBlocks, size_t nElts, size_t nAllElts,
                                ncclSymPtr<char> input, ncclSymPtr<char> output) {
     ncclSymkPrims prim(handler.comm, workBlock, workNBlocks, handler.comm.resourceWindow_inlined.stride4G, bar);
@@ -242,14 +245,12 @@ __device__ __forceinline__ void pccl_symRun_AllGather_ST_impl(pcclSymkDevWorkArg
                        threadIdx.x/WARP_SIZE, blockDim.x/WARP_SIZE);
     int btn = prim.nBlocks*blockDim.x;
 
-    prim.barrierArrive(ncclCoopCta(), /*release=*/false);
-    //prim.barrierWait(ncclCoopCta(), /*acquire=*/false);
+    bcast<char, RingTraverseOrder>(prim, btn, bt, waitNeeded, input.localPtr(), output.localPtr() + rank*nAllElts, nElts);
 
-    bcast<char, RingTraverseOrder>(prim, btn, bt, /*waitNeeded=*/true, input.localPtr(), output.localPtr() + rank*nAllElts, nElts);
-
-    prim.barrierArrive(ncclCoopCta(), /*release=*/true);
-    prim.barrierWait(ncclCoopCta(), /*acquire=*/false);
+    waitNeeded = false;
   });
+  rendezvous.barrierArrive(ncclCoopCta(), /*release=*/true);
+  rendezvous.barrierWait(ncclCoopCta(), /*acquire=*/false);
 }
 
 template<typename EltType>
@@ -262,7 +263,7 @@ static __device__ void allgather_LL_body(
   ncclCoopCta cta;
   int rank = prim.rank;
   int nRanks = prim.nRanks;
-  constexpr int tn = ncclSymkMaxThreads;
+  const int tn = blockDim.x;
   int t = threadIdx.x;
 
   #pragma unroll 1
@@ -280,8 +281,9 @@ static __device__ void allgather_LL_body(
     #if 1
       // NOTE: Unrolling speedup on eos nranks=8 size=64K: 5.7us vs 6.7us
       constexpr int Unroll = 4;
+      const int fullPacks = (nRanks*nIterPacks / (Unroll*tn)) * (Unroll*tn);
       #pragma unroll 1
-      for (int i = t; i < (nRanks*nIterPacks & -(Unroll*tn)); i += Unroll*tn) {
+      for (int i = t; i < fullPacks; i += Unroll*tn) {
         Pack got[Unroll];
         prim.template recvLL<Unroll, Unroll>(i, Unroll, tn, /*&*/got);
         #pragma unroll
@@ -293,7 +295,7 @@ static __device__ void allgather_LL_body(
         }
       }
 
-      int i = (nRanks*nIterPacks & -(Unroll*tn)) + t;
+      int i = fullPacks + t;
       int n = (nRanks*nIterPacks)/tn % Unroll;
       if (i + n*tn < nRanks*nIterPacks) n += 1;
       if (n != 0) {

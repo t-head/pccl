@@ -303,39 +303,6 @@ struct ncclSymPrims {
   }
 };
 
-template<int Unroll>
-struct pcclSymkRecvReduce {
-  template<typename Elt, typename Session, typename EltToAcc, typename Reduce>
-  static __device__ __forceinline__ auto run(
-      Session& session, int slot, int count, int stride, EltToAcc eltToAcc, Reduce reduce
-    ) -> decltype(eltToAcc(pccl::utility::declval<Elt>())) {
-    if (count <= Unroll/2) {
-      return pcclSymkRecvReduce<Unroll/2>::template run<Elt>(session, slot, count, stride, eltToAcc, reduce);
-    }
-    return session.template recvReduce<Unroll, Elt>(slot, count, stride, eltToAcc, reduce);
-  }
-};
-
-template<>
-struct pcclSymkRecvReduce<1> {
-  template<typename Elt, typename Session, typename EltToAcc, typename Reduce>
-  static __device__ __forceinline__ auto run(
-      Session& session, int slot, int count, int stride, EltToAcc eltToAcc, Reduce reduce
-    ) -> decltype(eltToAcc(pccl::utility::declval<Elt>())) {
-    return session.template recvReduce<1, Elt>(slot, count, stride, eltToAcc, reduce);
-  }
-};
-
-template<>
-struct pcclSymkRecvReduce<4> {
-  template<typename Elt, typename Session, typename EltToAcc, typename Reduce>
-  static __device__ __forceinline__ auto run(
-      Session& session, int slot, int count, int stride, EltToAcc eltToAcc, Reduce reduce
-    ) -> decltype(eltToAcc(pccl::utility::declval<Elt>())) {
-    return session.template recvReduce<4, Elt>(slot, count, stride, eltToAcc, reduce);
-  }
-};
-
 struct ncclSymkPrims {
   int const &rank;
   int const &nRanks;
@@ -472,20 +439,29 @@ public:
   }
 
   template<typename T>
+  __device__ void storeLL(uint4* buf, T val) {
+    union { T tmp; uint32_t u32[divUp(sizeof(T),8)][2]; };
+    tmp = val;
+    #pragma unroll
+    for (int u=0; u < divUp(sizeof(T),8); u++) {
+      asm volatile("ppu.st.volatile.v4.u32 [%0],{%1,%3,%2,%3};" ::
+        "l"(buf + u*llSession->pitch), "r"(u32[u][0]), "r"(u32[u][1]), "r"(llSession->epoch) : "memory");
+    }
+  }
+
+  template<typename T>
   __device__ void sendLL(int peer, int slot, T val) {
-    llSession->send(peer, llSlot(slot), val);
+    uint4* buf = (uint4*)pcclGetResourceBufferPeerPointer(
+      llSession->comm, llSession->handle.bufHandle, llSession->team, peer);
+    storeLL(buf + llSession->slotsOffset + llSlot(slot), val);
   }
 
   template<typename T>
   __device__ void bcastLL(int slot, T val) {
-    union { T tmp; uint32_t u32[divUp(sizeof(T),8)][2]; };
-    tmp = val;
     uint4* buf0 = (uint4*)pcclGetResourceBufferPeerPointer(
       llSession->comm, llSession->handle.bufHandle, llSession->team, 0);
     buf0 += llSession->slotsOffset + llSlot(slot);
     uint32_t const peerStride4G = llSession->team.stride*stride4G;
-    uint32_t const epoch = llSession->epoch;
-    int const pitch = llSession->pitch;
     int const nRanks = llSession->team.nRanks;
     int dr = 0;
     int r = llSession->team.rank;
@@ -494,11 +470,7 @@ public:
       #pragma unroll
       for (int ur=0; ur < 8; ur++) {
         uint4* buf = add4G(buf0, r*peerStride4G);
-        #pragma unroll
-        for (int u=0; u < divUp(sizeof(T),8); u++) {
-          asm volatile("st.relaxed.sys.v4.u32 [%0],{%1,%3,%2,%3};" ::
-            "l"(buf + u*pitch), "r"(u32[u][0]), "r"(u32[u][1]), "r"(epoch) : "memory");
-        }
+        storeLL(buf, val);
         r += 1;
         if (r == nRanks) r = 0;
       }
@@ -507,11 +479,7 @@ public:
     for (int ur=0; ur < 8; ur++, dr++) {
       if (dr == nRanks) break;
       uint4* buf = add4G(buf0, r*peerStride4G);
-      #pragma unroll
-      for (int u=0; u < divUp(sizeof(T),8); u++) {
-        asm volatile("st.relaxed.sys.v4.u32 [%0],{%1,%3,%2,%3};" ::
-          "l"(buf + u*pitch), "r"(u32[u][0]), "r"(u32[u][1]), "r"(epoch) : "memory");
-      }
+      storeLL(buf, val);
       r += 1;
       if (r == nRanks) r = 0;
     }
@@ -519,23 +487,84 @@ public:
 
   template<int nSlotsMin, int nSlotsMax, typename T>
   __device__ void recvLL(int slot0, int nSlots, int stride, T(&elts)[nSlotsMax]) {
-    llSession->template recvUnrolled<nSlotsMin, nSlotsMax, T>(llSlot(slot0), nSlots, stride, elts);
+    uint4* buf = (uint4*)pcclGetResourceBufferLocalPointer(llSession->comm, llSession->handle.bufHandle);
+    buf += llSession->slotsOffset + llSlot(slot0);
+    const uint32_t epoch = llSession->epoch;
+    uint4 tmp[nSlotsMax][divUp(sizeof(T),8)];
+    uint32_t steps = 0;
+    while (true) {
+      #pragma unroll
+      for (int u=0; u < nSlotsMax; u++) {
+        if (u < nSlotsMin || u < nSlots) {
+          #pragma unroll
+          for (int v=0; v < divUp(sizeof(T),8); v++) {
+            asm volatile("ppu.ld.volatile.v4.u32 {%0,%1,%2,%3},[%4];" : "=r"(tmp[u][v].x), "=r"(tmp[u][v].y), "=r"(tmp[u][v].z), "=r"(tmp[u][v].w) : "l"(buf + u*stride + v*llSession->pitch));
+          }
+        }
+      }
+      bool okAll = true;
+      #pragma unroll
+      for (int u=0; u < nSlotsMax; u++) {
+        #pragma unroll
+        for (int v=0; v < divUp(sizeof(T),8); v++) {
+          if (u < nSlotsMin || u < nSlots) {
+            bool ok = tmp[u][v].y == epoch &&
+                      tmp[u][v].w == epoch;
+            okAll &= ok;
+          }
+        }
+      }
+      if (__builtin_expect(okAll, true)) break;
+      if (pccl::utility::testAbort(llSession->comm.abortFlag, steps)) break;
+    }
+    #pragma unroll
+    for (int u=0; u < nSlotsMax; u++) {
+      if (nSlotsMin <= u && u == nSlots) break;
+      union { T val; uint32_t u32[divUp(sizeof(T),8)][2]; };
+      #pragma unroll
+      for (int v=0; v < divUp(sizeof(T),8); v++) {
+        u32[v][0] = tmp[u][v].x;
+        u32[v][1] = tmp[u][v].z;
+      }
+      elts[u] = val;
+    }
   }
 
   template<typename Pack, typename T, typename Red, int Unroll=8>
   __device__ Pack recvReduceLL(int slot, int stride, Red red) {
     using Acc = typename Red::EltType;
     using AccPack = BytePack<sizeof(Pack)*sizeof(Acc)/sizeof(T)>;
-    auto eltToAcc = [](Pack got) -> AccPack { return applyCast<T, Acc>(got); };
-    auto reduce = [red](AccPack a, AccPack b) -> AccPack { return applyReduce(red, a, b); };
-    AccPack acc = pcclSymkRecvReduce<Unroll>::template run<Pack>(
-      *llSession, llSlot(slot), nRanks, stride, eltToAcc, reduce);
+    AccPack acc;
+    bool first = true;
+    int r = 0;
+    #pragma unroll 1
+    for (; r+Unroll <= nRanks; r += Unroll) {
+      Pack got[Unroll];
+      this->template recvLL</*Min=*/Unroll>(slot + r*stride, Unroll, stride, got);
+      AccPack acc0 = applyCast<T, Acc>(got[0]);
+      acc = first ? acc0 : applyReduce(red, acc, acc0);
+      first = false;
+      #pragma unroll
+      for (int i=1; i < Unroll; i++) acc = applyReduce(red, acc, applyCast<T, Acc>(got[i]));
+    }
+    if (r < nRanks) {
+      Pack got[Unroll];
+      this->template recvLL</*Min=*/1>(slot + r*stride, nRanks-r, stride, got);
+      AccPack acc0 = applyCast<T, Acc>(got[0]);
+      acc = first ? acc0 : applyReduce(red, acc, acc0);
+      #pragma unroll
+      for (int i=1; i < Unroll-1; i++) {
+        if (r+i < nRanks) acc = applyReduce(red, acc, applyCast<T, Acc>(got[i]));
+      }
+    }
     return applyCast<Acc, T>(acc);
   }
 
   template<typename T>
   __device__ T recvLL(int slot) {
-    return llSession->template recv<T>(llSlot(slot));
+    T one[1];
+    this->template recvLL<1, 1, T>(slot, 1, 0, one);
+    return one[0];
   }
 };
 }
