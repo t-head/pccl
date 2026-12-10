@@ -8,34 +8,10 @@ set -e
 # because the cross-repo pccl-tests checkout (baseline branch) does not carry .github
 # CI wrapper scripts.
 
-# Point apt at internal-friendly mirrors (legacy sources.list + deb822 .sources).
-# Some images ship with an internal-only T-head apt proxy that times out in the
-# GitHub runner network; detect and replace it with a public mirror.
-if grep -Rq "art.eng.t-head.cn" /etc/apt/sources.list /etc/apt/sources.list.d/ 2>/dev/null; then
-  echo "Replacing art.eng.t-head.cn apt sources with mirrors.aliyun.com"
-  UBUNTU_CODENAME=$(. /etc/os-release && echo "$VERSION_CODENAME")
-  rm -f /etc/apt/sources.list.d/*.sources
-  printf '%s\n' \
-    "deb http://mirrors.aliyun.com/ubuntu/ ${UBUNTU_CODENAME} main restricted universe multiverse" \
-    "deb http://mirrors.aliyun.com/ubuntu/ ${UBUNTU_CODENAME}-updates main restricted universe multiverse" \
-    "deb http://mirrors.aliyun.com/ubuntu/ ${UBUNTU_CODENAME}-backports main restricted universe multiverse" \
-    "deb http://mirrors.aliyun.com/ubuntu/ ${UBUNTU_CODENAME}-security main restricted universe multiverse" \
-    > /etc/apt/sources.list
-else
-  if [ -f /etc/apt/sources.list ]; then
-    sed -i 's|archive.ubuntu.com|mirrors.aliyun.com|g' /etc/apt/sources.list
-    sed -i 's|security.ubuntu.com|mirrors.aliyun.com|g' /etc/apt/sources.list
-  fi
-  for f in /etc/apt/sources.list.d/*.sources; do
-    [ -f "$f" ] || continue
-    sed -i 's|archive.ubuntu.com|mirrors.aliyun.com|g' "$f"
-    sed -i 's|security.ubuntu.com|mirrors.aliyun.com|g' "$f"
-  done
-fi
+# The worker has already configured and refreshed its Ubuntu mirror.
 # cmake is required by tests/graph_search_test/setup_3rd.sh, which builds
 # googletest from source when the native test targets are enabled.
-apt update
-apt install -y libboost-program-options-dev cmake
+apt-get install -y libboost-program-options-dev cmake
 
 # Validate required environment variables.
 if [ -z "${source_home}" ]; then
