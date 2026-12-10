@@ -1450,23 +1450,44 @@ static int getP2pSwitchMaxWorkPerBatch(ncclComm_t comm, ssize_t maxPeerBytes) {
       NCCL_MAX_DEV_WORK_P2P_PER_BATCH, configuredMaxWorks)));
 }
 
-static size_t getP2pChunkSize(ncclComm_t comm, size_t totalSize, int minChannels, int maxChannels, size_t minSize, size_t maxSize, int *nChannelsPtr) {
-  size_t size = std::max(minSize, DIVUP(totalSize, minChannels));
+static size_t getP2pChunkSize(ncclComm_t comm, ssize_t totalSize, int minChannels, int maxChannels, size_t minSize, size_t maxSize, int *nChannelsPtr,
+                              bool allowSwitchTiling = true) {
+  if (totalSize <= 0) {
+    *nChannelsPtr = (totalSize == 0) ? 1 : 0;
+    return minSize;
+  }
+
+  size_t uTotalSize = (size_t)totalSize;
+  size_t size = std::max(minSize, DIVUP(uTotalSize, minChannels));
   int nChannels = minChannels;
+
   while (size > maxSize && nChannels <= maxChannels/2) {
     nChannels *= 2;
-    size = DIVUP(totalSize, nChannels);
+    size = DIVUP(uTotalSize, nChannels);
   }
-  ALIGN_SIZE(size, minSize);
-  if (pcclEnableGlobalIcnP2pThroughSwitchOpt(comm)) {
+  // Clamp nChannels to the actual partitions needed at minSize
+  size_t maxUsedChannels = DIVUP(uTotalSize, minSize);
+
+  if (maxUsedChannels < (size_t)nChannels) {
+    nChannels = (int)maxUsedChannels;
+  }
+  // Avoid odd channel counts > 1
+  if (nChannels > 1 && (nChannels & 1)) {
+    nChannels -= 1;
+    size = std::max(minSize, DIVUP(uTotalSize, nChannels));
+  }
+  // Align per-channel partition to 4 KiB
+  ALIGN_SIZE(size, size_t(4 << 10));
+
+  if (allowSwitchTiling && pcclEnableGlobalIcnP2pThroughSwitchOpt(comm)) {
     // switch topo: try to use all channels per peer for large size greater than threshold (per channel)
-    size_t serialFactor = comm->nRanks > 8 ? getP2pSwitchSerialFactor(comm, totalSize) : 1;
+    size_t serialFactor = comm->nRanks > 8 ? getP2pSwitchSerialFactor(comm, uTotalSize) : 1;
     size_t thresholdSize = pcclParamP2pSwitchSerialThreshold() * comm->nRanks * serialFactor;
-    size_t tileSize = DIVUP(totalSize, *nChannelsPtr);
+    size_t tileSize = DIVUP(uTotalSize, *nChannelsPtr);
     if (tileSize >= thresholdSize && nChannels < (*nChannelsPtr)) {
       ALIGN_SIZE(tileSize, thresholdSize);
       ALIGN_SIZE(tileSize, minSize);
-      int nChannelsTile = DIVUP(totalSize, tileSize);
+      int nChannelsTile = DIVUP(uTotalSize, tileSize);
       if (nChannelsTile == (*nChannelsPtr)) {
         nChannels = nChannelsTile;
         size = tileSize;
@@ -1500,6 +1521,15 @@ static ncclResult_t scheduleP2pTasksToPlan(ncclComm_t comm, int* p2pEpoch, int* 
     while (nChannelsMax*comm->nRanks > comm->p2pnChannels*4 && nChannelsMax > 1) nChannelsMax /= 2;
   }
 
+  // Detect grouped Send/Recv with AlltoAll/AlltoAllv-like bidirectional multi-peer traffic.
+  int activeSendPeers = 0, activeRecvPeers = 0;
+  for (int r = 0; r < nRanks; r++) {
+    if (r == comm->rank) continue;
+    if (!ncclIntruQueueEmpty(&peers[r].sendQueue)) activeSendPeers++;
+    if (!ncclIntruQueueEmpty(&peers[r].recvQueue)) activeRecvPeers++;
+  }
+  const bool alltoallLikeGroup = (activeSendPeers > 1 && activeRecvPeers > 1);
+
   // Traverse the pre-computed p2p schedule. p2pRound (0..nRanks-1) and p2pEpoch
   // persist across plans via pointer args, so after a budget-triggered split the
   // next plan resumes exactly where we left off. The schedule is swept repeatedly
@@ -1527,8 +1557,12 @@ static ncclResult_t scheduleP2pTasksToPlan(ncclComm_t comm, int* p2pEpoch, int* 
       if (send != NULL) totSendBytes = send->bytes;
       if (recv != NULL) totRecvBytes = recv->bytes;
       int nChannelsSend = comm->p2pnChannelsPerPeer, nChannelsRecv = comm->p2pnChannelsPerPeer;
-      ssize_t sendChunkSize = getP2pChunkSize(comm, totSendBytes, nChannelsMin, nChannelsMax, stepSize, SENDRECV_SLICEFACTOR*stepSize, &nChannelsSend);
-      ssize_t recvChunkSize = getP2pChunkSize(comm, totRecvBytes, nChannelsMin, nChannelsMax, stepSize, SENDRECV_SLICEFACTOR*stepSize, &nChannelsRecv);
+      const bool allowSendSwitchTile = send != NULL &&
+          send->collAPI != ncclFuncGather && send->collAPI != ncclFuncScatter;
+      const bool allowRecvSwitchTile = recv != NULL &&
+          recv->collAPI != ncclFuncGather && recv->collAPI != ncclFuncScatter;
+      ssize_t sendChunkSize = getP2pChunkSize(comm, totSendBytes, nChannelsMin, nChannelsMax, stepSize, SENDRECV_SLICEFACTOR*stepSize, &nChannelsSend, allowSendSwitchTile);
+      ssize_t recvChunkSize = getP2pChunkSize(comm, totRecvBytes, nChannelsMin, nChannelsMax, stepSize, SENDRECV_SLICEFACTOR*stepSize, &nChannelsRecv, allowRecvSwitchTile);
       // Ensure room for worst case of one new batch per channel.
       int maxNBatches = 0;
       if (send && (nChannelsSend > maxNBatches)) {
@@ -1579,9 +1613,12 @@ static ncclResult_t scheduleP2pTasksToPlan(ncclComm_t comm, int* p2pEpoch, int* 
           int maxP2pWorkPerBatch = NCCL_MAX_DEV_WORK_P2P_PER_BATCH;
           if (pcclEnableGlobalIcnP2pThroughSwitchOpt(comm) &&
               (nChannelsRecv == comm->p2pnChannelsPerPeer || nChannelsSend == comm->p2pnChannelsPerPeer)) {
-            // Only native AllToAll has communicator-wide symmetric peer sizes.
-            maxP2pWorkPerBatch = pureAlltoallGroup ?
-                getP2pSwitchMaxWorkPerBatch(comm, std::max(totSendBytes, totRecvBytes)) : 1;
+            if (pureAlltoallGroup) {
+              // Only AllToAll has communicator-wide symmetric peer sizes.
+              maxP2pWorkPerBatch = getP2pSwitchMaxWorkPerBatch(comm, std::max(totSendBytes, totRecvBytes));
+            } else if (alltoallLikeGroup && send != NULL && recv != NULL) {
+              maxP2pWorkPerBatch = 1;
+            }
           }
           NCCLCHECK(addP2pToPlan(comm, plan, protocol, funcIndex, *p2pRound, *p2pEpoch, channelId,
                 sendRank, send ? ((char*)(send->buff)) + sendOffset : NULL, sendBytes,
