@@ -1087,7 +1087,7 @@ jobs:
               --reconciliation-root public-results \
               --platform "$platform" \
               --output "public-results/PCCL_${report_name}_daily_perf_${{ github.run_id }}.xlsx" \
-              --run-id '${{ github.run_id }}' --run-attempt '${{ github.run_attempt }}' \
+              --run-id '${{ github.run_id }}' \
               --run-url '${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}' \
               --dataset "$DATASET" \
               --source-revision '${{ needs.bundle.outputs.pccl_revision }}' \

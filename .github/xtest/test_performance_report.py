@@ -239,6 +239,7 @@ class PerformanceReportTests(unittest.TestCase):
                     ".github/workflows/pccl-daily-full.yml").read_text()
         step = workflow.split("      - id: performance-report\n", 1)[1].split(
             "      - id: performance-upload\n", 1)[0]
+        self.assertNotIn("--run-attempt", step)
         script = step.split("        run: |\n", 1)[1]
         script = "\n".join(line[10:] for line in script.splitlines())
         script = re.sub(r"\$\{\{.*?\}\}", "123", script)
