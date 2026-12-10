@@ -430,23 +430,24 @@ class DailySmokeTests(unittest.TestCase):
         self.assertNotIn('icn-rack=', text)
         self.assertNotIn('t-head/ci-infra/cluster-run@feat/rack-node-allocation', text)
 
-    def test_artifact_upload_dispatches_full_without_blocking_transfer(self):
+    def test_experiment_dispatches_only_smoke_without_release_transfer(self):
         text = FULL_WORKFLOW.read_text()
         build = ARTIFACT_WORKFLOW.read_text()
         build_block = build.split('\n  build:\n', 1)[1].split('\n  upload:\n', 1)[0]
-        dispatch = build_block.split('name: Start full test for this bundle', 1)[1]
+        dispatch = build_block.split('name: Start dual-platform smoke for this bundle', 1)[1]
         self.assertIn("- cron: '0 11 * * *'", build)
         self.assertLess(build_block.index('id: for-test-artifact'),
-                        build_block.index('name: Start full test for this bundle'))
+                        build_block.index('name: Start dual-platform smoke for this bundle'))
         self.assertIn("matrix.bundle_name != '' && steps.for-test-artifact.outcome == 'success'", dispatch)
-        self.assertIn('continue-on-error: true', dispatch)
+        self.assertIn('refs/heads/experiment/hpn-apt-daily-smoke', dispatch)
         self.assertIn('steps.for-test-artifact.outputs.artifact-id', dispatch)
         self.assertIn("workflow_id: 'pccl-daily-full.yml'", dispatch)
         self.assertIn('createWorkflowDispatch', dispatch)
-        self.assertIn("dataset: 'full'", dispatch)
-        self.assertIn("allowed_nodes: '1,2,4'", dispatch)
-        self.assertIn("fridayNightly ? '2880' : '1440'", dispatch)
-        self.assertIn('needs: [prepare, build]', build.split('\n  upload:\n', 1)[1])
+        self.assertIn("dataset: 'smoke'", dispatch)
+        self.assertNotIn("dataset: 'full'", dispatch)
+        self.assertIn("allowed_nodes: '1,2'", dispatch)
+        self.assertIn("execution_timeout_minutes: '90'", dispatch)
+        self.assertIn('if: ${{ false }}', build.split('\n  upload:\n', 1)[1].split('\n  summary:\n', 1)[0])
         self.assertEqual(text.count('ALLOWED_NODES:'), 1)
         self.assertIn("ALLOWED_NODES: ${{ inputs.allowed_nodes || '1,2,4,8' }}", text)
         self.assertIn('allowed_nodes:', text)
