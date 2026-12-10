@@ -16,6 +16,11 @@ URL = ('https://zone-ci.oss-cn-hangzhou.aliyuncs.com/hpn-sdk/2.1.3/'
 MIRRORS = ('mirrors.tuna.tsinghua.edu.cn', 'mirrors.ustc.edu.cn', 'mirrors.aliyun.com')
 
 
+def mock_path(bin_directory):
+    inherited = os.environ.get('PATH')
+    return os.pathsep.join((str(bin_directory), inherited)) if inherited else str(bin_directory)
+
+
 class HpnSdkInstallTests(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()
@@ -42,7 +47,7 @@ class HpnSdkInstallTests(unittest.TestCase):
         self.temporary.cleanup()
 
     def run_install(self, url, extra_environment=None):
-        environment = dict(os.environ, PATH=str(self.bin) + os.pathsep + os.environ.get('PATH', ''),
+        environment = dict(os.environ, PATH=mock_path(self.bin),
                            HPN_SDK_URL=url, WGET_LOG=str(self.wget), INSTALL_LOG=str(self.install))
         environment.update(extra_environment or {})
         return subprocess.run(['/bin/bash', str(SCRIPT)], env=environment,
@@ -124,7 +129,7 @@ class WorkerAptTests(unittest.TestCase):
         self.deb822 = self.apt_dir / 'sources.list.d' / 'ubuntu.sources'
         self.deb822.parent.mkdir()
         self.deb822.write_text('original deb822 source\n')
-        self.environment = dict(os.environ, PATH=str(self.bin) + os.pathsep + os.environ.get('PATH', ''),
+        self.environment = dict(os.environ, PATH=mock_path(self.bin),
                                 TEST_APT_LOG=str(self.log), TEST_SETTINGS=str(self.settings))
         mock = self.bin / 'apt-get'
         mock.write_text(
