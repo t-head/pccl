@@ -765,6 +765,66 @@ class CsvRunnerTests(unittest.TestCase):
                 if not safe:
                     self.assertIn('Remote process cleanup not confirmed', rows[-1]['error'])
 
+    def test_cancel_between_multinode_cases_recovers_last_executed_case(self):
+        hostfile = self.root / 'hosts.cfg'
+        hostfile.write_text('worker-a\nworker-b\n')
+        run_case = run_cases.run_case
+
+        def cancel_after_case(*args):
+            row = run_case(*args)
+            signal.raise_signal(signal.SIGTERM)
+            return row
+
+        inputs = self.inputs([{'cmd': 'true'}, {'cmd': 'true'}, {'cmd': 'true'}], nodes=2)
+        with mock.patch.object(run_cases, 'run_case', side_effect=cancel_after_case) as execute, \
+                mock.patch.object(run_cases, '_recover_multinode', return_value=True) as recover:
+            rows = self.execute(inputs, hostfile)
+        root = self.root / 'output-1'
+        execute.assert_called_once()
+        recover.assert_called_once()
+        self.assertIs(recover.call_args.args[0], inputs['cases'][0])
+        self.assertEqual([row['status'] for row in rows], ['CANCELLED', 'NOT_RUN', 'NOT_RUN'])
+        self.assertEqual(json.loads((root / 'plan/suite/case_0/result.json').read_text()), rows[0])
+        self.assertEqual(json.loads((root / 'summary.json').read_text())['counts'],
+                         {'CANCELLED': 1, 'NOT_RUN': 2})
+        with (root / 'results.csv').open() as stream:
+            self.assertEqual([row['status'] for row in csv.DictReader(stream)],
+                             ['CANCELLED', 'NOT_RUN', 'NOT_RUN'])
+
+    def test_signal_handlers_stay_installed_during_late_multinode_recovery(self):
+        hostfile = self.root / 'hosts.cfg'
+        hostfile.write_text('worker-a\nworker-b\n')
+        write_summary = run_cases._write_summary
+        previous = mock.Mock()
+        delivered = False
+
+        def cancel_after_summary(*args):
+            nonlocal delivered
+            write_summary(*args)
+            if not delivered:
+                delivered = True
+                signal.raise_signal(signal.SIGTERM)
+
+        def recover_with_second_signal(*args):
+            signal.raise_signal(signal.SIGINT)
+            return True
+
+        old_int = signal.signal(signal.SIGINT, previous)
+        try:
+            with mock.patch.object(run_cases, '_write_summary', side_effect=cancel_after_summary) as publish, \
+                    mock.patch.object(run_cases, '_recover_multinode', side_effect=recover_with_second_signal) as recover:
+                rows = self.execute(self.inputs([{'cmd': 'true'}], nodes=2), hostfile)
+            self.assertIs(signal.getsignal(signal.SIGINT), previous)
+        finally:
+            signal.signal(signal.SIGINT, old_int)
+        previous.assert_not_called()
+        recover.assert_called_once()
+        self.assertEqual(publish.call_count, 2)
+        self.assertEqual(rows[0]['status'], 'CANCELLED')
+        root = self.root / 'output-1'
+        self.assertEqual(json.loads((root / 'plan/suite/case_0/result.json').read_text()), rows[0])
+        self.assertEqual(json.loads((root / 'summary.json').read_text())['counts'], {'CANCELLED': 1})
+
     def test_multinode_recovery_failure_stops_remaining_cases(self):
         hostfile = self.root / 'hosts.cfg'
         hostfile.write_text('worker-a\nworker-b\n')
