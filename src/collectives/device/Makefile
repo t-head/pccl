@@ -40,8 +40,6 @@ HGFLAGS += -Xllvm -ppu-disable-complexsync-cum=true
 ifeq ($(KEEP), 1)
   HGFLAGS += -keep -keep-dir=$(OBJDIR)/
   HGLDFLAGS += -keep -keep-dir=$(OBJDIR)/
-else
-  HGFLAGS += --hgfatbinary-options -compress-all
 endif
 
 all: $(STATICLIB)
@@ -144,7 +142,7 @@ $(DEVOBJ) : $(LIBOBJ)
 	@printf "Compiling devlink.o\n"
 	mkdir -p `dirname $@`
 	# ld -r $^ -o $@
-	$(HGCC) -dlink -Xcompiler -fPIC $(DEVLINK_FLAGS) $(HGLDFLAGS) $(OKI_DEV_LIB) $^ -o $@
+	$(HGCC) -dlink -Xcompiler -fPIC $(HGLDFLAGS) $(DEVLINK_FLAGS) $(OKI_DEV_LIB) $^ -o $@
 
 clean:
 	rm -f $(LIBOBJ) $(DEVOBJ) $(DEPFILES) $(DEPENDFILES) $(RULESFILE) $(STATICLIB)
