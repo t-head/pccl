@@ -1683,19 +1683,21 @@ static ncclCollChannelLayout ncclComputeCollChannelLayout(
 }
 
 // Ring AllGather and ReduceScatter pass a channel's slice directly to the LL128 primitive.
-// Within one FIFO chunk, each warp processes one protocol grain per loop iteration.
+// Round the fair share to a complete LL128 payload grain within a FIFO chunk.
 static void alignSingleLl128RingLayout(const ncclTaskColl* task, size_t eltSize, size_t trafficPerByte,
                                       int channelBudget, int fifoStepBytes, ncclCollChannelLayout& layout) {
   const size_t elemsPerChunk = ll128PayloadBytes(fifoStepBytes) / eltSize;
   if (channelBudget <= 0 || task->count > size_t(channelBudget) * elemsPerChunk) return;
 
-  // Keep the traffic-based layout unless rounding the fair share saves a loop on the busiest channel.
-  const size_t elemsPerRound = size_t(task->nThreads / WARP_SIZE) * ncclProtoGrainSize(NCCL_PROTO_LL128) / eltSize;
-  const size_t targetCount = ROUNDUP(DIVUP(task->count, size_t(channelBudget)), elemsPerRound);
-  if (targetCount > elemsPerChunk || std::max({layout.countLo, layout.countMid, layout.countHi}) <= targetCount) return;
+  // Each rank must derive the same channel boundaries from the protocol grain.
+  const size_t grainElems = ncclProtoGrainSize(NCCL_PROTO_LL128) / eltSize;
+  const size_t targetGrains = DIVUP(DIVUP(task->count, size_t(channelBudget)), grainElems);
+  const size_t targetCount = targetGrains * grainElems;
+  const size_t busiestCount = std::max({layout.countLo, layout.countMid, layout.countHi});
+  if (targetCount > elemsPerChunk || DIVUP(busiestCount, grainElems) <= targetGrains) return;
 
-  const size_t trafficPerRound = elemsPerRound * eltSize * trafficPerByte;
-  layout = ncclComputeCollChannelLayout(task->count, elemsPerRound, trafficPerRound,
+  const size_t trafficPerGrain = grainElems * eltSize * trafficPerByte;
+  layout = ncclComputeCollChannelLayout(task->count, grainElems, trafficPerGrain,
       targetCount * eltSize * trafficPerByte, 0, 0, channelBudget);
 }
 
