@@ -462,7 +462,9 @@ static void addWorkBatchToPlan(
       if (pcclParamP2pEpochEnable()) newBatch |= chan->wipBatch.p2pEpoch != p2pEpoch;
       // We only allow NCCL_MAX_DEV_WORK_P2P_PER_BATCH ops per batch.
       newBatch |= chan->wipBatch.nP2ps == NCCL_MAX_DEV_WORK_P2P_PER_BATCH;
-      newBatch |= chan->wipBatch.nP2ps >= maxP2pWorkPerBatch && chan->wipBatch.p2pRounds[chan->wipBatch.nP2ps - 1] != 0;
+      // Enforce the stricter cap between the existing batch and the incoming work so small rounds cannot merge into a capped batch.
+      int batchMaxP2pWork = std::min(chan->wipBatch.maxP2pWorkPerBatch, maxP2pWorkPerBatch);
+      newBatch |= chan->wipBatch.nP2ps >= batchMaxP2pWork && chan->wipBatch.p2pRounds[chan->wipBatch.nP2ps - 1] != 0;
 
       for (int i = 0; i < chan->wipBatch.nP2ps; i++) {
         // Do not allow the same round twice in the same batch.
@@ -506,6 +508,7 @@ static void addWorkBatchToPlan(
       // a new batch
       chan->wipBatch.workBytes = 0;
       chan->wipBatch.nP2ps = 0;
+      chan->wipBatch.maxP2pWorkPerBatch = NCCL_MAX_DEV_WORK_P2P_PER_BATCH;
       // We don't count extension batches since this is used to derive a proxyOpCount,
       // and we want all ops which are fused together to have the same value.
       chan->nWorkBatchesP2p += (workType == ncclDevWorkTypeP2p ? 1 : 0);
@@ -519,6 +522,7 @@ static void addWorkBatchToPlan(
     // of the same round since they would use the same connections.
     chan->wipBatch.p2pRounds[chan->wipBatch.nP2ps++] = p2pRound;
     chan->wipBatch.p2pEpoch = p2pEpoch;
+    chan->wipBatch.maxP2pWorkPerBatch = std::min(chan->wipBatch.maxP2pWorkPerBatch, maxP2pWorkPerBatch);
   }
 }
 
@@ -1442,19 +1446,46 @@ static int getP2pSwitchMaxWorkPerBatch(ncclComm_t comm, ssize_t maxPeerBytes) {
   return 1;
 }
 
-static size_t getP2pChunkSize(ncclComm_t comm, size_t totalSize, int minChannels, int maxChannels, size_t minSize, size_t maxSize, int *nChannelsPtr) {
+static size_t getP2pChunkSize(ncclComm_t comm, size_t totalSize, int minChannels, int maxChannels, size_t minSize, size_t maxSize, int *nChannelsPtr,
+                              bool isGatherScatter = false) {
+  // The caller passes -1 for a missing send or receive (SIZE_MAX); return 0 channels to avoid overflow and false full-channel capping, and 1 channel for 0-byte sync.
+  if (totalSize == 0 || totalSize == SIZE_MAX) {
+    *nChannelsPtr = (totalSize == 0) ? 1 : 0;
+    return minSize;
+  }
+
   size_t size = std::max(minSize, DIVUP(totalSize, minChannels));
   int nChannels = minChannels;
   while (size > maxSize && nChannels <= maxChannels/2) {
     nChannels *= 2;
     size = DIVUP(totalSize, nChannels);
   }
-  ALIGN_SIZE(size, minSize);
+
+  // Share the 512 B fine alignment granularity with autoTiling, capped at minSize for small buffers.
+  constexpr size_t kSwitchP2pFineAlign = 512;
+  const size_t fineAlign = std::min(minSize, kSwitchP2pFineAlign);
+  const bool switchOpt = pcclEnableGlobalIcnP2pThroughSwitchOpt(comm);
+  if (switchOpt && isGatherScatter) {
+    // Clamp to channels actually needed at minSize so small Gather/Scatter transfers avoid over-allocating channels.
+    const size_t maxUsedChannels = DIVUP(totalSize, minSize);
+    if (maxUsedChannels < (size_t)nChannels) nChannels = (int)maxUsedChannels;
+    if (nChannels > 1 && (nChannels & 1)) {
+      // Keep an even channel count (>1) to avoid uneven channel distribution, then re-expand if chunks exceed maxSize.
+      nChannels -= 1;
+      size = std::max(minSize, DIVUP(totalSize, nChannels));
+      while (size > maxSize && nChannels <= maxChannels/2) {
+        nChannels *= 2;
+        size = DIVUP(totalSize, nChannels);
+      }
+    }
+    ALIGN_SIZE(size, fineAlign);
+  } else {
+    ALIGN_SIZE(size, minSize);
+  }
+
   const int channelsPerPeer = *nChannelsPtr;
   *nChannelsPtr = nChannels;
-  // The caller passes -1 for a missing send or receive, which becomes SIZE_MAX here.
-  if (!pcclEnableGlobalIcnP2pThroughSwitchOpt(comm) || nChannels >= channelsPerPeer ||
-      totalSize == 0 || totalSize == SIZE_MAX) return size;
+  if (!switchOpt || nChannels >= channelsPerPeer) return size;
 
   const int64_t threshold = pcclParamP2pSwitchSerialThreshold();
   if (threshold <= 0) return size;
@@ -1469,7 +1500,7 @@ static size_t getP2pChunkSize(ncclComm_t comm, size_t totalSize, int minChannels
     if (totalSize < 4_MB * channelsPerPeer) return size;
 
     const size_t sizePerChannel = DIVUP(totalSize, channelsPerPeer);
-    tileSize = ROUNDUP(sizePerChannel, size_t(512));
+    tileSize = ROUNDUP(sizePerChannel, fineAlign);
     if (totalSize < 8_MB * channelsPerPeer) {
       // In the middle range, serial and transport-step alignment must also leave every channel occupied.
       const size_t interval = size_t(threshold) * comm->nRanks;
@@ -1484,8 +1515,13 @@ static size_t getP2pChunkSize(ncclComm_t comm, size_t totalSize, int minChannels
     size_t interval = size_t(threshold) * comm->nRanks;
     if (comm->nRanks > 8) interval *= factor == -2 ? 8 : std::max<int64_t>(1, factor);
     if (interval == 0 || sizePerChannel < interval) return size;
-    tileSize = ROUNDUP(sizePerChannel, interval);
-    ALIGN_SIZE(tileSize, minSize);
+    if (isGatherScatter) {
+      // Unidirectional Gather/Scatter skips serial-interval coarse alignment to avoid tail-channel skew on large messages.
+      tileSize = ROUNDUP(sizePerChannel, fineAlign);
+    } else {
+      tileSize = ROUNDUP(sizePerChannel, interval);
+      ALIGN_SIZE(tileSize, minSize);
+    }
     checkSize = tileSize;
   }
   const size_t channelsNeeded = DIVUP(totalSize, checkSize);
@@ -1495,7 +1531,7 @@ static size_t getP2pChunkSize(ncclComm_t comm, size_t totalSize, int minChannels
 }
 
 static ncclResult_t scheduleP2pTasksToPlan(ncclComm_t comm, int* p2pEpoch, int* p2pRound,
-                                           bool pureAlltoallGroup,
+                                           bool pureAlltoallGroup, bool bidirectionalGroup,
                                            struct ncclKernelPlan* plan, struct ncclKernelPlanBudget* budget) {
   struct ncclKernelPlanner* planner = &comm->planner;
   int nRanks = comm->nRanks;
@@ -1547,8 +1583,13 @@ static ncclResult_t scheduleP2pTasksToPlan(ncclComm_t comm, int* p2pEpoch, int* 
       if (send != NULL) totSendBytes = send->bytes;
       if (recv != NULL) totRecvBytes = recv->bytes;
       int nChannelsSend = comm->p2pnChannelsPerPeer, nChannelsRecv = comm->p2pnChannelsPerPeer;
-      ssize_t sendChunkSize = getP2pChunkSize(comm, totSendBytes, nChannelsMin, nChannelsMax, stepSize, SENDRECV_SLICEFACTOR*stepSize, &nChannelsSend);
-      ssize_t recvChunkSize = getP2pChunkSize(comm, totRecvBytes, nChannelsMin, nChannelsMax, stepSize, SENDRECV_SLICEFACTOR*stepSize, &nChannelsRecv);
+      // Gate switch channel/alignment tuning per task so mixed groups keep matching send/recv partitioning.
+      const bool isSendGatherScatter = send != NULL &&
+          (send->collAPI == ncclFuncGather || send->collAPI == ncclFuncScatter);
+      const bool isRecvGatherScatter = recv != NULL &&
+          (recv->collAPI == ncclFuncGather || recv->collAPI == ncclFuncScatter);
+      ssize_t sendChunkSize = getP2pChunkSize(comm, totSendBytes, nChannelsMin, nChannelsMax, stepSize, SENDRECV_SLICEFACTOR*stepSize, &nChannelsSend, isSendGatherScatter);
+      ssize_t recvChunkSize = getP2pChunkSize(comm, totRecvBytes, nChannelsMin, nChannelsMax, stepSize, SENDRECV_SLICEFACTOR*stepSize, &nChannelsRecv, isRecvGatherScatter);
       int nChannels[2] = {recv ? nChannelsRecv : 0, send ? nChannelsSend : 0};
       int concurrentTasks[2] = {0, 0};
       if (comm->ncclNet->setNetAttr) {
@@ -1608,9 +1649,13 @@ static ncclResult_t scheduleP2pTasksToPlan(ncclComm_t comm, int* p2pEpoch, int* 
           int maxP2pWorkPerBatch = NCCL_MAX_DEV_WORK_P2P_PER_BATCH;
           if (pcclEnableGlobalIcnP2pThroughSwitchOpt(comm) &&
               (nChannelsRecv == comm->p2pnChannelsPerPeer || nChannelsSend == comm->p2pnChannelsPerPeer)) {
-            // Only native AllToAll has communicator-wide symmetric peer sizes.
-            maxP2pWorkPerBatch = pureAlltoallGroup ?
-                getP2pSwitchMaxWorkPerBatch(comm, std::max(totSendBytes, totRecvBytes)) : 1;
+            if (pureAlltoallGroup) {
+              // Only native AllToAll has communicator-wide symmetric peer sizes.
+              maxP2pWorkPerBatch = getP2pSwitchMaxWorkPerBatch(comm, std::max(totSendBytes, totRecvBytes));
+            } else if (bidirectionalGroup) {
+              // Cap bidirectional non-AllToAll groups to 1 work/batch; unidirectional Gather/Scatter keeps the default batch limit.
+              maxP2pWorkPerBatch = 1;
+            }
           }
           NCCLCHECK(addP2pToPlan(comm, plan, protocol, funcIndex, *p2pRound, *p2pEpoch, channelId,
                 sendRank, send ? ((char*)(send->buff)) + sendOffset : NULL, sendBytes,
@@ -1883,6 +1928,20 @@ ncclResult_t ncclLaunchPrepare(ncclComm_t comm) {
     int p2pEpoch = 0, p2pRound = 0;
     // All p2p tasks came from Alltoall, so every rank picks the same batch limit.
     bool pureAlltoallGroup = planner->nTasksP2p == planner->nTasksP2pAlltoall;
+    // Classify bidirectional traffic once before the plan loop so budget splits keep uniform batching.
+    bool bidirectionalGroup = false;
+    if (planner->nTasksP2p != 0 && !pureAlltoallGroup && pcclEnableGlobalIcnP2pThroughSwitchOpt(comm)) {
+      bool hasSendPeer = false, hasRecvPeer = false;
+      for (int r = 0; r < comm->nRanks; r++) {
+        if (r == comm->rank) continue;
+        if (!ncclIntruQueueEmpty(&planner->peers[r].sendQueue)) hasSendPeer = true;
+        if (!ncclIntruQueueEmpty(&planner->peers[r].recvQueue)) hasRecvPeer = true;
+        if (hasSendPeer && hasRecvPeer) {
+          bidirectionalGroup = true;
+          break;
+        }
+      }
+    }
     do {
       struct ncclKernelPlan* plan = ncclMemoryPoolAlloc<struct ncclKernelPlan>(&comm->memPool_ncclKernelPlan, &comm->memPermanent);
       plan->comm = comm;
@@ -1956,7 +2015,7 @@ ncclResult_t ncclLaunchPrepare(ncclComm_t comm) {
             NCCLCHECKGOTO(scheduleCollTasksToPlan(comm, plan, &budget), result, failure);
           }
           if (planner->nTasksColl == 0 && planner->nTasksP2p != 0) {
-            NCCLCHECKGOTO(scheduleP2pTasksToPlan(comm, &p2pEpoch, &p2pRound, pureAlltoallGroup, plan, &budget), result, failure);
+            NCCLCHECKGOTO(scheduleP2pTasksToPlan(comm, &p2pEpoch, &p2pRound, pureAlltoallGroup, bidirectionalGroup, plan, &budget), result, failure);
           }
         }
 
