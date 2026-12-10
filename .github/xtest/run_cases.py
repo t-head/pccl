@@ -870,6 +870,7 @@ def run_all(inputs, test_root, binary_dir, output, hostfile=None, base_environme
 
     previous = {sig: signal.signal(sig, cancel) for sig in (signal.SIGINT, signal.SIGTERM)}
     rows = []
+    last_executed = None
     ordered = sorted(enumerate(inputs["cases"]),
                      key=lambda item: (item[1]["plan"], item[1]["suite"], item[0]))
     try:
@@ -879,6 +880,7 @@ def run_all(inputs, test_root, binary_dir, output, hostfile=None, base_environme
                 continue
             row = run_case(case, runtime, interrupted)
             rows.append(row)
+            last_executed = case, row
             print(f'[{len(rows)}/{len(inputs["cases"])}] '
                   f'{case["plan"]}/{case["suite"]}/{case["name"]}: {row["status"]}', flush=True)
             if row["status"] != "PASSED":
@@ -899,25 +901,24 @@ def run_all(inputs, test_root, binary_dir, output, hostfile=None, base_environme
         if len(rows) != len(inputs["cases"]) or actual != expected:
             raise ValueError("Execution count does not match the selected Cases")
         _write_summary(output, rows)
+        # Trailing NOT_RUN rows are not launch attempts. Keep handling signals
+        # until recovery and publication for the last executed Case finish.
+        if last_executed is not None and interrupted[0] is not None:
+            final_case, last = last_executed
+            # Non-passing multi-node Cases already went through recovery inside the loop.
+            needs_recovery = last["status"] == "PASSED" and final_case["suite_spec"]["nodes"] > 1
+            if _mark_cancelled(last, interrupted[0]):
+                if needs_recovery:
+                    try:
+                        if not _recover_multinode(final_case, runtime, last):
+                            last["error"] += "; Remote process cleanup not confirmed (see recovery.json)"
+                    except (OSError, ValueError, subprocess.SubprocessError) as error:
+                        last["error"] += f"; Remote process cleanup not confirmed: {error}"
+                _write_json(output / last["plan"] / last["suite"] / last["name"] / "result.json", last)
+                _write_summary(output, rows)
     finally:
         for sig, handler in previous.items():
             signal.signal(sig, handler)
-    # Close the run-level window (e.g. SIGTERM during final summary write).
-    # Signals after handler restoration are handled by the caller, not swallowed.
-    if rows and interrupted[0] is not None and rows[-1]["status"] not in ("NOT_RUN", "CANCELLED"):
-        last = rows[-1]
-        final_case = ordered[-1][1]
-        # Failed multi-node Cases already went through recovery inside the loop.
-        needs_recovery = last["status"] == "PASSED" and final_case["suite_spec"]["nodes"] > 1
-        _mark_cancelled(last, interrupted[0])
-        if needs_recovery:
-            try:
-                if not _recover_multinode(final_case, runtime, last):
-                    last["error"] += "; Remote process cleanup not confirmed (see recovery.json)"
-            except (OSError, ValueError, subprocess.SubprocessError) as error:
-                last["error"] += f"; Remote process cleanup not confirmed: {error}"
-        _write_json(output / last["plan"] / last["suite"] / last["name"] / "result.json", last)
-        _write_summary(output, rows)
     return rows
 
 
