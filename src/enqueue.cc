@@ -1396,58 +1396,36 @@ static ncclResult_t addP2pToPlan(
   return ncclSuccess;
 }
 
-PCCL_PARAM(P2pSwitchSerialThreshold, "P2P_SWITCH_SERIAL_THRESHOLD", 65536);
+static constexpr int64_t kDefaultP2pSwitchSerialThreshold = 65536;
+PCCL_PARAM(P2pSwitchSerialThreshold, "P2P_SWITCH_SERIAL_THRESHOLD", kDefaultP2pSwitchSerialThreshold);
 PCCL_PARAM(P2pSwitchSerialFactor, "P2P_SWITCH_SERIAL_FACTOR", -2);
 PCCL_PARAM(P2pSwitchMaxWorkPerBatch, "P2P_SWITCH_MAX_WORK_PER_BATCH", -2);
 
-struct P2pSwitchAutoConfig {
-  int nRanks;
-  size_t minPeerBytes;
-  size_t maxPeerBytes;
-  int serialFactor;       // -1 keeps the old factor of 8
-  int maxWorkPerBatch;    // -1 keeps the old limit of 1
-};
-
-static constexpr P2pSwitchAutoConfig p2pSwitchAutoConfigs[] = {
-  // nRanks, minPeerBytes, maxPeerBytes, serialFactor, maxWorkPerBatch
-  {16,  64_MB, 128_MB,  2, 2},
-  {32,  64_MB, 128_MB,  2, 2},
-  {32, 256_MB, 256_MB, -1, 2},
-  {64,  64_MB,  64_MB,  1, 2},
-  {64, 128_MB, 256_MB,  2, 2},
-};
-
-static const P2pSwitchAutoConfig* getP2pSwitchAutoConfig(
-    ncclComm_t comm, size_t peerBytes) {
-  for (const P2pSwitchAutoConfig& config : p2pSwitchAutoConfigs) {
-    if (comm->nRanks == config.nRanks &&
-        peerBytes >= config.minPeerBytes && peerBytes <= config.maxPeerBytes) {
-      return &config;
-    }
-  }
-  return nullptr;
-}
-
-static size_t getP2pSwitchSerialFactor(ncclComm_t comm, size_t peerBytes) {
-  const int64_t configuredFactor = pcclParamP2pSwitchSerialFactor();
-  if (configuredFactor == -2) {
-    const P2pSwitchAutoConfig* config = getP2pSwitchAutoConfig(comm, peerBytes);
-    return config == nullptr || config->serialFactor == -1 ?
-        8 : static_cast<size_t>(config->serialFactor);
-  }
-  return static_cast<size_t>(std::max<int64_t>(1, configuredFactor));
-}
-
 static int getP2pSwitchMaxWorkPerBatch(ncclComm_t comm, ssize_t maxPeerBytes) {
   const int64_t configuredMaxWorks = pcclParamP2pSwitchMaxWorkPerBatch();
-  if (configuredMaxWorks == -2) {
-    const P2pSwitchAutoConfig* config = maxPeerBytes < 0 ? nullptr :
-        getP2pSwitchAutoConfig(comm, static_cast<size_t>(maxPeerBytes));
-    return config == nullptr || config->maxWorkPerBatch == -1 ?
-        1 : config->maxWorkPerBatch;
+  if (configuredMaxWorks != -2) {
+    return static_cast<int>(std::max<int64_t>(1, std::min<int64_t>(
+        NCCL_MAX_DEV_WORK_P2P_PER_BATCH, configuredMaxWorks)));
   }
-  return static_cast<int>(std::max<int64_t>(1, std::min<int64_t>(
-      NCCL_MAX_DEV_WORK_P2P_PER_BATCH, configuredMaxWorks)));
+  struct BatchConfig {
+    int nRanks;
+    ssize_t minPeerBytes, maxPeerBytes;
+    int maxWorks;
+  };
+  static constexpr BatchConfig configs[] = {
+    {16,  64_MB, 128_MB, 2},
+    {32,  64_MB, 128_MB, 2},
+    {32, 256_MB, 256_MB, 2},
+    {64,  64_MB,  64_MB, 2},
+    {64, 128_MB, 256_MB, 2},
+  };
+  for (const BatchConfig& config : configs) {
+    if (comm->nRanks == config.nRanks &&
+        config.minPeerBytes <= maxPeerBytes && maxPeerBytes <= config.maxPeerBytes) {
+      return config.maxWorks;
+    }
+  }
+  return 1;
 }
 
 static size_t getP2pChunkSize(ncclComm_t comm, size_t totalSize, int minChannels, int maxChannels, size_t minSize, size_t maxSize, int *nChannelsPtr) {
@@ -1458,23 +1436,48 @@ static size_t getP2pChunkSize(ncclComm_t comm, size_t totalSize, int minChannels
     size = DIVUP(totalSize, nChannels);
   }
   ALIGN_SIZE(size, minSize);
-  if (pcclEnableGlobalIcnP2pThroughSwitchOpt(comm)) {
-    // switch topo: try to use all channels per peer for large size greater than threshold (per channel)
-    size_t serialFactor = comm->nRanks > 8 ? getP2pSwitchSerialFactor(comm, totalSize) : 1;
-    size_t thresholdSize = pcclParamP2pSwitchSerialThreshold() * comm->nRanks * serialFactor;
-    size_t tileSize = DIVUP(totalSize, *nChannelsPtr);
-    if (tileSize >= thresholdSize && nChannels < (*nChannelsPtr)) {
-      ALIGN_SIZE(tileSize, thresholdSize);
-      ALIGN_SIZE(tileSize, minSize);
-      int nChannelsTile = DIVUP(totalSize, tileSize);
-      if (nChannelsTile == (*nChannelsPtr)) {
-        nChannels = nChannelsTile;
-        size = tileSize;
-      }
-    }
-  }
+  const int channelsPerPeer = *nChannelsPtr;
   *nChannelsPtr = nChannels;
-  return size;
+  // The caller passes -1 for a missing send or receive, which becomes SIZE_MAX here.
+  if (!pcclEnableGlobalIcnP2pThroughSwitchOpt(comm) || nChannels >= channelsPerPeer ||
+      totalSize == 0 || totalSize == SIZE_MAX) return size;
+
+  const int64_t threshold = pcclParamP2pSwitchSerialThreshold();
+  if (threshold <= 0) return size;
+
+  const int64_t factor = pcclParamP2pSwitchSerialFactor();
+  // Large automatic tiles skip serial alignment, so require the default serial threshold and factor.
+  const bool autoTiling =
+      comm->nRanks > 8 && factor == -2 && threshold == kDefaultP2pSwitchSerialThreshold;
+
+  size_t checkSize, tileSize;
+  if (autoTiling) {
+    if (totalSize < 4_MB * channelsPerPeer) return size;
+
+    const size_t sizePerChannel = DIVUP(totalSize, channelsPerPeer);
+    tileSize = ROUNDUP(sizePerChannel, size_t(512));
+    if (totalSize < 8_MB * channelsPerPeer) {
+      // In the middle range, serial and transport-step alignment must also leave every channel occupied.
+      const size_t interval = size_t(threshold) * comm->nRanks;
+      if (interval == 0 || sizePerChannel < interval) return size;
+      checkSize = ROUNDUP(sizePerChannel, interval);
+      ALIGN_SIZE(checkSize, minSize);
+    } else {
+      checkSize = tileSize;
+    }
+  } else {
+    const size_t sizePerChannel = DIVUP(totalSize, channelsPerPeer);
+    size_t interval = size_t(threshold) * comm->nRanks;
+    if (comm->nRanks > 8) interval *= factor == -2 ? 8 : std::max<int64_t>(1, factor);
+    if (interval == 0 || sizePerChannel < interval) return size;
+    tileSize = ROUNDUP(sizePerChannel, interval);
+    ALIGN_SIZE(tileSize, minSize);
+    checkSize = tileSize;
+  }
+  const size_t channelsNeeded = DIVUP(totalSize, checkSize);
+  if (channelsNeeded != size_t(channelsPerPeer)) return size;
+  *nChannelsPtr = channelsPerPeer;
+  return tileSize;
 }
 
 static ncclResult_t scheduleP2pTasksToPlan(ncclComm_t comm, int* p2pEpoch, int* p2pRound,
