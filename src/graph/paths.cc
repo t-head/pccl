@@ -42,6 +42,7 @@ NCCL_PARAM(NvbDisable, "NVB_DISABLE", 0);
 static ncclResult_t ncclTopoSetPaths(struct ncclTopoNode* baseNode, struct ncclTopoSystem* system) {
   if (baseNode->paths[baseNode->type] == NULL) {
     NCCLCHECK(ncclCalloc(baseNode->paths+baseNode->type, system->nodes[baseNode->type].count));
+    for (int i = 0; i < system->nodes[baseNode->type].count; i++) baseNode->paths[baseNode->type][i].type = PATH_DIS;
     NCCLCHECK(ncclCalloc(baseNode->npaths+baseNode->type, system->nodes[baseNode->type].count));
   }
 
@@ -80,6 +81,8 @@ static ncclResult_t ncclTopoSetPaths(struct ncclTopoNode* baseNode, struct ncclT
         struct ncclTopoNode* remNode = link->remNode;
         if (remNode->paths[baseNode->type] == NULL) {
           NCCLCHECK(ncclCalloc(remNode->paths+baseNode->type, system->nodes[baseNode->type].count));
+          for (int i = 0; i < system->nodes[baseNode->type].count; i++)
+            remNode->paths[baseNode->type][i].type = PATH_DIS;
           NCCLCHECK(ncclCalloc(remNode->npaths+baseNode->type, system->nodes[baseNode->type].count));
         }
         int *remNpaths;
@@ -658,7 +661,7 @@ ncclResult_t ncclTopoComputePaths(struct ncclTopoSystem* system, ncclComm_t comm
         NCCLCHECK(ncclTransports[TRANSPORT_SHM]->canConnect(&shm, comm, system, NULL, srcInfo, dstInfo));
         if (shm == 0) {
           // Mark this peer as inaccessible. We'll trim it later.
-          system->nodes[GPU].nodes[p].paths[GPU][g].count = 0;
+          system->nodes[GPU].nodes[p].paths[GPU][g].type = PATH_NET;
         }
       }
     }
@@ -733,7 +736,7 @@ ncclResult_t ncclTopoTrimSystem(struct ncclTopoSystem* system, ncclComm_t comm) 
     ids[g] = gpu->id;
     for (int p=0; p<g; p++) {
       struct ncclTopoLinkList* path = gpu->paths[GPU] + p;
-      if (path->count > 0) {
+      if (path->type < PATH_NET) {
         domains[g] = std::min(domains[g], domains[p]);
         pathLevel = std::max(pathLevel, path->type);
       }
