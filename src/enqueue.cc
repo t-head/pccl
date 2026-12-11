@@ -181,8 +181,12 @@ ncclResult_t dumpCollWork(char* lineBuff, struct ncclDevWorkColl* work, uint16_t
   offset += sprintf(lineBuff + offset, "work nWarps:%d ", work->nWarps);
   offset += sprintf(lineBuff + offset, "sendRegUsed:%d, recvRegUsed:%d sendbuff %p recvbuff %p ",
     work->sendRegUsed, work->recvRegUsed, work->sendbuff, work->recvbuff);
-  offset += sprintf(lineBuff + offset, "coll, count:%ld, lastChunkSize:%ld, root:%d, startChannelId:%d, nChannels:%d, commNChannels:%d, ",
-    work->count, work->lastChunkSize, work->root, work->startChannelId, work->nChannels, work->commNChannels);
+  offset += sprintf(lineBuff + offset, "coll, countLo:%zu, countMid:%zu, countHi:%zu, chunkGrainsLo/Mid/Hi:%u/%u/%u, root:%u, channelLo:%u, channelHi:%u, ",
+    work->cbd.countLo,
+    work->cbd.countMid, work->cbd.countHi,
+    unsigned(work->cbd.chunkGrainsLo),
+    unsigned(work->cbd.chunkGrainsMid),
+    unsigned(work->cbd.chunkGrainsHi), work->root, work->channelLo, work->channelHi);
   offset += sprintf(lineBuff + offset, "\n");
   return ncclSuccess;
 }
@@ -320,7 +324,7 @@ ncclResult_t ncclTasksRegAndEnqueue(ncclComm_t comm) {
       }
     }
 
-    // Common standard-kernel metadata is independent of plan channel assignment.
+    // Standard kernel metadata is shared by every channel and CBD region.
     // External kernels build their parameters directly from task below.
     if (!task->isExtKernel) {
       devWork.sendbuff = (void*)task->sendbuff;
@@ -331,11 +335,12 @@ ncclResult_t ncclTasksRegAndEnqueue(ncclComm_t comm) {
       devWork.recvbuffRmtAddrs = task->recvbuffRmtAddrs;
       devWork.root = task->root;
       devWork.profilerEnabled = ncclProfilerPluginLoaded() && (task->eActivationMask & ncclProfileKernelCh);
-      devWork.comm = comm->devComm;
-      devWork.count = (ssize_t)task->count;
       devWork.nWarps = task->nThreads / WARP_SIZE;
       devWork.redOpArgIsPtr = task->opDev.scalarArgIsPtr;
       devWork.redOpArg = task->opDev.scalarArg;
+#ifdef NO_TSM
+      devWork.comm = comm->devComm;
+#endif
     }
 
     workNode = ncclMemoryStackAllocInlineArray<ncclWorkList, ncclDevWorkColl>(&comm->memScoped, 1);
@@ -610,7 +615,6 @@ namespace {
 ncclResult_t ncclLaunchFinish(ncclComm_t comm) {
   ncclResult_t result = ncclSuccess;
   struct ncclKernelPlanner* planner = &(comm->planner);
-  planner->collBytesTotal = 0; // Just in case subtraction during scheduleCollTasksToPlan() doesn't get to 0
 
   if (ncclIntruQueueEmpty(&planner->planQueue)) {
     return ncclSuccess;
@@ -690,7 +694,7 @@ static ncclResult_t defaultGetAlgoInfo(ncclComm_t comm, ncclTaskColl* info) {
     if (!algoSupportsRedOp(info, a)) continue;
     for (int p=0; p<NCCL_NUM_PROTOCOLS; p++) {
       float time;
-      NCCLCHECK(ncclTopoGetAlgoTime(comm, info->func, a, p, info->nBytes, info->nChannels, &time));
+      NCCLCHECK(ncclTopoGetAlgoTime(comm, info->func, a, p, info->nBytes, info->nMaxChannels, &time));
       if (time >= 0 && time < minTime) {
         info->algorithm = a;
         info->protocol = p;
@@ -707,7 +711,7 @@ static ncclResult_t defaultGetAlgoInfo(ncclComm_t comm, ncclTaskColl* info) {
   if (comm->rank == 0) TRACE(NCCL_TUNING, "%ld Bytes -> Algo %d proto %d time %f", info->nBytes, info->algorithm, info->protocol, minTime);
   TRACE(NCCL_COLL, "%ld Bytes -> Algo %d proto %d time %f", info->nBytes, info->algorithm, info->protocol, minTime);
 
-  int nc = (info->nChannels > 0) ? info->nChannels :
+  int nc = (info->nMaxChannels > 0) ? info->nMaxChannels :
            (info->algorithm == NCCL_ALGO_FC) ? comm->fcnChannels : comm->nChannels;
   int nt = comm->maxThreads[info->algorithm][info->protocol];
   int threadThreshold = comm->threadThresholds[info->algorithm][info->protocol];
@@ -730,7 +734,7 @@ static ncclResult_t defaultGetAlgoInfo(ncclComm_t comm, ncclTaskColl* info) {
   }
 #endif
   if (info->algorithm == NCCL_ALGO_PAT) nt = NCCL_MAX_NTHREADS;
-  info->nChannels = nc;
+  info->nMaxChannels = nc;
   info->nThreads = nt;
   return ncclSuccess;
 }
@@ -742,7 +746,7 @@ static ncclResult_t defaultGetAlgoInfo(ncclComm_t comm, ncclTaskColl* info) {
 static ncclResult_t getAlgoInfo(ncclComm_t comm, ncclTaskColl* info, ncclSimInfo_t* simInfo = NULL) {
   if (comm->nRanks == 1) {
 #ifdef KERNEL_LOOPBACK
-    info->nChannels = 1;
+    info->nMaxChannels = 1;
     info->nThreads = NCCL_MIN_NTHREADS;
 #endif
     // Single-rank: no inter-rank communication is performed, so the estimated
@@ -780,7 +784,7 @@ static ncclResult_t getAlgoInfo(ncclComm_t comm, ncclTaskColl* info, ncclSimInfo
   if (nChannels <= 0) {
     NCCLCHECK(defaultGetAlgoInfo(comm, info));
   } else {
-    info->nChannels = nChannels;
+    info->nMaxChannels = nChannels;
   }
   // record dispatch strategy tuning info
   comm->collType = info->func;
@@ -794,7 +798,7 @@ static ncclResult_t getAlgoInfo(ncclComm_t comm, ncclTaskColl* info, ncclSimInfo
     // self-consistent with how algo/proto were selected.
     float time = -1.f;
     if (ncclTopoGetAlgoTime(comm, info->func, info->algorithm, info->protocol,
-                            info->nBytes, info->nChannels, &time) == ncclSuccess
+                            info->nBytes, info->nMaxChannels, &time) == ncclSuccess
         && time >= 0.f) {
       simInfo->estimatedTime = time;
     } else {
@@ -804,11 +808,16 @@ static ncclResult_t getAlgoInfo(ncclComm_t comm, ncclTaskColl* info, ncclSimInfo
   return ncclSuccess;
 }
 
-// Keep the current device ABI: lastChunkSize is an element count, while
-// proxyOp->chunkSize remains the FIFO chunk size before LL/LL128 payload conversion.
+static int ll128PayloadBytes(int wireBytes) {
+  constexpr int wireSlice = WARP_SIZE * NCCL_LL128_SHMEM_ELEMS_PER_THREAD * sizeof(uint64_t);
+  return (wireBytes / wireSlice) * ncclProtoGrainSize(NCCL_PROTO_LL128);
+}
+
+// Return payload chunk bytes and matching proxy parameters from task metadata.
+// nBytes describes this CBD region; task remains the original collective.
 static ncclResult_t calcCollChunking(
     ncclComm_t comm, const struct ncclTaskColl* task, int nChannels, size_t nBytes,
-    size_t* outLastChunkSize, struct ncclProxyOp* proxyOp) {
+    uint32_t* outChunkSize, struct ncclProxyOp* proxyOp) {
   ncclPattern_t pattern;
   switch (task->func) {
     case ncclFuncBroadcast:
@@ -844,20 +853,19 @@ static ncclResult_t calcCollChunking(
       ERROR("Unknown pattern %d", pattern);
       return ncclInternalError;
   }
-  size_t lastChunkSize = 0;
 
   int stepSize   = comm->buffSizes[task->protocol]/NCCL_STEPS;
-  int chunkSteps = ((task->protocol == NCCL_PROTO_SIMPLE || task->protocol == NCCL_PROTO_SIGNAL
-        || task->protocol == NCCL_PROTO_SIMPLE_BULK || task->protocol == NCCL_PROTO_SIGNAL_BULK
-        || task->protocol == NCCL_PROTO_SIMPLE_BULK_AR)
-      && task->algorithm == NCCL_ALGO_RING) ? task->chunkSteps : 1;
-  int sliceSteps = ((task->protocol == NCCL_PROTO_SIMPLE || task->protocol == NCCL_PROTO_SIGNAL
-        || task->protocol == NCCL_PROTO_SIMPLE_BULK || task->protocol == NCCL_PROTO_SIGNAL_BULK
-        || task->protocol == NCCL_PROTO_SIMPLE_BULK_AR)
-      && task->algorithm == NCCL_ALGO_RING) ? task->sliceSteps : 1;
+  const bool useTaskChunkSteps = (task->algorithm == NCCL_ALGO_RING || task->algorithm == NCCL_ALGO_FC) &&
+      (task->protocol == NCCL_PROTO_SIMPLE || task->protocol == NCCL_PROTO_SIGNAL ||
+       task->protocol == NCCL_PROTO_SIMPLE_BULK || task->protocol == NCCL_PROTO_SIGNAL_BULK ||
+       task->protocol == NCCL_PROTO_SIMPLE_BULK_AR);
+  // Preserve FC's device chunk size now that CBD computes it on the host.
+  int chunkSteps = useTaskChunkSteps ? task->chunkSteps : 1;
+  // Host slice steps describe proxy progress; keep the existing Ring-only rule.
+  int sliceSteps = useTaskChunkSteps && task->algorithm == NCCL_ALGO_RING ? task->sliceSteps : 1;
   int chunkSize  = stepSize*chunkSteps;
 
-  // Compute lastChunkSize
+  // Choose the chunk size before encoding the per-channel payload.
   if (task->algorithm == NCCL_ALGO_TREE &&
       (task->protocol == NCCL_PROTO_SIMPLE || task->protocol == NCCL_PROTO_SIGNAL
        || task->protocol == NCCL_PROTO_SIMPLE_BULK || task->protocol == NCCL_PROTO_SIGNAL_BULK
@@ -868,43 +876,47 @@ static ncclResult_t calcCollChunking(
       while (nBytes / (nChannels*chunkSize) < comm->channels[0].tree.depth*4 && chunkSize > 65536) chunkSize /= 2;
       while (nBytes / (nChannels*chunkSize) < comm->channels[0].tree.depth && chunkSize > 32768) chunkSize /= 2;
     }
-    // Use lastChunkSize as chunkSize
-    lastChunkSize = chunkSize / ncclTypeSize(task->datatype);
   } else if (task->algorithm == NCCL_ALGO_PAT &&
       (task->protocol == NCCL_PROTO_SIMPLE || task->protocol == NCCL_PROTO_SIGNAL
        || task->protocol == NCCL_PROTO_SIMPLE_BULK || task->protocol == NCCL_PROTO_SIGNAL_BULK
        || task->protocol == NCCL_PROTO_SIMPLE_BULK_AR)) {
     // Optimize chunkSize / nSteps for PAT
     while ((size_t)chunkSize*nChannels*32 > nBytes && chunkSize > 65536) chunkSize /= 2;
-    // Use lastChunkSize as chunkSize
-    lastChunkSize = chunkSize / ncclTypeSize(task->datatype);
-  } else if (task->protocol == NCCL_PROTO_LL) {
-    const ssize_t sliceSize = stepSize*sizeof(uint64_t)/sizeof(union ncclLLFifoLine);
-    const ssize_t loopSize = nChannels*nchunksPerLoop*(ssize_t)sliceSize;
-    lastChunkSize = DIVUP((nBytes-(nBytes/loopSize)*loopSize), nChannels*nchunksPerLoop);
-    ALIGN_SIZE(lastChunkSize, task->nThreads*sizeof(uint64_t));
-    lastChunkSize /= ncclTypeSize(task->datatype);
   } else if (task->algorithm == NCCL_ALGO_TREE && task->protocol == NCCL_PROTO_LL128) {
     int nNodes = comm->nNodes;
     float ppn = comm->nRanks / (float)nNodes;
     float nstepsLL128 = 1+log2i(nNodes) + 0.1*ppn;
     while (nBytes / (nChannels*chunkSize) < nstepsLL128*64/ppn && chunkSize > 131072) chunkSize /= 2;
     while (nBytes / (nChannels*chunkSize) < nstepsLL128*16/ppn && chunkSize > 32768) chunkSize /= 2;
-    // Use lastChunkSize as chunkSize
-    lastChunkSize = chunkSize*NCCL_LL128_DATAELEMS/(NCCL_LL128_LINEELEMS*ncclTypeSize(task->datatype));
   }
 
-  // Compute nSteps for proxies
-  int chunkEffectiveSize = chunkSize;
-  if (task->protocol == NCCL_PROTO_LL) chunkEffectiveSize /= 2;
-  if (task->protocol == NCCL_PROTO_LL128) chunkEffectiveSize = (chunkSize / NCCL_LL128_LINEELEMS) * NCCL_LL128_DATAELEMS;
+  // Compute the payload once for both the device loop and proxy progress.
+  int typeSize = ncclTypeSize(task->datatype);
+  int chunkEffectiveSize = useTaskChunkSteps ? (stepSize / typeSize) * typeSize * chunkSteps :
+      (chunkSize / typeSize) * typeSize;
+  if (task->protocol == NCCL_PROTO_LL) {
+    chunkEffectiveSize = (chunkEffectiveSize / sizeof(union ncclLLFifoLine)) * sizeof(uint64_t);
+  } else if (task->protocol == NCCL_PROTO_LL128) {
+    chunkEffectiveSize = ll128PayloadBytes(chunkEffectiveSize);
+  }
+  if (chunkEffectiveSize == 0) {
+    WARN("Collective %s %s FIFO chunk is too small (%d bytes)", ncclFuncToString(task->func), ncclProtoStr[task->protocol], chunkSize);
+    return ncclInvalidArgument;
+  }
+  const size_t grainSize = ncclProtoGrainSize(task->protocol);
+  chunkEffectiveSize = chunkEffectiveSize / grainSize * grainSize;
+  if (chunkEffectiveSize == 0 || size_t(chunkEffectiveSize) / grainSize >= (1u << 21)) {
+    WARN("Collective chunk size %d cannot be represented in protocol grains %zu", chunkEffectiveSize, grainSize);
+    return ncclInvalidArgument;
+  }
+  *outChunkSize = chunkEffectiveSize;
   if (comm->rank == 0) VERBOSE(NCCL_COLL, "Coll %d, size %ld -> nChannels: %d nThreads: %d, chunkSize %d (algo %d proto %d)\n",
       task->func, nBytes, nChannels, task->nThreads, chunkSize, task->algorithm, task->protocol);
   int nLoops = (int)(DIVUP(nBytes, (((size_t)(nChannels))*nchunksPerLoop*chunkEffectiveSize)));
   proxyOp->nsteps = nstepsPerLoop * nLoops * chunkSteps;
   proxyOp->sliceSteps = sliceSteps;
   proxyOp->chunkSteps = chunkSteps;
-  proxyOp->chunkSize = chunkSize;
+  proxyOp->chunkSize = chunkEffectiveSize;
   proxyOp->protocol = task->protocol;
   proxyOp->dtype = task->datatype;
   proxyOp->redOp = ncclNumOps;
@@ -915,6 +927,8 @@ static ncclResult_t calcCollChunking(
   // because some protocols need to transmit more than the total size, plus they sometimes
   // round up
   if (pattern == ncclPatternPatUp || pattern == ncclPatternPatDown)
+    // nBytes already includes all ranks' data for this region. The proxy
+    // divides by nRanks to recover the per-rank range for this channel.
     proxyOp->nbytes = DIVUP(nBytes, nChannels);
   else
     proxyOp->nbytes = stepSize*proxyOp->sliceSteps;
@@ -922,7 +936,6 @@ static ncclResult_t calcCollChunking(
   TRACE(NCCL_COLL,"opCount %lx slicesteps %d spl %d cpl %d nbytes %zi -> protocol %d nchannels %d nthreads %d, nloops %d nsteps %d chunksize %d comm %p",
       proxyOp->opCount, sliceSteps, nstepsPerLoop, nchunksPerLoop, nBytes, task->protocol, nChannels, task->nThreads,
       nLoops, proxyOp->nsteps, chunkSize, comm);
-  *outLastChunkSize = lastChunkSize;
   return ncclSuccess;
 }
 
@@ -945,9 +958,6 @@ static ncclResult_t addProfilerProxyOpIfNeeded(ncclComm_t comm, struct ncclProxy
   op->pattern = tmp;
   return ret;
 }
-
-#define NCCL_MIN_CHANNEL_SIZE (NCCL_LL_THREAD_THRESHOLD*64)
-#define NCCL_AGG_CHANNEL_SIZE (1LL << 21) /* 2 MiB, ideal per-channel size to fully utilize bandwidth */
 
 ncclResult_t ncclComputeP2pProto(ncclComm_t comm, int* protocol) {
   ncclResult_t ret = ncclSuccess;
@@ -1617,50 +1627,190 @@ static ncclResult_t scheduleP2pTasksToPlan(ncclComm_t comm, int* p2pEpoch, int* 
   return ncclSuccess;
 }
 
+// Traffic accounting follows NCCL's continuous-byte distribution planner.
+static size_t collTrafficPerByte(ncclFunc_t func, int nRanks, int protocol) {
+  size_t traffic = func == ncclFuncAllReduce ? 2 :
+      (func == ncclFuncAllGather || func == ncclFuncReduceScatter ? nRanks : 1);
+  return protocol == NCCL_PROTO_LL ? 4 * traffic : traffic;
+}
+
+static constexpr size_t ncclMinTrafficPerChannel = 16 << 10;
+
+struct ncclCollChannelLayout {
+  size_t cellsLo, cellsHi;
+  size_t countLo, countMid, countHi;
+  size_t elementsPerCell;
+  int channelOffset, nChannels;
+};
+
+static ncclCollChannelLayout ncclComputeCollChannelLayout(
+    size_t count, size_t elementsPerCell, size_t trafficPerCell, size_t trafficPerChannel,
+    size_t currentTraffic, int channelId, int channelLimit) {
+  ncclCollChannelLayout layout = {};
+  layout.elementsPerCell = elementsPerCell;
+  const size_t cells = DIVUP(count, elementsPerCell);
+  if (cells == 0) return layout;
+
+  size_t cellsPerChannel = std::min(cells, DIVUP(trafficPerChannel, trafficPerCell));
+  layout.cellsLo = channelId + 1 == channelLimit ? cells :
+      std::min(cells, DIVUP(trafficPerChannel - currentTraffic, trafficPerCell));
+  int nMid = (cells - layout.cellsLo) / cellsPerChannel;
+  layout.cellsHi = (cells - layout.cellsLo) % cellsPerChannel;
+  const int used = (layout.cellsLo != 0) + nMid + (layout.cellsHi != 0);
+  if (channelId + used > channelLimit) {
+    nMid = channelLimit - channelId - 2;
+    cellsPerChannel = (cells - layout.cellsLo) / (nMid + 1);
+    layout.cellsHi = cellsPerChannel + (cells - layout.cellsLo) % (nMid + 1);
+  }
+  if (layout.cellsHi == 0 && nMid != 0) {
+    layout.cellsHi = cellsPerChannel;
+    --nMid;
+  }
+  if (layout.cellsLo == 0) {
+    layout.channelOffset = 1;
+    if (nMid == 0) {
+      layout.cellsLo = layout.cellsHi;
+      layout.cellsHi = 0;
+    } else {
+      layout.cellsLo = cellsPerChannel;
+      --nMid;
+    }
+  }
+
+  layout.countLo = layout.cellsLo * layout.elementsPerCell;
+  layout.countMid = nMid != 0 ? cellsPerChannel * layout.elementsPerCell : 0;
+  layout.countHi = layout.cellsHi * layout.elementsPerCell;
+  (layout.countHi != 0 ? layout.countHi : layout.countLo) -= cells * layout.elementsPerCell - count;
+  layout.nChannels = (layout.countLo != 0) + nMid + (layout.cellsHi != 0);
+  return layout;
+}
+
+// Ring AllGather and ReduceScatter pass a channel's slice directly to the LL128 primitive.
+// Round the fair share to a complete LL128 payload grain within a FIFO chunk.
+static void alignSingleLl128RingLayout(const ncclTaskColl* task, size_t eltSize, size_t trafficPerByte,
+                                      int channelBudget, int fifoStepBytes, ncclCollChannelLayout& layout) {
+  const size_t elemsPerChunk = ll128PayloadBytes(fifoStepBytes) / eltSize;
+  if (channelBudget <= 0 || task->count > size_t(channelBudget) * elemsPerChunk) return;
+
+  // Each rank must derive the same channel boundaries from the protocol grain.
+  const size_t grainElems = ncclProtoGrainSize(NCCL_PROTO_LL128) / eltSize;
+  const size_t targetGrains = DIVUP(DIVUP(task->count, size_t(channelBudget)), grainElems);
+  const size_t targetCount = targetGrains * grainElems;
+  const size_t busiestCount = std::max({layout.countLo, layout.countMid, layout.countHi});
+  if (targetCount > elemsPerChunk || DIVUP(busiestCount, grainElems) <= targetGrains) return;
+
+  const size_t trafficPerGrain = grainElems * eltSize * trafficPerByte;
+  layout = ncclComputeCollChannelLayout(task->count, grainElems, trafficPerGrain,
+      targetCount * eltSize * trafficPerByte, 0, 0, channelBudget);
+}
+
 static ncclResult_t scheduleCollTasksToPlan(ncclComm_t comm, struct ncclKernelPlan* plan, struct ncclKernelPlanBudget* budget) {
   struct ncclKernelPlanner* planner = &comm->planner;
-  // Aggregation
-  size_t channelSize = NCCL_AGG_CHANNEL_SIZE * comm->nRanks;  // scale channel size based on nranks as latency increases
-  // Reduce the per-channel size if we cannot fully utilize the channels
-  while (planner->collBytesTotal < channelSize * comm->nChannels && channelSize > NCCL_MIN_CHANNEL_SIZE) channelSize /= 2;
-  int channelUsed = 0;
-  while (!ncclIntruQueueEmpty(&planner->collTaskQueue)) {
+  size_t trafficBytes = 0, workBytes = 0;
+  int nPlanColls = 0, nChannels = 0;
+  auto task = ncclIntruQueueHead(&planner->collTaskQueue);
+  auto node = ncclIntruQueueHead(&planner->collWorkQueue);
+  // Estimate the tasks fitting in this plan before assigning channel loads.
+  while (task != nullptr) {
+    if (!testBudget(budget, plan->nWorkBatches + DIVUP(nPlanColls, 4), plan->workBytes + workBytes + node->size)) break;
+    ++nPlanColls;
+    workBytes += node->size;
+    trafficBytes += std::max(ncclMinTrafficPerChannel, task->count * ncclTypeSize(task->datatype) *
+        collTrafficPerByte(task->func, comm->nRanks, task->protocol));
+    nChannels = std::min(comm->nChannels, nChannels + task->nMaxChannels);
+    task = task->next;
+    node = node->next;
+  }
+  const size_t trafficPerChannel = std::max(ncclMinTrafficPerChannel, trafficBytes / std::max(1, nChannels));
+  const bool singleColl = nPlanColls == 1;
+  int channelId = 0;
+  size_t currentTraffic = 0;
+  while (nPlanColls != 0 && !ncclIntruQueueEmpty(&planner->collTaskQueue)) {
     struct ncclTaskColl* head = ncclIntruQueueHead(&planner->collTaskQueue);
     struct ncclWorkList* workNode = ncclIntruQueueHead(&planner->collWorkQueue);
     struct ncclDevWorkColl* devWork = (struct ncclDevWorkColl*)(workNode+1);
-    int taskChannels = head->nChannels;
-
-    if (planner->nTasksColl > 1 || channelUsed > 0) {
-      taskChannels = std::min(std::max(1, (int)DIVUP(head->nBytes, channelSize)), comm->nChannels); // assign number of channels
-      channelUsed += taskChannels;
-    }
     if (!plan->usingExtKernel) {
-      // Ensure room for worst case of one new batch per channel
-      if (!testBudget(budget, plan->nWorkBatches + taskChannels, plan->workBytes + workNode->size)) {
+      int channelLimit = head->algorithm == NCCL_ALGO_FC ? comm->fcnChannels : comm->nChannels;
+#ifdef KERNEL_LOOPBACK
+      if (comm->nRanks == 1) channelLimit = 1;
+#endif
+      if (channelLimit <= 0) return ncclInternalError;
+      if (channelId >= channelLimit) {
+        channelId = 0;
+        currentTraffic = 0;
+      } else if (currentTraffic >= trafficPerChannel && channelId + 1 < channelLimit) {
+        ++channelId;
+        currentTraffic = 0;
+      }
+      const size_t eltSize = ncclTypeSize(head->datatype);
+      const size_t trafficPerByte = collTrafficPerByte(head->func, comm->nRanks, head->protocol);
+      const size_t cellBytes = ROUNDUP(DIVUP(ncclMinTrafficPerChannel, trafficPerByte), size_t(16));
+      ncclCollChannelLayout layout = ncclComputeCollChannelLayout(head->count, cellBytes / eltSize,
+          cellBytes * trafficPerByte, trafficPerChannel, currentTraffic, channelId, channelLimit);
+      if (singleColl && head->algorithm == NCCL_ALGO_RING && head->protocol == NCCL_PROTO_LL128 &&
+          (head->func == ncclFuncAllGather || head->func == ncclFuncReduceScatter)) {
+        alignSingleLl128RingLayout(head, eltSize, trafficPerByte, std::min(channelLimit, head->nMaxChannels),
+            comm->buffSizes[NCCL_PROTO_LL128] / NCCL_STEPS, layout);
+      }
+      const int nChannels = layout.nChannels;
+      if (nChannels == 0) return ncclInternalError;
+
+      // Ensure room for worst case of one new batch per channel.
+      if (!testBudget(budget, plan->nWorkBatches + nChannels, plan->workBytes + workNode->size)) {
         return ncclSuccess;
       }
 
+      channelId += layout.channelOffset;
+      head->nChannels = nChannels;
+      devWork->channelLo = channelId;
+      devWork->channelHi = channelId + nChannels - 1;
+      devWork->cbd.countLo = layout.countLo;
+      devWork->cbd.countMid = layout.countMid;
+      devWork->cbd.countHi = layout.countHi;
       NCCLCHECK(ncclUserBuffAlignmentCheck(head->sendbuff, head->recvbuff));
 
-      struct ncclProxyOp proxyOp = {};
+      struct ncclProxyOp proxyOp = {}, proxyRegions[3] = {};
       const uint16_t funcIndex = FUNC_INDEX(head->func, head->opDev.op, head->datatype, head->algorithm, head->protocol);
-      size_t lastChunkSize;
-      NCCLCHECK(calcCollChunking(comm, head, taskChannels, head->nBytes, &lastChunkSize, &proxyOp));
-      devWork->lastChunkSize = lastChunkSize;
-      devWork->nChannels = taskChannels;
-
-      int nChannels = devWork->nChannels;
-
-      uint64_t opCount = uint64_t(plan->collOpCount++)<<1 | 0;
-
-      devWork->startChannelId = comm->lastChannel % comm->nChannels;
-      devWork->commNChannels = comm->nChannels;
-      if (nChannels > comm->nChannels) {
-        ERROR("nChannels(%d) is greater than comm->nChannels(%d)", nChannels, comm->nChannels);
-        return ncclInternalError;
+      const size_t counts[3] = {devWork->cbd.countLo, devWork->cbd.countMid, devWork->cbd.countHi};
+      uint32_t chunks[3] = {};
+      for (int part = 0; part < 3; ++part) {
+        if (counts[part] == 0) continue;
+        const size_t partBytes = ncclFuncMaxSendRecvCount(head->func, comm->nRanks, counts[part]) * eltSize;
+        uint32_t chunkSize;
+        NCCLCHECK(calcCollChunking(comm, head, 1, partBytes, &chunkSize, &proxyRegions[part]));
+        chunks[part] = chunkSize / ncclProtoGrainSize(head->protocol);
       }
-      for (int bid=0; bid<nChannels; bid++) {
-        int channelId = comm->lastChannel % comm->nChannels;
+      devWork->cbd.chunkGrainsLo = chunks[0];
+      devWork->cbd.chunkGrainsMid = chunks[1];
+      devWork->cbd.chunkGrainsHi = chunks[2];
+      const size_t trafficPerCell = layout.elementsPerCell * eltSize * trafficPerByte;
+      if (layout.cellsHi != 0) {
+        channelId += nChannels - 1;
+        currentTraffic = layout.cellsHi * trafficPerCell;
+      } else {
+        currentTraffic += layout.cellsLo * trafficPerCell;
+      }
+      if (currentTraffic >= trafficPerChannel && channelId + 1 != channelLimit) {
+        ++channelId;
+        currentTraffic = 0;
+      }
+
+      if (devWork->channelLo + nChannels > channelLimit) return ncclInternalError;
+      uint64_t opCount = uint64_t(plan->collOpCount++) << 1;
+      for (int bid = 0; bid < nChannels; ++bid) {
+        const int channelId = devWork->channelLo + bid;
+        const int region = channelId == devWork->channelLo ? 0 : channelId == devWork->channelHi ? 2 : 1;
+        proxyOp = proxyRegions[region];
+#ifdef ENABLE_TRACE
+        if (ncclDebugLevel >= NCCL_LOG_TRACE && (ncclDebugMask & NCCL_COLL)) {
+          size_t count, offset, bytes, chunkCount;
+          ncclCollCbdPart(devWork, channelId, head->protocol, eltSize, &count, &offset, &bytes, &chunkCount);
+          TRACE(NCCL_COLL, "CBD %s %s: channels [%u,%u] channel %d offset %zu bytes %zu payload %zu steps %d workBytes %zu",
+                  ncclFuncToString(head->func), ncclProtoStr[head->protocol], unsigned(devWork->channelLo),
+                  unsigned(devWork->channelHi), channelId, offset * eltSize, bytes * eltSize,
+                  chunkCount * eltSize, proxyOp.nsteps, sizeof(*devWork));
+        }
+#endif
         // Proxy
         proxyOp.task.coll = head;
         proxyOp.coll = head->func;
@@ -1677,18 +1827,10 @@ static ncclResult_t scheduleCollTasksToPlan(ncclComm_t comm, struct ncclKernelPl
         addWorkBatchToPlan(comm, plan, channelId, workNode->workType, funcIndex, plan->workBytes);
         plan->channelWorks[channelId]++;
 
-        comm->lastChannel++;
         plan->channelMask |= uint64_t(1)<<channelId;
       }
 
       plan->threadPerBlock = std::max<unsigned>(plan->threadPerBlock, head->nThreads);
-
-    #ifdef KERNEL_LOOPBACK
-      if (comm->nRanks == 1) {
-        // above compute will got zero block when nRanks = 1.
-        plan->channelMask = 1;
-      }
-    #endif
 
       // Inline the first kernel
       if (plan->kernelFn == NULL) {
@@ -1704,7 +1846,7 @@ static ncclResult_t scheduleCollTasksToPlan(ncclComm_t comm, struct ncclKernelPl
       ncclIntruQueueEnqueue(&plan->cleanupQueue, ncclIntruQueueDequeue(&planner->collCleanupQueue));
     }
 
-    planner->collBytesTotal -= head->nBytes;
+    --nPlanColls;
     ncclIntruQueueDequeue(&planner->collTaskQueue);
     ncclIntruQueueDequeue(&planner->collWorkQueue);
 
@@ -1714,7 +1856,6 @@ static ncclResult_t scheduleCollTasksToPlan(ncclComm_t comm, struct ncclKernelPl
     plan->workBytes += workNode->size;
   }
 
-  comm->lastChannel = 0;
   return ncclSuccess;
 }
 
@@ -2139,7 +2280,6 @@ static ncclResult_t collTaskAppend(
   t->collApiEventHandle = ncclProfilerApiState.collApiEventHandle;
 
   ncclIntruQueueEnqueue(&planner->collTaskQueue, t);
-  planner->collBytesTotal += t->nBytes;
   planner->nTasksColl += 1;
 
   ncclProfilerStopCollApiEvent();
