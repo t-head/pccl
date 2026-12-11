@@ -28,6 +28,26 @@ UNITS = '#   (B)   (elements)   us   GB/s   us   GB/s'
 SUMMARY = '# Out of bounds values : 0 OK'
 
 
+def probe_child_enrollment(leaf):
+    # Observe population while the child is still enrolled. Opening without
+    # O_CREAT also rejects a non-cgroup directory instead of creating a file.
+    child_code = '''
+import os
+from pathlib import Path
+import sys
+
+leaf = Path(sys.argv[1])
+with os.fdopen(os.open(leaf / 'cgroup.procs', os.O_WRONLY), 'w') as stream:
+    stream.write(f'{os.getpid()}\\n')
+if 'populated 1' not in (leaf / 'cgroup.events').read_text().splitlines():
+    raise RuntimeError('cgroup did not report the enrolled child')
+'''
+    completed = subprocess.run([sys.executable, '-SB', '-c', child_code, str(leaf)],
+                               capture_output=True, text=True, timeout=5)
+    if completed.returncode:
+        raise OSError(f'cgroup child enrollment probe failed: {completed.stderr.strip()}')
+
+
 class CsvRunnerTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -41,9 +61,12 @@ class CsvRunnerTests(unittest.TestCase):
             finally:
                 os.close(fd)
             leaf = run_cases._new_local_scope({})
-            leaf.rmdir()
+            try:
+                probe_child_enrollment(leaf)
+            finally:
+                RELEASE_SCOPE(leaf)
             cls.real_scope = True
-        except OSError:
+        except (OSError, ValueError, subprocess.SubprocessError):
             cls.real_scope = False
             if os.getenv('PCCL_TEST_REQUIRE_CASE_CGROUP') == '1':
                 raise
@@ -676,6 +699,38 @@ class CsvRunnerTests(unittest.TestCase):
             with self.assertRaisesRegex(OSError, 'remaining PID 123.*signal denied.*launcher reap:.*timed out'):
                 run_cases._finish_local_case(self.root, child)
 
+    def test_real_scope_probe_checks_child_enrollment_and_population(self):
+        module = sys.modules[__name__]
+
+        class Probe(CsvRunnerTests):
+            pass
+
+        for result, failure in ((subprocess.CompletedProcess([], 0, '', ''), None),
+                                (subprocess.CompletedProcess([], 1, '', 'migration denied'), 'migration denied'),
+                                (subprocess.CompletedProcess([], 1, '', 'not populated'), 'not populated'),
+                                (subprocess.TimeoutExpired('enrollment probe', 5), 'timed out')):
+            for required in (False, True):
+                with self.subTest(failure=failure, required=required), \
+                        mock.patch.dict(os.environ, PCCL_TEST_REQUIRE_CASE_CGROUP=str(int(required))), \
+                        mock.patch.object(os, 'pidfd_open', return_value=41, create=True), \
+                        mock.patch.object(signal, 'pidfd_send_signal', create=True), \
+                        mock.patch.object(os, 'close'), \
+                        mock.patch.object(run_cases, '_new_local_scope', return_value=self.root), \
+                        mock.patch.object(module, 'RELEASE_SCOPE') as release, \
+                        mock.patch.object(subprocess, 'run') as execute:
+                    if isinstance(result, Exception):
+                        execute.side_effect = result
+                    else:
+                        execute.return_value = result
+                    if required and failure:
+                        with self.assertRaisesRegex((OSError, subprocess.TimeoutExpired), failure):
+                            Probe.setUpClass()
+                    else:
+                        Probe.setUpClass()
+                    self.assertEqual(Probe.real_scope, failure is None)
+                    release.assert_called_once_with(self.root)
+                    self.assertEqual(execute.call_args.args[0][-1], str(self.root))
+
     def test_cancellation_during_publication_consistent_with_summary_and_exit(self):
         write = run_cases._write_json
         for target in ('result.json', 'summary.json'):
@@ -815,6 +870,8 @@ class CsvRunnerTests(unittest.TestCase):
                 last = root / 'plan/suite/final'
                 self.assertEqual([r['status'] for r in rows], ['PASSED', 'CANCELLED'])
                 self.assertCountEqual([call.args[0] for call in recover.call_args_list], ['worker-a', 'worker-b'])
+                self.capture_dmesg.assert_called_once()
+                self.assertEqual(self.capture_dmesg.call_args.args[0]['name'], 'final')
                 self.assertEqual(json.loads((last / 'recovery.json').read_text())['safe'], safe)
                 self.assertEqual(json.loads((last / 'result.json').read_text()), rows[-1])
                 self.assertEqual(json.loads((root / 'summary.json').read_text())['counts'], {'PASSED': 1, 'CANCELLED': 1})
