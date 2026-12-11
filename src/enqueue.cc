@@ -568,7 +568,8 @@ static ncclResult_t hostStreamPlanTask(ncclComm_t comm, struct ncclKernelPlan* p
   NCCLCHECK(ncclProfilerStopTaskEvents(plan));
   NCCLCHECK(ncclProfilerStopGroupEvent(plan));
   if (!plan->persistent) {
-    // Notify main thread of our reclaiming. This will reclaim eqInfo concurrently.
+    // Callback-owned Symk plans must not be reclaimed by group cleanup.
+    if (plan->isSymColl) plan->isHostCbEnq = true;
     ncclIntruQueueMpscEnqueue(&comm->callbackQueue, &plan->reclaimer);
   }
   return ncclSuccess;
@@ -1154,7 +1155,7 @@ static ncclResult_t reclaimPlan(ncclComm_t comm, struct ncclCommCallback* me) {
   if (plan->persistent) {
     comm->sharedRes->persistentRefs -= 1;
     comm->localPersistentRefs -= 1;
-    if (plan->workStorageType == ncclDevWorkStorageTypePersistent) {
+    if (plan->workStorageType == ncclDevWorkStorageTypePersistent && plan->workBufPersistent != nullptr) {
       hggcStreamCaptureMode mode = hggcStreamCaptureModeRelaxed;
       HGGCCHECK(hggcThreadExchangeStreamCaptureMode(&mode));
       HGGCCHECK(hggcFree(plan->workBufPersistent));
@@ -1195,20 +1196,16 @@ static ncclResult_t reclaimPlan(ncclComm_t comm, struct ncclCommCallback* me) {
     ncclResult_t res1 = cb->fn(comm, cb); // Expect to reclaim memory of cb
     if (res1 != ncclSuccess) result = res1;
   }
-  NCCLCHECK(result);
 
-  // Multi-task path pool-allocates 4KB args; fast-path uses memScoped.
   if (plan->isSymColl && plan->workStorageType == ncclDevWorkStorageTypeArgs
-      && plan->kernelSymkArgs != nullptr
-      && plan->kernelArgsSize == sizeof(pcclSymkDevWorkArgs4K)) {
+      && plan->kernelSymkArgs != nullptr) {
     ncclMemoryPoolFree<pcclSymkDevWorkArgs4K>(&comm->memPool_kernelSymkArgs,
         reinterpret_cast<pcclSymkDevWorkArgs4K*>(plan->kernelSymkArgs));
     plan->kernelSymkArgs = nullptr;
   }
 
-  // // Free plan struct
   ncclMemoryPoolFree(&comm->memPool_ncclKernelPlan, plan);
-  return ncclSuccess;
+  return result;
 }
 
 static void persistentDestructor(void* plans_) {
@@ -1558,7 +1555,6 @@ static ncclResult_t scheduleP2pTasksToPlan(ncclComm_t comm, int* p2pEpoch, int* 
           }
           planner->nTasksP2p = 0;
           planner->nTasksP2pAlltoall = 0;
-          ncclMemoryPoolFree(&comm->memPool_ncclKernelPlan, plan);
           return ncclInvalidUsage;
         }
         return ncclSuccess;
@@ -1829,6 +1825,7 @@ ncclResult_t ncclLaunchPrepare(ncclComm_t comm) {
   int nPlans = 0;
   hggcStream_t launchStream = planner->streams->stream;
   struct ncclKernelPlan* planHead = nullptr;
+  struct ncclKernelPlan* building = nullptr;
 
   if (planner->nTasksColl + planner->nTasksP2p != 0 ||
       !ncclIntruQueueEmpty(&planner->collSymTaskQueue) ||
@@ -1842,6 +1839,7 @@ ncclResult_t ncclLaunchPrepare(ncclComm_t comm) {
     bool pureAlltoallGroup = planner->nTasksP2p == planner->nTasksP2pAlltoall;
     do {
       struct ncclKernelPlan* plan = ncclMemoryPoolAlloc<struct ncclKernelPlan>(&comm->memPool_ncclKernelPlan, &comm->memPermanent);
+      building = plan;
       plan->comm = comm;
       plan->reclaimer.fn = reclaimPlan;
       plan->persistent = persistent;
@@ -1852,7 +1850,7 @@ ncclResult_t ncclLaunchPrepare(ncclComm_t comm) {
       if (planner->nTasksRma != 0) {
         // RMA plans carry no device work, so they bypass finishPlan and the work-FIFO
         // budget; scheduleRmaTasksToPlan drains the planner queues itself.
-        NCCLCHECKGOTO(scheduleRmaTasksToPlan(comm, plan), result, failure);
+        NCCLCHECKGOTO(scheduleRmaTasksToPlan(comm, plan), result, fail_build);
         if (plan->isRma && plan->rmaArgs != nullptr && plan->rmaArgs->nRmaTasks > 0) {
           ncclIntruQueueEnqueue(&planner->planQueue, plan);
           nPlans += 1;
@@ -1891,12 +1889,12 @@ ncclResult_t ncclLaunchPrepare(ncclComm_t comm) {
         // !persistent: the mailbox seq numbers and host CE exchange are
         // captured by value, so a replayed graph would silently reuse stale
         // handshakes -- under capture we fall through to the kernel p2p path.
-        NCCLCHECKGOTO(pcclP2pDmaBuildPlan(comm, plan), result, failure);
+        NCCLCHECKGOTO(pcclP2pDmaBuildPlan(comm, plan), result, fail_build);
         ncclIntruQueueEnqueue(&planner->planQueue, plan);
         nPlans += 1;
       } else {
         if (!ncclIntruQueueEmpty(&planner->collSymTaskQueue)) {
-          NCCLCHECKGOTO(ncclSymmetricTaskScheduler(comm, &planner->collSymTaskQueue, plan), result, failure);
+          NCCLCHECKGOTO(ncclSymmetricTaskScheduler(comm, &planner->collSymTaskQueue, plan), result, fail_build);
         }
         else {
           if (planner->isExtKernel) {
@@ -1910,17 +1908,25 @@ ncclResult_t ncclLaunchPrepare(ncclComm_t comm) {
 
           // Collective placement must agree across ranks even when P2P queues differ.
           if (planner->nTasksColl != 0) {
-            NCCLCHECKGOTO(scheduleCollTasksToPlan(comm, plan, &budget), result, failure);
+            NCCLCHECKGOTO(scheduleCollTasksToPlan(comm, plan, &budget), result, fail_build);
           }
           if (planner->nTasksColl == 0 && planner->nTasksP2p != 0) {
-            NCCLCHECKGOTO(scheduleP2pTasksToPlan(comm, &p2pEpoch, &p2pRound, pureAlltoallGroup, plan, &budget), result, failure);
+            NCCLCHECKGOTO(scheduleP2pTasksToPlan(comm, &p2pEpoch, &p2pRound, pureAlltoallGroup, plan, &budget), result, fail_build);
           }
         }
 
-        NCCLCHECKGOTO(finishPlan(comm, plan), result, failure);
+        NCCLCHECKGOTO(finishPlan(comm, plan), result, fail_build);
         if (plan->workBytes != 0) {
           ncclIntruQueueEnqueue(&planner->planQueue, plan);
           nPlans += 1;
+        } else if (plan->isSymColl) {
+          if (plan->workStorageType == ncclDevWorkStorageTypeArgs && plan->kernelSymkArgs != nullptr) {
+            ncclMemoryPoolFree<pcclSymkDevWorkArgs4K>(&comm->memPool_kernelSymkArgs,
+                reinterpret_cast<pcclSymkDevWorkArgs4K*>(plan->kernelSymkArgs));
+            plan->kernelSymkArgs = nullptr;
+          }
+          // Empty plans have no registered persistent references or callbacks.
+          ncclMemoryPoolFree(&comm->memPool_ncclKernelPlan, plan);
         }
       }
     } while ((planner->nTasksColl + planner->nTasksP2p != 0) ||
@@ -1934,6 +1940,13 @@ ncclResult_t ncclLaunchPrepare(ncclComm_t comm) {
 
   // Nothing enqueued: no kernel to launch and nothing persistent to reclaim.
   if (nPlans == 0) return ncclSuccess;
+
+  // Attach the lifetime before capturing stream operations that may reference the plans.
+  if (persistent) {
+    comm->sharedRes->persistentRefs += nPlans;
+    comm->localPersistentRefs += nPlans;
+    NCCLCHECKGOTO(ncclCudaGraphAddDestructor(planner->capturingGraph, persistentDestructor, planHead), result, failure);
+  }
 
   // Semantically we want these dependencies for the kernels launched:
   //   1. Launch host task on hostStream.
@@ -1976,13 +1989,25 @@ ncclResult_t ncclLaunchPrepare(ncclComm_t comm) {
     }
   }
 
-  if (persistent) {
-    comm->sharedRes->persistentRefs += nPlans;
-    comm->localPersistentRefs += nPlans;
-    NCCLCHECKGOTO(ncclCudaGraphAddDestructor(planner->capturingGraph, persistentDestructor, (void*)planHead), result, failure);
+  return ncclSuccess;
+
+fail_build:
+  // No launch or graph reference exists yet. Unwind the partial plan and the
+  // completed prefix through the normal reclaimer without dropping graph refs.
+  for (;;) {
+    building->persistent = false;
+    NCCLCHECKIGNORE(reclaimPlan(comm, &building->reclaimer), result);
+    if (ncclIntruQueueEmpty(&planner->planQueue)) break;
+    building = ncclIntruQueueDequeue(&planner->planQueue);
   }
+  return result;
 
 failure:
+  if (persistent) {
+    // The destructor owns the entire list, even if attaching it failed.
+    ncclIntruQueueConstruct(&planner->planQueue);
+    planner->unlaunchedPlansHead = nullptr;
+  }
   return result;
 }
 

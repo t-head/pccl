@@ -744,7 +744,7 @@ assert_symmetric_tables() {
         echo "::warning::cannot verify ${lib} (missing library or nm)"
         return 0
     fi
-    for sym in ncclSymkKernelList ncclSymkKernelList_fast ncclSymkKernelCount; do
+    for sym in ncclSymkKernelList ncclSymkKernelCount; do
         if ! nm -D --defined-only "${lib}" 2>/dev/null | grep -qw "${sym}"; then
             echo "::error::${lib} does not define ${sym}; the generated symmetric kernels never reached colldevice.a"
             dump_pccl_link_diagnostics

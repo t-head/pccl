@@ -42,6 +42,7 @@ struct ncclDevrRegTask {
   size_t userSize;
   int winFlags;
   ncclWindow_t* outWinDev;
+  ncclWindow_t registeredWin;
 };
 
 struct ncclDevrCommCreateTask {

@@ -59,12 +59,20 @@ ncclResult_t ncclCudaGetCapturingGraph(
 
 ncclResult_t ncclCudaGraphAddDestructor(struct ncclCudaGraph graph, hggcHostFn_t fn, void* arg) {
   hggcUserObject_t object;
-  HGGCCHECK(hggcUserObjectCreate(
+  ncclResult_t ret;
+  HGGCCHECKGOTO(hggcUserObjectCreate(
     &object, arg, fn, /*initialRefcount=*/1, hggcUserObjectNoDestructorSync
-  ));
-  // Hand over ownership to HGGC Graph
-  HGGCCHECK(hggcGraphRetainUserObject(graph.graph, object, 1, hggcGraphUserObjectMove));
+  ), ret, fail_create);
+  HGGCCHECKGOTO(hggcGraphRetainUserObject(graph.graph, object, 1, hggcGraphUserObjectMove), ret, fail_retain);
   return ncclSuccess;
+
+fail_retain:
+  // The move failed. Dropping our reference invokes fn through the user object.
+  HGGCCHECKIGNORE(hggcUserObjectRelease(object, 1));
+  return ret;
+fail_create:
+  fn(arg);
+  return ret;
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -149,7 +157,12 @@ ncclResult_t ncclStrongStreamAcquire(
     g->next = ss->graphHead;
     ss->graphHead = g;
     g->alive = true;
-    NCCLCHECK(ncclCudaGraphAddDestructor(graph, graphDestructor, (void*)g));
+    ncclResult_t ret = ncclCudaGraphAddDestructor(graph, graphDestructor, g);
+    if (ret != ncclSuccess) {
+      ss->graphHead = g->next;
+      graphDestructor(g); // Drop the stream side of the two-owner chain.
+      return ret;
+    }
 
     if (mixing && ss->serialEventNeedsRecord) {
       // Can only be here if previous release was for uncaptured work that
