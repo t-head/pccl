@@ -25,7 +25,7 @@
 
 const char* topoNodeTypeStr[] = { "GPU", "PCI", "ICNS", "CPU", "NIC", "NET" };
 const char* topoLinkTypeStr[] = { "LOC", "ICN", "", "PCI", "", "", "", "", "", "SYS", "NET" };
-const char* topoPathTypeStr[] = { "LOC", "ICN", "ICR", "PIX", "PXB", "PXN", "PXR", "PHBH", "PHB", "SYS" };
+const char* topoPathTypeStr[] = { "LOC", "ICN", "ICR", "PIX", "PXB", "PXN", "PXR", "PHBH", "PHB", "SYS", "NET", "DIS" };
 
 #define PCI_LANES_X8  8
 #define PCI_LANES_X16 16
@@ -717,8 +717,8 @@ ncclResult_t pcclAffinityNetsPathAdjust(struct ncclTopoSystem* system) {
       if (gpu->gpu.netAffinity == net->id) {
         struct ncclTopoLinkList* gPath = system->nodes[GPU].nodes[g].paths[NET] + n;
         struct ncclTopoLinkList* nPath = system->nodes[NET].nodes[n].paths[GPU] + g;
-        if (gPath->type > PATH_PHBH) gPath->type = PATH_PHBH;
-        if (nPath->type > PATH_PHBH) nPath->type = PATH_PHBH;
+        if (gPath->type > PATH_PHBH && gPath->type < PATH_NET) gPath->type = PATH_PHBH;
+        if (nPath->type > PATH_PHBH && nPath->type < PATH_NET) nPath->type = PATH_PHBH;
       }
     }
   }
@@ -1028,7 +1028,7 @@ static ncclResult_t ncclGetProxyRanksForNetFromSystem(ncclTopoSystem* system, in
       hops = path->count;
       *count = 0;
     }
-    if (path->count == hops) ranks[(*count)++] = system->nodes[GPU].nodes[g].gpu.rank;
+    if (path->count == hops && path->type < PATH_NET) ranks[(*count)++] = system->nodes[GPU].nodes[g].gpu.rank;
   }
 
   return ncclSuccess;
