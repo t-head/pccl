@@ -525,6 +525,15 @@ def notify_modules(api, pr, record, roster, invited):
         for role, user_id in roles:
             if user_id in invited:
                 body += f"@{api.login(user_id)}, please review as **{role}** for the **{module}** module.\n\n"
+    author = pr["user"]["id"]
+    exempt_modules = [module for module in proposal["modules"] + proposal["additional_modules"]
+                      if module in roster["modules"] and roster["modules"][module]["maintainer"] == author]
+    if exempt_modules:
+        assignments = [f"**Maintainer** for the **{module}** module" for module in exempt_modules]
+        description = (", ".join(assignments[:-1]) + " and " + assignments[-1]
+                       if len(assignments) > 1 else assignments[0])
+        body += (f"@{api.login(author)}: {description} (PR author; Maintainer approval waived). "
+                 "Other modules follow the normal approval rules.\n\n")
     body += (f"[Module members](https://github.com/{api.repository}/blob/{WORKFLOW_BRANCH}/"
              ".github/skills/pccl-review-assignment/modules.json)\n")
     if notice is None:

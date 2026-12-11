@@ -13,7 +13,7 @@ Maintained by the `workflow` module. See the [workflow overview](../WORKFLOWS.md
 
 - **All invitees must approve**: every invited individual listed in [Module members](../skills/pccl-review-assignment/modules.json) must **Approve** the current HEAD. Unlisted users, teams, and bots do not affect the gate.
 - **Two-person floor**: total coverage cannot drop below **2 distinct listed members**, including at least one Maintainer from any module.
-- **Author Maintainer credit**: if the author is a Maintainer of a classified affected module, they satisfy one of the two slots automatically (at least one non-author must still be invited and approve; Reviewer authors do not count).
+- **Author Maintainer credit**: if the author is a Maintainer of a classified affected module, they satisfy one of the two slots automatically and are noted as exempt in the **Review modules** summary (at least one non-author must still be invited and approve; Reviewer authors do not count).
 
 ### Squash commit message preview
 
