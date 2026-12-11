@@ -668,19 +668,40 @@ ncclResult_t ncclTopoComputePaths(struct ncclTopoSystem* system, ncclComm_t comm
   for (int n=0; n<system->nodes[NET].count; n++) {
     struct ncclTopoNode* netNode = system->nodes[NET].nodes+n;
     NCCLCHECK(ncclTopoSetPaths(netNode, system));
+  }
 
+  // Classify NIC affinity after all paths exist, before PXN and GDR checks.
+  // Otherwise a PHBH relay can be rejected using its unadjusted PHB/SYS path.
+  NCCLCHECK(ncclTopoAdjustSystem(system));
+
+  for (int n=0; n<system->nodes[NET].count; n++) {
+    struct ncclTopoNode* netNode = system->nodes[NET].nodes+n;
     for (int g=0; g<system->nodes[GPU].count; g++) {
       // Check whether we can access the NIC through another NVLink-connected GPU (PXN)
       struct ncclTopoNode* gpu = system->nodes[GPU].nodes+g;
-      if (ncclPxnDisable(comm) != 1 && gpu->paths[NET][n].type > PATH_PXB) {
+      // Prefer native NIC attachment anywhere on this host, including g.
+      bool allowPhbh = true;
+      for (int p=0; p<system->nodes[GPU].count; p++) {
+        const struct ncclTopoNode* peer = system->nodes[GPU].nodes+p;
+        if (NCCL_TOPO_ID_SYSTEM_ID(peer->id) == NCCL_TOPO_ID_SYSTEM_ID(gpu->id) &&
+            netNode->paths[GPU][p].type <= PATH_PXB) {
+          allowPhbh = false;
+          break;
+        }
+      }
+      // Keep PHBH fallback endpoints direct so relays cannot route through each other.
+      if (ncclPxnDisable(comm) != 1 && gpu->paths[NET][n].type > PATH_PXB &&
+          !(allowPhbh && gpu->paths[NET][n].type == PATH_PHBH)) {
         int pxnGpu = -1;
         int nHops = INT_MAX;
         for (int p=0; p<system->nodes[GPU].count; p++) {
 
           // PXN = PCI + NVLink.
           struct ncclTopoNode* peerNode = system->nodes[GPU].nodes+p;
+          const int peerNetType = netNode->paths[GPU][p].type;
+          const bool canProxyNet = peerNetType <= PATH_PXB || (allowPhbh && peerNetType == PATH_PHBH);
           if (p == g || NCCL_TOPO_ID_SYSTEM_ID(peerNode->id) != NCCL_TOPO_ID_SYSTEM_ID(gpu->id)
-              || netNode->paths[GPU][p].type > PATH_PXB || peerNode->paths[GPU][g].type > PATH_NVB) continue;
+              || !canProxyNet || peerNode->paths[GPU][g].type > PATH_NVB) continue;
 
           // To ensure proper balancing, use only a local GPU which advertised that NIC as its preferred one.
           int64_t netId;
