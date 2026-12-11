@@ -520,6 +520,10 @@ class CsvRunnerTests(unittest.TestCase):
         self.assertEqual([case['name'] for case in cluster['cases']], ['cluster'])
         selected = run_cases.load_inputs(self.input, 'standard', nodes=1, suite='suite')
         self.assertEqual([case['name'] for case in selected['cases']], ['single'])
+        both = run_cases.load_inputs(self.input, 'standard', suite='suite, cluster')
+        self.assertEqual([case['name'] for case in both['cases']], ['single', 'cluster'])
+        with self.assertRaisesRegex(ValueError, 'portable'):
+            run_cases.load_inputs(self.input, 'standard', suite='suite,')
         with self.assertRaisesRegex(ValueError, 'no Cases'):
             run_cases.load_inputs(self.input, 'standard', nodes=1, suite='missing')
         with self.assertRaisesRegex(ValueError, 'portable'):

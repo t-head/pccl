@@ -234,9 +234,10 @@ def load_inputs(directory, profile, nodes=None, suite=None):
             raise ValueError("Node filter must be a positive integer")
         cases = [case for case in cases if case["suite_spec"]["nodes"] == nodes]
     if suite is not None:
-        if not SAFE_NAME.fullmatch(suite):
-            raise ValueError("Suite filter must be a portable Suite name")
-        cases = [case for case in cases if case["suite"] == suite]
+        names = {name.strip() for name in suite.split(",")}
+        if not all(SAFE_NAME.fullmatch(name) for name in names):
+            raise ValueError("Suite filter must contain only portable Suite names")
+        cases = [case for case in cases if case["suite"] in names]
     if not cases:
         raise ValueError("Profile contains no Cases for the requested node count and Suite")
     return {"metadata": metadata, "suites": suites, "cases": cases, "profile": profile,

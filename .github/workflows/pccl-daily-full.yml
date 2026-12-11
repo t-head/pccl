@@ -41,7 +41,7 @@ on:
         type: choice
         options: [all, m890p, oam810e_eic]
       suite:
-        description: Optional exact Suite debug filter; empty selects every Suite
+        description: Optional comma-separated exact Suite names; empty selects every Suite
         required: false
         type: string
       cards_per_node:
@@ -278,7 +278,7 @@ jobs:
               --definition .github/xtest/test_lists/register_test_shm.json
               --definition .github/xtest/test_lists/sanity_m890p_register.json
               --definition .github/xtest/test_lists/sym_test_shm.json
-              --definition .github/xtest/test_lists/device_api_shm.json
+              --definition .github/xtest/test_lists/device_api_810e_eic.json
               --definition .github/xtest/test_lists/local_register_perf_shm.json
               --definition .github/xtest/test_lists/symetric_perf_shm.json
               --definition .github/xtest/test_lists/copyengine_perf_shm.json

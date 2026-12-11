@@ -459,7 +459,12 @@ class DailySmokeTests(unittest.TestCase):
         self.assertIn("dataset: 'full'", dispatch)
         self.assertIn("scheduledDay === 0 || scheduledDay === 6", dispatch)
         self.assertIn("weeklyFriday = scheduledDay === 5", dispatch)
-        self.assertIn("allowed_nodes: weeklyFriday ? '1,2,4,8,16' : '1,2,4'", dispatch)
+        self.assertIn("allowed_nodes: deviceApiOnly ? '1,2' : weeklyFriday ? '1,2,4,8,16' : '1,2,4'",
+                      dispatch)
+        self.assertIn('options: [all, 810e_eic_device_api]', build)
+        self.assertIn('if test_scope == "810e_eic_device_api" and not for_test:', build)
+        self.assertIn("platform: deviceApiOnly ? 'oam810e_eic' : 'all'", dispatch)
+        self.assertIn("...(deviceApiOnly ? {suite: deviceApiSuites.join(',')} : {})", dispatch)
         self.assertIn("execution_timeout_minutes: weeklyFriday ? '2880' : '1440'", dispatch)
         self.assertIn('needs: [prepare, build]', build.split('\n  upload:\n', 1)[1])
         self.assertEqual(text.count('ALLOWED_NODES:'), 1)
