@@ -13,6 +13,7 @@
 #include "transport.h"
 #include "xml.h"
 #include <math.h>
+#include <algorithm>
 
 NCCL_PARAM(CrossNic, "CROSS_NIC", 2);
 PCCL_PARAM(GraphSearchBalancedTreeRemainingBw, "GRAPH_SEARCH_BALANCED_TREE_REMAINING_BW", 1);
@@ -47,12 +48,34 @@ static float getTotalWidth(struct ncclTopoSystem* system, struct ncclTopoNode* g
 }
 
 ncclResult_t ncclTopoSearchInit(struct ncclTopoSystem* system) {
+  if (system->nodes[NVS].count) {
+    // Build a separate index after trimming. Moving nodes would invalidate
+    // link pointers and path-array indices. Device numbers are host-local.
+    int ngpus = system->nodes[GPU].count;
+    int* order = system->gpuOrder;
+    for (int g=0; g<ngpus; g++) order[g] = g;
+    std::sort(order, order+ngpus, [system](int a, int b) {
+      const struct ncclTopoNode* ga = system->nodes[GPU].nodes+a;
+      const struct ncclTopoNode* gb = system->nodes[GPU].nodes+b;
+      auto hostA = NCCL_TOPO_ID_SYSTEM_ID(ga->id);
+      auto hostB = NCCL_TOPO_ID_SYSTEM_ID(gb->id);
+      if (hostA != hostB) return hostA < hostB;
+      if (ga->gpu.dev != gb->gpu.dev) return ga->gpu.dev < gb->gpu.dev;
+      if (ga->id != gb->id) return ga->id < gb->id;
+      return a < b;
+    });
+    for (int i=0; i<ngpus; i++) {
+      system->gpuPrev[order[i]] = order[(i+ngpus-1)%ngpus];
+      system->gpuNext[order[i]] = order[(i+1)%ngpus];
+    }
+  }
   system->maxWidth = 0.0;
   system->totalWidth = 0.0;
   system->totalNetWidth = LOC_WIDTH; // for intra-node case
   int inter = !system->icnFullyConnected;
   if (inter == 0 && system->nodes[GPU].count == 1) {
     system->maxWidth = LOC_WIDTH;
+    system->totalWidth = LOC_WIDTH;
     return ncclSuccess;
   }
   for (int g=0; g<system->nodes[GPU].count; g++) {
@@ -264,12 +287,35 @@ ncclResult_t ncclTopoSearchNextGpuSort(struct ncclTopoSystem* system, struct ncc
   const uint64_t flag = 1ULL<<(graph->nChannels);
   int ngpus = system->nodes[GPU].count;
   struct ncclTopoLinkList* paths = gpu->paths[GPU];
+  int start = gpu-system->nodes[GPU].nodes;
+  if (system->nodes[NVS].count) {
+    int prevGpu = system->gpuPrev[start];
+    int nextGpu = system->gpuNext[start];
+    int candidates[2];
+    int nCandidates;
+    if (graph->pattern == NCCL_TOPO_PATTERN_RING) {
+      candidates[0] = prevGpu; candidates[1] = nextGpu; nCandidates = 2;
+    } else if (graph->pattern == NCCL_TOPO_PATTERN_SPLIT_TREE ||
+        graph->pattern == NCCL_TOPO_PATTERN_BALANCED_TREE) {
+      candidates[0] = nextGpu; candidates[1] = prevGpu; nCandidates = 2;
+    } else {
+      candidates[0] = nextGpu; nCandidates = 1;
+    }
+    if (prevGpu == nextGpu && nCandidates == 2) nCandidates = 1;
+    int count = 0;
+    for (int i=0; i<nCandidates; i++) {
+      int g = candidates[i];
+      if (g == start || paths[g].count == 0 || (system->nodes[GPU].nodes[g].used & flag)) continue;
+      next[count++] = g;
+    }
+    *countPtr = count;
+    return ncclSuccess;
+  }
   struct ncclTopoLinkList* netPaths = NULL;
   if (sortNet == 1) NCCLCHECK(getNetPaths(system, graph, &netPaths));
 
   struct ncclGpuScore scores[NCCL_TOPO_MAX_NODES];
   memset(scores, 0, ngpus*sizeof(struct ncclGpuScore));
-  int start = gpu-system->nodes[GPU].nodes;
   int count = 0;
   for (int i=1; i<ngpus; i++) {
     int g = (start+i)%ngpus;
@@ -554,8 +600,8 @@ ncclResult_t ncclTopoSearchRecGpu(struct ncclTopoSystem* system, struct ncclTopo
     // Go to next GPU
     int next[NCCL_TOPO_MAX_NODES];
     int count;
-    if (forcedOrder == FORCED_ORDER_PCI) { // Try the PCI order
-      next[0] = step+1;
+    if (forcedOrder == FORCED_ORDER_PCI) { // Use host / device order for NVS systems.
+      next[0] = system->nodes[NVS].count ? system->gpuOrder[step+1] : step+1;
       count = 1;
     } else if (forcedOrder == FORCED_ORDER_REPLAY) { // Try last channel order
       NCCLCHECK(ncclTopoReplayGetGpu(system, graph, step, next));
@@ -605,14 +651,13 @@ ncclResult_t ncclTopoSearchRecNet(struct ncclTopoSystem* system, struct ncclTopo
     }
     net->net.maxChannels--;
 
-    // First try to replay the last channel
-    if (graph->nChannels > 0) {
+    // Replay only when searching for identical channels, as in NCCL 2.32.
+    if (graph->nChannels > 0 && graph->sameChannels == 1) {
       int g;
       NCCLCHECK(ncclTopoReplayGetGpu(system, graph, -1, &g));
       NCCLCHECK(ncclTopoSearchTryGpu(system, graph, saveGraph, 0, backToNet, backToFirstRank, FORCED_ORDER_REPLAY, time, NET, n, g));
-    }
-    if (graph->nChannels == 0 || graph->sameChannels == 0) {
-      if (graph->nChannels == 0) {
+    } else {
+      if (graph->nChannels == 0 && system->nodes[NVS].count == 0) {
         // Always try the PCI order first to set a reference, but don't count in the timeout nor let it run for long
         int t = 1 << 10;
         NCCLCHECK(ncclTopoSearchTryGpu(system, graph, saveGraph, 0, backToNet, backToFirstRank, FORCED_ORDER_PCI, &t, NET, n, 0));
@@ -701,8 +746,9 @@ ncclResult_t ncclTopoSearchRec(struct ncclTopoSystem* system, struct ncclTopoGra
   } else {
     // Intra-node only.
     if (graph->nChannels == 0) {
-      // Try PCI order first
-      NCCLCHECK(ncclTopoSearchTryGpu(system, graph, saveGraph, 0, backToNet, backToFirstRank, FORCED_ORDER_PCI, time, -1, -1, 0));
+      // Try the fixed order first, starting at the first host / device for NVS.
+      int g = system->nodes[NVS].count ? system->gpuOrder[0] : 0;
+      NCCLCHECK(ncclTopoSearchTryGpu(system, graph, saveGraph, 0, backToNet, backToFirstRank, FORCED_ORDER_PCI, time, -1, -1, g));
     } else {
       // Also try to replay previous channel
       int g;
@@ -1069,7 +1115,11 @@ ncclResult_t ncclTopoCompute(ncclTopoSystem* system, struct ncclTopoGraph* graph
   // First try crossnic, then decrease speed and finally increase speedIntra.
   int pass = 1;
   int speedIndex = 0;
-  while (speedArray[speedIndex] > system->maxWidth && speedIndex < nSpeeds-1) speedIndex++;
+  float totalWidth = system->totalWidth;
+  // A tree uses ngpus-1 edges, while a ring uses ngpus edges.
+  if (ngpus > 1 && graph->pattern != NCCL_TOPO_PATTERN_RING) totalWidth *= ngpus*1.0/(ngpus-1);
+  while ((speedArray[speedIndex] > system->maxWidth ||
+          speedArray[speedIndex]*graph->minChannels > totalWidth) && speedIndex < nSpeeds-1) speedIndex++;
   tmpGraph.speedIntra = tmpGraph.speedInter = speedArray[speedIndex];
   int64_t globalTimeout = NCCL_SEARCH_GLOBAL_TIMEOUT;
 
@@ -1169,8 +1219,15 @@ done:
     if (time != 0 && graph->pattern != NCCL_TOPO_PATTERN_RING &&
         tmpGraph.speedIntra == graph->speedIntra && tmpGraph.speedIntra < tmpGraph.speedInter*2 &&
         speedIndex > 0) {
-      tmpGraph.speedIntra = speedArray[--speedIndex];
-      goto search;
+      // In an intra-node chain, some GPU is last in at most minChannels/ngpus
+      // channels. Do not retry a speed that exceeds that GPU's total bandwidth.
+      // Keep inter-node searches unchanged: they also account for NET paths.
+      int maxGpuLoad = tmpGraph.minChannels - tmpGraph.minChannels/ngpus;
+      if (!system->icnFullyConnected || ngpus == 1 ||
+          speedArray[speedIndex-1]*maxGpuLoad <= system->totalWidth) {
+        tmpGraph.speedIntra = speedArray[--speedIndex];
+        goto search;
+      }
     }
     time = -1;
     memcpy(&tmpGraph, graph, sizeof(tmpGraph));

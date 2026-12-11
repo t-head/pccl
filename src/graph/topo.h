@@ -160,6 +160,10 @@ struct ncclTopoSystem {
   float totalNetWidth;
   int icnFullyConnected; // all devices in this topo can connect through icnlink
   bool useEic;
+  // GPU-array indices in host / device order and their neighbors for NVS searches.
+  int gpuOrder[NCCL_TOPO_MAX_NODES];
+  int gpuPrev[NCCL_TOPO_MAX_NODES];
+  int gpuNext[NCCL_TOPO_MAX_NODES];
 };
 
 struct ncclHostNeighborInfo {
