@@ -1,0 +1,21 @@
+{
+  "classification": {
+    "base_ref": "main",
+    "head_sha": "1b0931a8d957aefac51611c889aca1d1c9bc07fc",
+    "input_fingerprint": "4b6d2516baea93086f9cc5e4a70cc48c4294b4a610c00488328130c75ef5676f",
+    "omitted_patches": [],
+    "pr_number": 355,
+    "proposal": {
+      "additional_modules": [],
+      "modules": [
+        "network"
+      ],
+      "reason": "src/init.cc (initTransportsRank) changes the condition before local NET proxy preconnection (`ncclProxyConnect(..., TRANSPORT_NET, ...)`) to skip eager proxy connect when `runtimeConn` is enabled, which is a network transport/proxy connection-behavior change. This takes priority over communicator because it does not alter communicator lifecycle contracts, only when NET proxy resources are connected."
+    },
+    "run_number": 532
+  },
+  "pending_run_id": 48738467432,
+  "reviewers": {
+    "network": 341353320
+  }
+}
