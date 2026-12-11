@@ -938,15 +938,17 @@ def run_all(inputs, test_root, binary_dir, output, hostfile=None, base_environme
             signal.pthread_sigmask(signal.SIG_SETMASK, handoff_mask)
             handoff_mask = None
             final_case, last = last_executed
-            # Non-passing multi-node Cases already went through recovery inside the loop.
-            needs_recovery = last["status"] == "PASSED" and final_case["suite_spec"]["nodes"] > 1
+            # Other Cases already received recovery and diagnostics inside the loop.
+            was_passing = last["status"] == "PASSED"
             if _mark_cancelled(last, interrupted[0]):
-                if needs_recovery:
+                if was_passing and final_case["suite_spec"]["nodes"] > 1:
                     try:
                         if not _recover_multinode(final_case, runtime, last):
                             last["error"] += "; Remote process cleanup not confirmed (see recovery.json)"
                     except (OSError, ValueError, subprocess.SubprocessError) as error:
                         last["error"] += f"; Remote process cleanup not confirmed: {error}"
+                if was_passing:
+                    _capture_dmesg(final_case, runtime)
                 _write_json(output / last["plan"] / last["suite"] / last["name"] / "result.json", last)
                 _write_summary(output, rows)
     finally:
