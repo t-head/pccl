@@ -51,42 +51,13 @@ extern "C" PCCL_PARAM_COMPILER_EXPORT_SYMBOL bool pcclParamIsCacheDisabled(const
   return ret;
 }
 
-// PCCL has no EnvPlugin. Resolve against the environment with the PCCL_/NCCL_
-// dual prefix instead, mirroring pcclGetEnvWithDualPrefix(), and report which
-// spelling supplied the value through *src.
 extern "C" PCCL_PARAM_COMPILER_EXPORT_SYMBOL const char* pcclParamEnvGet(const char* key,
                                                                         const char** src) {
-  if (key == nullptr) return nullptr;
-  initEnv();
+  return pcclGetEnvWithDualPrefix(key, src);
+}
 
-  char pcclName[PCCL_PARAM_KEY_MAX];
-  char ncclName[PCCL_PARAM_KEY_MAX];
-  pcclName[0] = '\0';
-  ncclName[0] = '\0';
-
-  if ((key[0] == 'N' || key[0] == 'P') && strncmp(key + 1, "CCL_", 4) == 0) {
-    if (snprintf(pcclName, sizeof(pcclName), "PCCL%s", key + 4) >= (int)sizeof(pcclName))
-      pcclName[0] = '\0';
-    if (snprintf(ncclName, sizeof(ncclName), "PCCL%s", key + 4) >= (int)sizeof(ncclName))
-      ncclName[0] = '\0';
-    else
-      ncclName[0] = 'N';
-  }
-
-  const char* v = nullptr;
-  if (pcclName[0] != '\0' && (v = getenv(pcclName)) != nullptr) {
-    if (src) *src = pccl::param::utils::srcEnvPccl();
-    return v;
-  }
-  if (ncclName[0] != '\0' && (v = getenv(ncclName)) != nullptr) {
-    if (src) *src = pccl::param::utils::srcEnvNccl();
-    return v;
-  }
-  if ((v = getenv(key)) != nullptr) {
-    if (src) *src = pccl::param::utils::srcEnvRaw();
-    return v;
-  }
-  return nullptr;
+const char* pcclParamEnvGet(const char* key, const char** src, std::string& storage) {
+  return pcclGetEnvWithDualPrefix(key, src, &storage);
 }
 
 // Rewrite a NCCL_* key to its canonical PCCL_* spelling so a caller may bind

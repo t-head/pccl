@@ -11,6 +11,8 @@
 #include <errno.h>
 #include <link.h>
 #include <dlfcn.h>
+#include <new>
+#include <string>
 
 #include "debug.h"
 #include "plugin.h"
@@ -131,8 +133,49 @@ void* ncclOpenProfilerPluginLib(const char* name) {
   return openPluginLib(ncclPluginTypeProfiler, name);
 }
 
-void* ncclOpenEnvPluginLib(const char* name) {
-  return openPluginLib(ncclPluginTypeEnv, name);
+static void* tryOpenEnvCandidate(const std::string& candidate) {
+  constexpr ncclPluginType type = ncclPluginTypeEnv;
+  const char* name = strcasecmp(candidate.c_str(), "STATIC_PLUGIN") == 0 ? nullptr : candidate.c_str();
+  void* handle = dlopen(name, RTLD_NOW | RTLD_LOCAL);
+  if (handle == nullptr) {
+    const char* error = dlerror();
+    INFO(subsys[type], "ENV/Plugin: %s: %s", candidate.c_str(), error ? error : "unknown dynamic loader error");
+    return nullptr;
+  }
+
+  struct link_map* map = nullptr;
+  const bool havePath = dlinfo(handle, RTLD_DI_LINKMAP, &map) == 0 && map && map->l_name;
+  char* savedName = strdup(candidate.c_str());
+  char* savedPath = strdup(havePath ? map->l_name : candidate.c_str());
+  if (savedName == nullptr || savedPath == nullptr) {
+    free(savedName);
+    free(savedPath);
+    dlclose(handle);
+    INFO(subsys[type], "ENV/Plugin: Could not save library information");
+    return nullptr;
+  }
+  libNames[type] = savedName;
+  ncclPluginLibPaths[type] = savedPath;
+  libHandles[type] = handle;
+  return handle;
+}
+
+void* ncclOpenEnvPluginLib(const char* name) try {
+  const std::string prefix = pluginPrefix[ncclPluginTypeEnv];
+  if (name == nullptr || *name == '\0') return tryOpenEnvCandidate(prefix + ".so");
+
+  // Preserve the full explicit pathname and the original candidate order.
+  const std::string candidate(name);
+  if (void* handle = tryOpenEnvCandidate(candidate)) return handle;
+  if (candidate.find('/') == std::string::npos &&
+      (candidate.compare(0, 3, "lib") != 0 || candidate.size() < 3 ||
+       candidate.compare(candidate.size() - 3, 3, ".so") != 0)) {
+    return tryOpenEnvCandidate(prefix + "-" + candidate + ".so");
+  }
+  return nullptr;
+} catch (const std::bad_alloc&) {
+  INFO(subsys[ncclPluginTypeEnv], "ENV/Plugin: Out of memory during library discovery");
+  return nullptr;
 }
 
 void* ncclGetNetPluginLib(enum ncclPluginType type) {

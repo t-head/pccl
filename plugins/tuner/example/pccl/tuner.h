@@ -10,11 +10,25 @@
 #define NCCL_TUNER_H_
 
 #include "pccl.h"
+#include "pccl_plugin_log.h"
 
-typedef enum {NCCL_LOG_ERROR=0, NCCL_LOG_VERSION=1, NCCL_LOG_WARN=2, NCCL_LOG_INFO=3, NCCL_LOG_ABORT=4, NCCL_LOG_TRACE=5} pcclDebugLogLevel;
-typedef enum {NCCL_INIT=1, NCCL_COLL=2, NCCL_P2P=4, NCCL_SHM=8, NCCL_NET=16, NCCL_GRAPH=32, NCCL_TUNING=64, NCCL_ENV=128, NCCL_ALL=~0} pcclDebugLogSubSys;
+#define NCCL_LOG_ERROR PCCL_LOG_ERROR
+#define NCCL_LOG_VERSION PCCL_LOG_VERSION
+#define NCCL_LOG_WARN PCCL_LOG_WARN
+#define NCCL_LOG_INFO PCCL_LOG_INFO
+// Keep the old numeric tuner aliases. New code can use the PCCL names.
+#define NCCL_LOG_ABORT ((pcclDebugLogLevel)4)
+#define NCCL_LOG_TRACE ((pcclDebugLogLevel)5)
 
-typedef void (*pcclDebugLogger_t)(pcclDebugLogLevel level, unsigned long flags, const char *file, int line, const char *fmt, ...);
+#define NCCL_INIT PCCL_INIT
+#define NCCL_COLL PCCL_COLL
+#define NCCL_P2P PCCL_P2P
+#define NCCL_SHM PCCL_SHM
+#define NCCL_NET PCCL_NET
+#define NCCL_GRAPH PCCL_GRAPH
+#define NCCL_TUNING PCCL_TUNING
+#define NCCL_ENV PCCL_ENV
+#define NCCL_ALL PCCL_ALL
 
 #define NCCL_NUM_FUNCTIONS 5 // Send/Recv not included for now
 typedef enum { pcclFuncBroadcast, pcclFuncReduce, pcclFuncAllGather, pcclFuncReduceScatter, pcclFuncAllReduce, pcclFuncSendRecv} pcclFunc_t;

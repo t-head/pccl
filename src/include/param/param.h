@@ -154,7 +154,8 @@ private:
   // Load value from environment variable via the PCCL_/NCCL_ dual prefix
   void loadValue() {
     const char* src = nullptr;
-    const char* envValue = pcclParamEnvGet(info.key, &src);
+    std::string storage;
+    const char* envValue = pcclParamEnvGet(info.key, &src, storage);
     if (envValue != nullptr) {
       T resolvedValue;
       pcclResult_t resolved = parser.resolve(envValue, resolvedValue);
@@ -187,7 +188,8 @@ inline const char* pcclParam<const char*>::operator()() {
 template <>
 inline void pcclParam<const char*>::loadValue() {
   const char* src = nullptr;
-  const char* envValue = pcclParamEnvGet(info.key, &src);
+  std::string storage;
+  const char* envValue = pcclParamEnvGet(info.key, &src, storage);
   if (envValue != nullptr) {
     cstrData = envValue;
     value = cstrData.c_str();
