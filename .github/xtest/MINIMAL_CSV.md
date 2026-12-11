@@ -117,12 +117,32 @@ and intentionally remains present when `NCCL_IB_DISABLE=1`.
 - `validation_summary`: command success plus a successful validation summary.
 - `performance`: the above plus a valid performance table and `metrics.csv`.
   There is no baseline, bandwidth, latency or sample-stability gate.
-- A single-node failure does not prevent later Cases from running.
+- Daily grouping caps single-node 810E `postsil_daily` AllToAll Cases at **180 seconds**.
+  Only generated group CSVs containing a capped Case have a trailing
+  `timeout_cap_seconds` column. A blank or absent cap inherits the Suite timeout;
+  a cap can shorten but never extend it. This is the outer process deadline,
+  independent of `run_test.py`'s inner timer. It does not change the benchmark
+  command, PR sanity bundles, Pod grouping or daily/weekly queue budgets.
+- Single-node execution requires a delegated Linux cgroup v2 under the
+  runner's own cgroup; validation/preparation does not. Each Case shell joins
+  a new child cgroup before running the original command. No CPU, memory or
+  device limit is set. Descendants inherit membership, including those that
+  change process group or start a new POSIX session.
+- Before another Case starts, the executor checks the kernel's `populated`
+  flag, signals remaining members using pidfds when necessary, and removes
+  the empty cgroup. It does not infer emptiness from a process list or require
+  `cgroup.kill`. A command that exits successfully but leaves a live worker
+  to kill is `FAILED`; after confirmed cleanup the next Case can still run.
+  An unavailable cgroup or unconfirmed cleanup stops the group (`NOT_RUN`).
+  The result retains cleanup errors as well as any launcher-stop/reap errors.
+- Cancellation during Case-result or final-summary publication is reflected in
+  the persisted Case, the summary and the run outcome, even for the last Case.
 - Multi-node commands run only on the master. After a multi-node Case does not
-  pass, the runner cleans its per-execution-group cgroup on every worker. It
-  continues only when the Case was not cancelled and every worker confirms
-  cleanup. If cleanup cannot be confirmed or the Case was cancelled, all
-  remaining Cases are marked `NOT_RUN`.
+  pass, the runner cleans its per-execution-group cgroup on every worker. If
+  the kernel lacks `cgroup.kill`, it uses pidfds for confirmed group members.
+  The group must become unpopulated and be removed. Execution continues only
+  when the Case was not cancelled and both the local launcher and all workers
+  are confirmed clean; otherwise, remaining Cases are marked `NOT_RUN`.
 
 `raw.log` is the unmodified diagnostic stream used for checks. Results and raw
 logs remain in the private results area and are uploaded with the run's result

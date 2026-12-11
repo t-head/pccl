@@ -12,6 +12,7 @@ import argparse
 from concurrent.futures import ThreadPoolExecutor
 import csv
 from decimal import Decimal, InvalidOperation
+import errno
 import json
 import os
 from pathlib import Path
@@ -20,6 +21,7 @@ import shlex
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 import uuid
 
@@ -147,6 +149,7 @@ SAFE_BINDING = re.compile(r"[A-Za-z0-9_./:+%@^,=-]+\Z")
 SUMMARY = re.compile(r"^#\s*Out of bounds values\s*:\s*0\s+OK\s*$", re.M)
 SUITE_FIELDS = ["plan", "suite", "nodes", "cards_per_node", "timeout", "env"]
 CASE_FIELDS = ["plan", "suite", "name", "check", "cmd"]
+CAPPED_CASE_FIELDS = [*CASE_FIELDS, "timeout_cap_seconds"]
 CHECKS = {"exit_code", "validation_summary", "performance"}
 RESULT_FIELDS = ["plan", "suite", "name", "check", "status", "return_code",
                  "duration_seconds", "error", "raw_log"]
@@ -154,10 +157,10 @@ METRIC_FIELDS = ["size", "count", "type", "redop", "root", "placement", "time_ki
                  "time", "algbw", "busbw", "wrong", "source_line"]
 
 
-def _read_csv(path, fields):
+def _read_csv(path, fields, *alternative_headers):
     with Path(path).open(newline="", encoding="utf-8") as stream:
         reader = csv.DictReader(stream)
-        if reader.fieldnames != fields:
+        if reader.fieldnames not in (fields, *alternative_headers):
             raise ValueError(f"Unexpected CSV header in {path.name}: {reader.fieldnames}")
         rows = list(reader)
     for row in rows:
@@ -190,7 +193,7 @@ def load_inputs(directory, profile, nodes=None, suite=None):
         raise ValueError("Profile must be standard or notsm")
     metadata = _read_metadata(directory / "export.json")
     suite_rows = _read_csv(directory / "suites.csv", SUITE_FIELDS)
-    case_rows = _read_csv(directory / f"{profile}.csv", CASE_FIELDS)
+    case_rows = _read_csv(directory / f"{profile}.csv", CASE_FIELDS, CAPPED_CASE_FIELDS)
     suites = {}
     for row in suite_rows:
         key = (row["plan"], row["suite"])
@@ -228,6 +231,11 @@ def load_inputs(directory, profile, nodes=None, suite=None):
             raise ValueError("Unknown Case check")
         if not row["cmd"].strip():
             raise ValueError("Case command must not be empty")
+        cap = row.pop("timeout_cap_seconds", "")
+        if cap:
+            if not re.fullmatch(r"[1-9][0-9]*", cap):
+                raise ValueError("Case timeout cap must be a positive integer in seconds")
+            row["timeout_cap_seconds"] = int(cap)
         cases.append({**row, "suite_spec": suites[suite_key]})
     if nodes is not None:
         if type(nodes) is not int or nodes <= 0:
@@ -372,6 +380,134 @@ def _stop_group(process, grace=0.5):
     return existed
 
 
+def _own_cgroup():
+    """Only allocate below the runner's own cgroup v2, never a host sibling."""
+    membership = next((Path(line[3:]) for line in Path("/proc/self/cgroup").read_text().splitlines()
+                       if line.startswith("0::/")), None)
+    if membership is None or ".." in membership.parts:
+        raise OSError("Cannot identify the runner's own cgroup v2")
+
+    def mount_path(field):
+        # mountinfo escapes whitespace and backslashes with octal sequences.
+        return Path(re.sub(r"\\(040|011|012|134)", lambda m: chr(int(m[1], 8)), field))
+
+    pid = str(os.getpid())
+    for line in Path("/proc/self/mountinfo").read_text().splitlines():
+        left, _, right = line.partition(" - ")
+        fields = left.split()
+        filesystem = right.split()
+        if len(fields) < 6 or len(filesystem) < 3 or filesystem[0] != "cgroup2":
+            continue
+        # Either the mount itself (e.g. a read-only bind) or its backing
+        # filesystem can prevent creation of child cgroups.
+        if any("ro" in options.split(",") for options in (fields[5], filesystem[2])):
+            continue
+        mount_root, mount_point = map(mount_path, fields[3:5])
+        if not mount_root.is_absolute() or not mount_point.is_absolute() or ".." in mount_point.parts:
+            continue
+        # Bind mounts may expose a subtree; cgroup namespaces may instead
+        # report membership relative to the visible root. Check PID membership
+        # before accepting any candidate, including a mount of the leaf itself.
+        candidates = [mount_point / membership.relative_to(membership.anchor), mount_point]
+        if ".." not in mount_root.parts:
+            try:
+                candidates.insert(0, mount_point / membership.relative_to(mount_root))
+            except ValueError:
+                pass
+        for parent in dict.fromkeys(candidates):
+            try:
+                procs = (parent / "cgroup.procs").read_text().split()
+            except OSError:
+                continue
+            if pid in procs:
+                return parent
+    raise OSError("Cannot identify the runner's own cgroup v2")
+
+
+def _populated(leaf):
+    events = dict(line.split() for line in (leaf / "cgroup.events").read_text().splitlines())
+    if events.get("populated") not in ("0", "1"):
+        raise ValueError("Missing cgroup population state")
+    return events["populated"] == "1"
+
+
+def _new_local_scope(runtime):
+    if "local_cgroup_parent" not in runtime:
+        runtime["local_cgroup_parent"] = _own_cgroup()
+    return Path(tempfile.mkdtemp(prefix="pccl-case-", dir=runtime["local_cgroup_parent"]))
+
+
+def _release_scope(leaf):
+    # An empty PID list is NOT proof of cleanup. The kernel's hierarchical
+    # populated flag includes concurrent forks and live threads. Successful
+    # rmdir seals the empty leaf against a launcher that has not joined yet.
+    deadline = time.monotonic() + 3
+    procs = leaf / "cgroup.procs"
+    signalled = False
+    signal_errors = {}
+    while True:
+        if not _populated(leaf):
+            try:
+                leaf.rmdir()
+                return signalled
+            except OSError as error:
+                if error.errno != errno.EBUSY or time.monotonic() >= deadline:
+                    raise
+                # An enrolling launcher won the race to the empty leaf.
+                continue
+        members = procs.read_text().split()
+        if time.monotonic() >= deadline:
+            failures = {pid: signal_errors[pid] for pid in members if pid in signal_errors}
+            raise OSError(f"Case cgroup still populated; visible PIDs: {members}; signal errors: {failures}")
+        if members and not (callable(getattr(os, "pidfd_open", None)) and
+                            callable(getattr(signal, "pidfd_send_signal", None))):
+            raise OSError("Cannot safely signal populated Case cgroup without pidfds")
+        for member in set(members):
+            if not member.isdecimal() or int(member) <= 0:
+                raise ValueError(f"Invalid Case cgroup PID: {member!r}")
+            try:
+                fd = os.pidfd_open(int(member))
+                try:
+                    if member in procs.read_text().split():
+                        signal.pidfd_send_signal(fd, signal.SIGKILL)
+                        signalled = True
+                        signal_errors.pop(member, None)
+                finally:
+                    os.close(fd)
+            except ProcessLookupError:
+                pass
+            except OSError as error:
+                signal_errors[member] = str(error)
+        time.sleep(0.05)
+
+
+def _finish_local_case(leaf, process):
+    errors = []
+    residual = False
+    if process is not None and process.returncode is None:
+        # This is our direct unreaped child, possibly still before enrollment.
+        # Never send to a numeric PID/PGID after wait has recycled the leader.
+        try:
+            process.kill()
+        except ProcessLookupError:
+            pass
+        except OSError as error:
+            errors.append(f"launcher stop: {error}")
+        try:
+            process.wait(timeout=2)
+        except (OSError, subprocess.SubprocessError) as error:
+            errors.append(f"launcher reap: {error}")
+    # Reaping our own launcher does not require pidfds. Only now check whether
+    # there are other members; emptiness and successful rmdir still gate reuse.
+    try:
+        residual = _release_scope(leaf)
+    except (OSError, ValueError) as error:
+        errors.insert(0, f"cgroup cleanup: {error}")
+    if errors:
+        raise OSError("; ".join(errors))
+    return residual
+
+
 def _number(value):
     try:
         result = Decimal(value)
@@ -468,6 +604,7 @@ def _result_row(case, status, started, **values):
 
 def run_case(case, runtime, interrupted):
     suite = case["suite_spec"]
+    timeout = min(suite["timeout"], case.get("timeout_cap_seconds", suite["timeout"]))
     directory = runtime["output"] / case["plan"] / case["suite"] / case["name"]
     work = directory / "work"
     directory.mkdir(parents=True, exist_ok=False)
@@ -475,6 +612,8 @@ def run_case(case, runtime, interrupted):
     started = time.monotonic()
     process = None
     return_code = None
+    row = None
+    leaf = None
     try:
         bindings = {"test_root": str(runtime["test_root"]), "binary_dir": str(runtime["binary_dir"]),
                     "result_dir": str(directory),
@@ -524,26 +663,38 @@ def run_case(case, runtime, interrupted):
         command = _with_ib_environment(command)
         _stage_work(work, runtime["runner_root"], runtime["binary_dir"], runtime["hostfile"])
         (directory / "command.txt").write_text(command + "\n", encoding="utf-8")
-        popen_command = ["/bin/sh", "-c", command]
         if suite["nodes"] > 1:
             launcher = runtime["test_root"] / "pccl" / ".github" / "xtest" / "remote_recovery.py"
             popen_command = [sys.executable, str(launcher), "--case-id", runtime["recovery_id"],
                              f"--launch={command}"]
+        else:
+            try:
+                leaf = _new_local_scope(runtime)
+            except (OSError, ValueError) as error:
+                runtime["local_cleanup_error"] = f"Single-node Case containment unavailable: {error}"
+                raise OSError(runtime["local_cleanup_error"]) from error
+            # The shell builtin attaches itself before it can spawn the command.
+            # Pass the original command as data; preserve its shell semantics.
+            enroll = 'printf "0\\n" > "$1/cgroup.procs" || { : > "$3"; exit 125; }; exec /bin/sh -c "$2"'
+            popen_command = ["/bin/sh", "-c", enroll, "pccl-case", str(leaf), command, str(directory / "join.failed")]
         with log_path.open("wb") as output:
             process = subprocess.Popen(popen_command, cwd=work, env=environment,
                                        stdout=output, stderr=subprocess.STDOUT, start_new_session=True)
-            deadline = time.monotonic() + suite["timeout"]
+            deadline = time.monotonic() + timeout
             while True:
                 if interrupted[0] is not None:
                     raise RuntimeError(f"Cancelled by signal {interrupted[0]}")
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
-                    raise subprocess.TimeoutExpired(command, suite["timeout"])
+                    raise subprocess.TimeoutExpired(command, timeout)
                 try:
                     return_code = process.wait(timeout=min(remaining, 0.1))
                     break
                 except subprocess.TimeoutExpired:
                     pass
+        if leaf is not None and return_code == 125 and (directory / "join.failed").exists():
+            runtime["local_cleanup_error"] = "Single-node Case containment unavailable: launcher could not join cgroup"
+            raise OSError(runtime["local_cleanup_error"])
         metrics = _check_result(case, return_code, log_path)
         if metrics:
             with (directory / "metrics.csv").open("w", newline="", encoding="utf-8") as stream:
@@ -553,26 +704,51 @@ def run_case(case, runtime, interrupted):
         row = _result_row(case, "PASSED", started, return_code=return_code)
     except subprocess.TimeoutExpired:
         row = _result_row(case, "TIMEOUT", started, return_code=return_code,
-                          error=f"Case exceeded {suite['timeout']} seconds")
+                          error=f"Case exceeded {timeout} seconds")
     except RuntimeError as error:
         row = _result_row(case, "CANCELLED" if interrupted[0] else "FAILED", started,
                           return_code=return_code, error=str(error))
     except (OSError, ValueError) as error:
         row = _result_row(case, "FAILED", started, return_code=return_code, error=str(error))
     finally:
-        if process is not None:
+        if leaf is not None or process is not None:
             try:
-                residual = _stop_group(process)
-                if residual and row["status"] == "PASSED":
+                residual = _finish_local_case(leaf, process) if leaf is not None else _stop_group(process)
+                if residual and row is not None and row["status"] == "PASSED":
                     row = _result_row(case, "FAILED", started, return_code=return_code,
                                       error="Command left residual local processes")
-            except OSError as error:
-                if row["status"] == "PASSED":
-                    row = _result_row(case, "FAILED", started, return_code=return_code,
-                                      error=f"Process cleanup failed: {error}")
-        row["raw_log"] = "raw.log" if log_path.is_file() else ""
-        _write_json(directory / "result.json", row)
+            except Exception as error:
+                if row is None:
+                    # An unexpected execution error is already unwinding. Report
+                    # secondary cleanup diagnostics without replacing its traceback.
+                    print(f"Case process cleanup also failed: {error}", file=sys.stderr)
+                elif not isinstance(error, (OSError, ValueError, subprocess.SubprocessError)):
+                    raise
+                else:
+                    scope = "Single-node process" if suite["nodes"] == 1 else "Multi-node local process"
+                    runtime["local_cleanup_error"] = f"{scope} cleanup not confirmed: {error}"
+                    row["error"] = "; ".join(filter(None, [row["error"], runtime["local_cleanup_error"]]))
+                    if row["status"] == "PASSED":
+                        row["status"] = "FAILED"
+    # An unexpected exception propagates past this point: never publish a
+    # placeholder result or hide the original failure with a write error.
+    row["raw_log"] = "raw.log" if log_path.is_file() else ""
+    result_path = directory / "result.json"
+    _mark_cancelled(row, interrupted[0])
+    _write_json(result_path, row)
+    # Atomic rename is the Case publication boundary. A cancellation received
+    # during the first write must be reflected on disk and in the returned row.
+    if _mark_cancelled(row, interrupted[0]):
+        _write_json(result_path, row)
     return row
+
+
+def _mark_cancelled(row, signum):
+    if signum is None or row["status"] == "CANCELLED":
+        return False
+    row["error"] = "; ".join(filter(None, [f"Cancelled by signal {signum}", row["error"]]))
+    row["status"] = "CANCELLED"
+    return True
 
 
 def _not_run(case, reason):
@@ -720,7 +896,9 @@ def run_all(inputs, test_root, binary_dir, output, hostfile=None, base_environme
         interrupted[0] = signum
 
     previous = {sig: signal.signal(sig, cancel) for sig in (signal.SIGINT, signal.SIGTERM)}
+    handoff_mask = None
     rows = []
+    last_executed = None
     ordered = sorted(enumerate(inputs["cases"]),
                      key=lambda item: (item[1]["plan"], item[1]["suite"], item[0]))
     try:
@@ -730,6 +908,7 @@ def run_all(inputs, test_root, binary_dir, output, hostfile=None, base_environme
                 continue
             row = run_case(case, runtime, interrupted)
             rows.append(row)
+            last_executed = case, row
             print(f'[{len(rows)}/{len(inputs["cases"])}] '
                   f'{case["plan"]}/{case["suite"]}/{case["name"]}: {row["status"]}', flush=True)
             if row["status"] != "PASSED":
@@ -737,18 +916,49 @@ def run_all(inputs, test_root, binary_dir, output, hostfile=None, base_environme
                 if case["suite_spec"]["nodes"] > 1:
                     recovered = _recover_multinode(case, runtime, row)
                 _capture_dmesg(case, runtime)
+                if runtime.get("local_cleanup_error"):
+                    rows.extend(_not_run(remaining, runtime["local_cleanup_error"])
+                                for _, remaining in ordered[len(rows):])
+                    break
                 if case["suite_spec"]["nodes"] > 1 and (not recovered or row["status"] == "CANCELLED"):
                     reason = "Stopped after multi-node recovery failure; remote process cleanup is not confirmed"
                     rows.extend(_not_run(remaining, reason) for _, remaining in ordered[len(rows):])
                     break
+        expected = {(case["plan"], case["suite"], case["name"]) for case in inputs["cases"]}
+        actual = {(row["plan"], row["suite"], row["name"]) for row in rows}
+        if len(rows) != len(inputs["cases"]) or actual != expected:
+            raise ValueError("Execution count does not match the selected Cases")
+        _write_summary(output, rows)
+        # Block signals across the final check and handler handoff. A signal
+        # arriving in this window stays pending until the old handlers are back.
+        handoff_mask = signal.pthread_sigmask(signal.SIG_BLOCK, previous)
+        if last_executed is not None and interrupted[0] is not None:
+            # Recovery and result publication still belong to the executor.
+            # Restore its mask before spawning any recovery subprocesses.
+            signal.pthread_sigmask(signal.SIG_SETMASK, handoff_mask)
+            handoff_mask = None
+            final_case, last = last_executed
+            # Other Cases already received recovery and diagnostics inside the loop.
+            was_passing = last["status"] == "PASSED"
+            if _mark_cancelled(last, interrupted[0]):
+                if was_passing and final_case["suite_spec"]["nodes"] > 1:
+                    try:
+                        if not _recover_multinode(final_case, runtime, last):
+                            last["error"] += "; Remote process cleanup not confirmed (see recovery.json)"
+                    except (OSError, ValueError, subprocess.SubprocessError) as error:
+                        last["error"] += f"; Remote process cleanup not confirmed: {error}"
+                if was_passing:
+                    _capture_dmesg(final_case, runtime)
+                _write_json(output / last["plan"] / last["suite"] / last["name"] / "result.json", last)
+                _write_summary(output, rows)
     finally:
-        for sig, handler in previous.items():
-            signal.signal(sig, handler)
-    expected = {(case["plan"], case["suite"], case["name"]) for case in inputs["cases"]}
-    actual = {(row["plan"], row["suite"], row["name"]) for row in rows}
-    if len(rows) != len(inputs["cases"]) or actual != expected:
-        raise ValueError("Execution count does not match the selected Cases")
-    _write_summary(output, rows)
+        if handoff_mask is None:
+            handoff_mask = signal.pthread_sigmask(signal.SIG_BLOCK, previous)
+        try:
+            for sig, handler in previous.items():
+                signal.signal(sig, handler)
+        finally:
+            signal.pthread_sigmask(signal.SIG_SETMASK, handoff_mask)
     return rows
 
 

@@ -2,10 +2,13 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import csv
+import errno
+import io
 import json
 import os
 from pathlib import Path
 import shlex
+import signal
 import subprocess
 import sys
 import tempfile
@@ -15,6 +18,8 @@ from unittest import mock
 
 import run_cases
 
+RELEASE_SCOPE = run_cases._release_scope
+
 
 SOURCE = 'a' * 40
 RUNNER = 'b' * 40
@@ -23,10 +28,63 @@ UNITS = '#   (B)   (elements)   us   GB/s   us   GB/s'
 SUMMARY = '# Out of bounds values : 0 OK'
 
 
+def probe_child_enrollment(leaf):
+    # Observe population while the child is still enrolled. Opening without
+    # O_CREAT also rejects a non-cgroup directory instead of creating a file.
+    child_code = '''
+import os
+from pathlib import Path
+import sys
+
+leaf = Path(sys.argv[1])
+with os.fdopen(os.open(leaf / 'cgroup.procs', os.O_WRONLY), 'w') as stream:
+    stream.write(f'{os.getpid()}\\n')
+if 'populated 1' not in (leaf / 'cgroup.events').read_text().splitlines():
+    raise RuntimeError('cgroup did not report the enrolled child')
+'''
+    completed = subprocess.run([sys.executable, '-SB', '-c', child_code, str(leaf)],
+                               capture_output=True, text=True, timeout=5)
+    if completed.returncode:
+        raise OSError(f'cgroup child enrollment probe failed: {completed.stderr.strip()}')
+
+
 class CsvRunnerTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        try:
+            if not callable(getattr(os, 'pidfd_open', None)) or not callable(getattr(signal, 'pidfd_send_signal', None)):
+                raise OSError('real containment tests require both pidfd APIs')
+            # Symbols can exist even when the kernel or syscall policy rejects them.
+            fd = os.pidfd_open(os.getpid())
+            try:
+                signal.pidfd_send_signal(fd, 0)
+            finally:
+                os.close(fd)
+            leaf = run_cases._new_local_scope({})
+            try:
+                probe_child_enrollment(leaf)
+            finally:
+                RELEASE_SCOPE(leaf)
+            cls.real_scope = True
+        except (OSError, ValueError, subprocess.SubprocessError):
+            cls.real_scope = False
+            if os.getenv('PCCL_TEST_REQUIRE_CASE_CGROUP') == '1':
+                raise
+
+    def require_scope(self):
+        if not self.real_scope:
+            self.skipTest('requires usable pidfds and a delegated Linux cgroup v2')
+
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()
         self.root = Path(self.temporary.name)
+        if not self.real_scope:
+            # Format/command tests still launch real shells on laptops and
+            # unprivileged CI. Only kernel-containment tests require a worker.
+            for patch in (mock.patch.object(run_cases, '_new_local_scope', return_value=self.root),
+                          mock.patch.object(run_cases, '_release_scope', return_value=False)):
+                patch.start()
+                self.addCleanup(patch.stop)
         self.input = self.root / 'input'
         (self.input / 'envs').mkdir(parents=True)
         self.test_root = self.root / 'build-output'
@@ -76,7 +134,10 @@ class CsvRunnerTests(unittest.TestCase):
         for index, case in enumerate(cases):
             rows.append({'plan': 'plan', 'suite': 'suite', 'name': case.get('name', f'case_{index}'),
                          'check': case.get('check', 'exit_code'), 'cmd': case['cmd']})
-        self.write_csv(f'{profile}.csv', run_cases.CASE_FIELDS, rows)
+            if 'timeout_cap_seconds' in case:
+                rows[-1]['timeout_cap_seconds'] = case['timeout_cap_seconds']
+        fields = run_cases.CAPPED_CASE_FIELDS if any('timeout_cap_seconds' in r for r in rows) else run_cases.CASE_FIELDS
+        self.write_csv(f'{profile}.csv', fields, rows)
         return run_cases.load_inputs(self.input, profile)
 
     def execute(self, inputs, hostfile=None, mpi_interface=None, build_identity=None,
@@ -406,10 +467,362 @@ class CsvRunnerTests(unittest.TestCase):
         self.assertIn('wrong values', rows[0]['error'])
 
     def test_timeout_terminates_case_and_preserves_log(self):
-        rows = self.execute(self.inputs([{'cmd': 'printf "before timeout\\n"; sleep 30'}], timeout=1))
+        rows = self.execute(self.inputs([{'cmd': 'printf "before timeout\\n"; exec sleep 30'}], timeout=1))
         self.assertEqual(rows[0]['status'], 'TIMEOUT')
         self.assertLess(rows[0]['duration_seconds'], 5)
         self.assertIn('before timeout', (self.root / 'output-1/plan/suite/case_0/raw.log').read_text())
+
+    def test_capped_timeout_reaps_runner_subgroup_before_next_case(self):
+        self.require_scope()
+        # A real subgroup owns a resource and ignores TERM. The following
+        # Case must be able to acquire it immediately, not after a grace sleep.
+        lock = self.root / 'device.lock'
+        (self.runner / 'run_test.py').write_text(
+            'import fcntl, os, signal, sys, time\n'
+            f'f = open({str(lock)!r}, "a")\n'
+            'if "--check-lock" in sys.argv:\n'
+            '    fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)\n'
+            '    sys.exit(0)\n'
+            'os.setpgrp()\n'
+            'signal.signal(signal.SIGTERM, signal.SIG_IGN)\n'
+            'fcntl.flock(f, fcntl.LOCK_EX)\n'
+            'print("isolated runner started", flush=True)\n'
+            'time.sleep(8)\n')
+        rows = self.execute(self.inputs([
+            {'cmd': 'python3 run_test.py; :', 'timeout_cap_seconds': 3},
+            {'cmd': 'python3 run_test.py --check-lock'},
+        ], timeout=10))
+        self.assertIn('isolated runner started',
+                      (self.root / 'output-1/plan/suite/case_0/raw.log').read_text())
+        self.assertEqual([row['status'] for row in rows], ['TIMEOUT', 'PASSED'])
+        self.assertEqual(rows[0]['error'], 'Case exceeded 3 seconds')
+
+    def test_optional_cap_can_never_extend_the_suite_deadline(self):
+        inputs = self.inputs([{'cmd': 'exec sleep 2', 'timeout_cap_seconds': 180}, {'cmd': 'true'}], timeout=1)
+        self.assertNotIn('timeout_cap_seconds', inputs['cases'][1])
+        rows = self.execute(inputs)
+        self.assertEqual([row['status'] for row in rows], ['TIMEOUT', 'PASSED'])
+        self.assertIn('Case exceeded 1 seconds', rows[0]['error'])
+
+    def test_invalid_case_timeout_caps_are_rejected_during_prepare(self):
+        for value in ('0', '-1', '+1', '01', '1.5', ' 2', 'true'):
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, 'Case timeout cap'):
+                self.inputs([{'cmd': 'true', 'timeout_cap_seconds': value}])
+
+    def test_missing_delegation_stops_before_launch(self):
+        with mock.patch.object(run_cases, '_new_local_scope', side_effect=PermissionError('no delegation')), \
+                mock.patch.object(subprocess, 'Popen') as launch:
+            rows = self.execute(self.inputs([{'cmd': 'true'}, {'cmd': 'true'}]))
+        launch.assert_not_called()
+        self.assertEqual([r['status'] for r in rows], ['FAILED', 'NOT_RUN'])
+        self.assertIn('no delegation', rows[1]['error'])
+
+    def test_own_cgroup_resolves_mounts_and_checks_membership(self):
+        mount_point = self.root / 'cgroup view'
+        escaped_mount_point = str(mount_point).replace(' ', r'\040')
+        (mount_point / 'job').mkdir(parents=True)
+        procs = mount_point / 'job/cgroup.procs'
+        procs.write_text(f'{os.getpid()}\n')
+        read_text = Path.read_text
+
+        def read_proc(path, *args, **kwargs):
+            if str(path) == '/proc/self/cgroup':
+                return f'0::{membership}\n'
+            if str(path) == '/proc/self/mountinfo':
+                return f'42 21 0:26 {mount_root} {escaped_mount_point} rw - {fs_type} cgroup rw\n'
+            return read_text(path, *args, **kwargs)
+
+        with mock.patch.object(Path, 'read_text', read_proc):
+            for membership, mount_root in (('/delegated/job', '/delegated'),
+                                           ('/job', '/'), ('/job', '/..')):
+                with self.subTest(membership=membership, mount_root=mount_root):
+                    fs_type = 'cgroup2'
+                    self.assertEqual(run_cases._own_cgroup(), mount_point / 'job')
+                    fs_type = 'cgroup'
+                    with self.assertRaisesRegex(OSError, 'Cannot identify'):
+                        run_cases._own_cgroup()
+            membership, mount_root, fs_type = '/delegated/job', '/delegated', 'cgroup2'
+            procs.write_text(f'{os.getpid()}0\n')
+            with self.assertRaisesRegex(OSError, 'Cannot identify'):
+                run_cases._own_cgroup()
+
+    def test_own_cgroup_skips_read_only_views_before_writable_mount(self):
+        views = [self.root / name for name in ('ro-mount', 'ro-superblock', 'writable')]
+        for view in views:
+            (view / 'job').mkdir(parents=True)
+            (view / 'job/cgroup.procs').write_text(f'{os.getpid()}\n')
+        entries = [
+            f'42 21 0:26 /delegated {views[0]} ro,nosuid - cgroup2 cgroup rw',
+            f'43 21 0:27 /delegated {views[1]} rw,nosuid - cgroup2 cgroup ro',
+            f'44 21 0:26 /delegated {views[2]} rw,nosuid - cgroup2 cgroup rw',
+        ]
+        read_text = Path.read_text
+
+        def read_proc(path, *args, **kwargs):
+            if str(path) == '/proc/self/cgroup':
+                return '0::/delegated/job\n'
+            if str(path) == '/proc/self/mountinfo':
+                return '\n'.join(entries)
+            return read_text(path, *args, **kwargs)
+
+        with mock.patch.object(Path, 'read_text', read_proc):
+            self.assertEqual(run_cases._own_cgroup(), views[2] / 'job')
+            entries.pop()
+            with self.assertRaisesRegex(OSError, 'Cannot identify'):
+                run_cases._own_cgroup()
+
+    def test_rejected_enrollment_never_executes_the_command(self):
+        leaf = self.root / 'reject-attach'
+        (leaf / 'cgroup.procs').mkdir(parents=True)
+        marker = self.root / 'not-started'
+        with mock.patch.object(run_cases, '_new_local_scope', return_value=leaf), \
+                mock.patch.object(run_cases, '_release_scope', return_value=False):
+            rows = self.execute(self.inputs([{'cmd': f'touch {marker}'}, {'cmd': 'true'}]))
+        self.assertFalse(marker.exists())
+        self.assertEqual([r['status'] for r in rows], ['FAILED', 'NOT_RUN'])
+        self.assertIn('could not join', rows[1]['error'])
+
+    def test_background_process_fails_case_but_not_the_next_one(self):
+        self.require_scope()
+        rows = self.execute(self.inputs([{'cmd': 'sleep 10 & exit 0'}, {'cmd': 'true'}]))
+        self.assertEqual([r['status'] for r in rows], ['FAILED', 'PASSED'])
+        self.assertIn('residual local processes', rows[0]['error'])
+
+    def test_empty_pid_sample_does_not_prove_empty_cgroup(self):
+        leaf = mock.MagicMock()
+        procs = (leaf / 'cgroup.procs').read_text
+        procs.side_effect = ['', '41', '41']
+        # Use the real cleanup function even on an unprivileged runner.
+        with mock.patch.object(run_cases, '_populated', side_effect=[True, True, False]), \
+                mock.patch.object(run_cases.time, 'sleep'), \
+                mock.patch.object(os, 'pidfd_open', return_value=64, create=True), \
+                mock.patch.object(signal, 'pidfd_send_signal', create=True) as send, \
+                mock.patch.object(os, 'close'):
+            self.assertTrue(RELEASE_SCOPE(leaf))
+        send.assert_called_once_with(64, signal.SIGKILL)
+        leaf.rmdir.assert_called_once()
+
+    def test_enrollment_race_retries_until_leaf_is_sealed(self):
+        leaf = mock.MagicMock()
+        leaf.rmdir.side_effect = [OSError(errno.EBUSY, 'launcher joining'), None]
+        (leaf / 'cgroup.procs').read_text.return_value = '17'
+        with mock.patch.object(run_cases, '_populated', side_effect=[False, True, False]), \
+                mock.patch.object(os, 'pidfd_open', return_value=53, create=True), \
+                mock.patch.object(signal, 'pidfd_send_signal', create=True) as send, \
+                mock.patch.object(os, 'close'), mock.patch.object(run_cases.time, 'sleep'):
+            self.assertTrue(RELEASE_SCOPE(leaf))
+        send.assert_called_once_with(53, signal.SIGKILL)
+        self.assertEqual(leaf.rmdir.call_count, 2)
+
+    def test_detached_forking_worker_is_gone_before_next_case(self):
+        self.require_scope()
+        lock = self.root / 'inherited.lock'
+        (self.runner / 'run_test.py').write_text(
+            'import fcntl, os, sys, time\n'
+            f'f = open({str(lock)!r}, "a")\n'
+            'fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)\n'
+            'if "check" in sys.argv: sys.exit(0)\n'
+            'if os.fork(): sys.exit(0)\n'
+            'os.setsid()\n'
+            'if os.fork(): os._exit(0)\n'
+            'time.sleep(10)\n')
+        rows = self.execute(self.inputs([{'cmd': 'python3 run_test.py'}, {'cmd': 'python3 run_test.py check'}]))
+        self.assertEqual([r['status'] for r in rows], ['FAILED', 'PASSED'])
+        self.assertIn('residual', rows[0]['error'])
+
+    def test_inaccessible_member_does_not_prevent_peer_cleanup_or_confirm_empty(self):
+        leaf = mock.MagicMock()
+        (leaf / 'cgroup.procs').read_text.return_value = '41 42'
+        def send(fd, sig):
+            if fd == 41:
+                raise PermissionError('denied')
+        with mock.patch.object(run_cases, '_populated', return_value=True), \
+                mock.patch.object(run_cases.time, 'monotonic', side_effect=[0, 0, 4]), \
+                mock.patch.object(run_cases.time, 'sleep'), \
+                mock.patch.object(os, 'pidfd_open', side_effect=int, create=True), \
+                mock.patch.object(signal, 'pidfd_send_signal', side_effect=send, create=True) as signals, \
+                mock.patch.object(os, 'close'):
+            with self.assertRaisesRegex(OSError, '41.*denied'):
+                RELEASE_SCOPE(leaf)
+        self.assertCountEqual(signals.call_args_list, [mock.call(41, signal.SIGKILL), mock.call(42, signal.SIGKILL)])
+        leaf.rmdir.assert_not_called()
+
+    def test_without_pidfds_rechecks_scope_after_reaping_only_owned_launcher(self):
+        # Use a real child and model the kernel's population flag (also on macOS).
+        for surviving_peer in (False, True):
+            with self.subTest(peer=surviving_peer), subprocess.Popen(['sleep', '10']) as child:
+                leaf = mock.MagicMock()
+                (leaf / 'cgroup.procs').read_text.return_value = '123'
+                def populated(_):
+                    self.assertIsNotNone(child.returncode, 'scope was checked before the child was reaped')
+                    return surviving_peer
+                with mock.patch.object(run_cases, '_populated', side_effect=populated), \
+                        mock.patch.object(run_cases, '_release_scope', wraps=RELEASE_SCOPE), \
+                        mock.patch.object(os, 'pidfd_open', None, create=True), \
+                        mock.patch.object(signal, 'pidfd_send_signal', None, create=True):
+                    if surviving_peer:
+                        with self.assertRaisesRegex(OSError, 'without pidfds'):
+                            run_cases._finish_local_case(leaf, child)
+                        leaf.rmdir.assert_not_called()
+                    else:
+                        self.assertFalse(run_cases._finish_local_case(leaf, child))
+                        leaf.rmdir.assert_called_once()
+
+    def test_real_scope_probe_checks_both_pidfd_apis_and_syscall_permissions(self):
+        class Probe(CsvRunnerTests):
+            pass
+        for missing in ('open', 'send', 'denied'):
+            for required in (False, True):
+                with self.subTest(missing=missing, required=required), \
+                        mock.patch.dict(os.environ, PCCL_TEST_REQUIRE_CASE_CGROUP=str(int(required))), \
+                        mock.patch.object(os, 'pidfd_open', None if missing == 'open' else mock.Mock(return_value=41),
+                                          create=True), \
+                        mock.patch.object(signal, 'pidfd_send_signal', None if missing == 'send' else
+                                          mock.Mock(side_effect=PermissionError('denied')), create=True), \
+                        mock.patch.object(os, 'close') as close, \
+                        mock.patch.object(run_cases, '_new_local_scope') as new_scope:
+                    if required:
+                        with self.assertRaises(OSError):
+                            Probe.setUpClass()
+                    else:
+                        Probe.setUpClass()
+                    self.assertFalse(Probe.real_scope)
+                    new_scope.assert_not_called()
+                    if missing == 'denied':
+                        close.assert_called_once_with(41)
+
+    def test_reap_and_signal_errors_preserve_first_cleanup_error(self):
+        child = mock.Mock(returncode=None)
+        child.kill.side_effect = PermissionError('signal denied')
+        child.wait.side_effect = subprocess.TimeoutExpired('wait', 2)
+        with mock.patch.object(run_cases, '_release_scope', side_effect=OSError('remaining PID 123')):
+            with self.assertRaisesRegex(OSError, 'remaining PID 123.*signal denied.*launcher reap:.*timed out'):
+                run_cases._finish_local_case(self.root, child)
+
+    def test_real_scope_probe_checks_child_enrollment_and_population(self):
+        module = sys.modules[__name__]
+
+        class Probe(CsvRunnerTests):
+            pass
+
+        for result, failure in ((subprocess.CompletedProcess([], 0, '', ''), None),
+                                (subprocess.CompletedProcess([], 1, '', 'migration denied'), 'migration denied'),
+                                (subprocess.CompletedProcess([], 1, '', 'not populated'), 'not populated'),
+                                (subprocess.TimeoutExpired('enrollment probe', 5), 'timed out')):
+            for required in (False, True):
+                with self.subTest(failure=failure, required=required), \
+                        mock.patch.dict(os.environ, PCCL_TEST_REQUIRE_CASE_CGROUP=str(int(required))), \
+                        mock.patch.object(os, 'pidfd_open', return_value=41, create=True), \
+                        mock.patch.object(signal, 'pidfd_send_signal', create=True), \
+                        mock.patch.object(os, 'close'), \
+                        mock.patch.object(run_cases, '_new_local_scope', return_value=self.root), \
+                        mock.patch.object(module, 'RELEASE_SCOPE') as release, \
+                        mock.patch.object(subprocess, 'run') as execute:
+                    if isinstance(result, Exception):
+                        execute.side_effect = result
+                    else:
+                        execute.return_value = result
+                    if required and failure:
+                        with self.assertRaisesRegex((OSError, subprocess.TimeoutExpired), failure):
+                            Probe.setUpClass()
+                    else:
+                        Probe.setUpClass()
+                    self.assertEqual(Probe.real_scope, failure is None)
+                    release.assert_called_once_with(self.root)
+                    self.assertEqual(execute.call_args.args[0][-1], str(self.root))
+
+    def test_cancellation_during_publication_consistent_with_summary_and_exit(self):
+        write = run_cases._write_json
+        for target in ('result.json', 'summary.json'):
+            delivered = False
+            def cancel_during_write(path, data):
+                nonlocal delivered
+                if path.name == target and not delivered:
+                    delivered = True
+                    signal.raise_signal(signal.SIGTERM)
+                write(path, data)
+            with self.subTest(file=target), mock.patch.object(run_cases, '_write_json', side_effect=cancel_during_write):
+                rows = self.execute(self.inputs([{'cmd': 'true'}]))
+                root = self.root / f'output-{self.output_number}'
+                self.assertEqual(rows[0]['status'], 'CANCELLED')
+                self.assertEqual(rows[0]['return_code'], 0)
+                self.assertEqual(json.loads((root / 'plan/suite/case_0/result.json').read_text()), rows[0])
+                self.assertEqual(json.loads((root / 'summary.json').read_text())['counts'], {'CANCELLED': 1})
+                with (root / 'results.csv').open() as f:
+                    self.assertEqual(next(csv.DictReader(f))['status'], 'CANCELLED')
+
+    def test_cancellation_during_wait_preserves_cleanup_error(self):
+        wait = subprocess.Popen.wait
+        def cancel_on_exit(proc, *args, **kwargs):
+            rc = wait(proc, *args, **kwargs)
+            signal.raise_signal(signal.SIGTERM)
+            return rc
+        with mock.patch.object(subprocess.Popen, 'wait', cancel_on_exit), \
+                mock.patch.object(run_cases, '_new_local_scope', return_value=self.root), \
+                mock.patch.object(run_cases, '_release_scope', side_effect=OSError('population unavailable')):
+            rows = self.execute(self.inputs([{'cmd': 'true'}, {'cmd': 'true'}]))
+        self.assertEqual([r['status'] for r in rows], ['CANCELLED', 'NOT_RUN'])
+        self.assertIn('population unavailable', rows[0]['error'])
+        self.assertIn('not confirmed', rows[1]['error'])
+
+    def test_unexpected_error_before_launch_is_not_replaced_by_a_result(self):
+        failure = KeyError('stage failed')
+        with mock.patch.object(run_cases, '_stage_work', side_effect=failure), self.assertRaises(KeyError) as cm:
+            self.execute(self.inputs([{'cmd': 'true'}]))
+        self.assertIs(cm.exception, failure)
+        self.assertFalse((self.root / 'output-1/plan/suite/case_0/result.json').exists())
+
+    def test_unexpected_wait_error_is_preserved_after_cleanup(self):
+        failure = KeyError('wait failed')
+        for secondary in (None, OSError('reap failed')):
+            with self.subTest(secondary=secondary), mock.patch.object(subprocess, 'Popen') as popen, \
+                    mock.patch.object(run_cases, '_new_local_scope', return_value=self.root), \
+                    mock.patch.object(run_cases, '_release_scope') as scope, \
+                    mock.patch.object(sys, 'stderr', new_callable=io.StringIO) as diagnostics:
+                child = popen.return_value
+                child.pid, child.returncode = 40, None
+                child.wait.side_effect = [failure, secondary]
+                with self.assertRaises(KeyError) as cm:
+                    self.execute(self.inputs([{'cmd': 'true'}]))
+                self.assertIs(cm.exception, failure)
+                scope.assert_called_once()
+                self.assertEqual(child.wait.call_args_list[-1], mock.call(timeout=2))
+                if secondary:
+                    self.assertIn('reap failed', diagnostics.getvalue())
+                directory = self.root / f'output-{self.output_number}/plan/suite/case_0'
+                self.assertTrue((directory / 'raw.log').exists())
+                self.assertFalse((directory / 'result.json').exists())
+
+    def test_timed_out_zombie_leader_with_live_worker_releases_lock(self):
+        self.require_scope()
+        lock = self.root / 'worker.lock'
+        (self.runner / 'run_test.py').write_text(
+            'import ctypes, fcntl, os, signal, sys, threading, time\n'
+            f'path = {str(lock)!r}\n'
+            'if "--check" in sys.argv:\n'
+            '    fcntl.flock(open(path, "a"), fcntl.LOCK_EX | fcntl.LOCK_NB)\n'
+            '    sys.exit(0)\n'
+            'os.setpgrp()\n'
+            'signal.signal(signal.SIGTERM, signal.SIG_IGN)\n'
+            'def worker():\n'
+            '    with open(path, "a") as f:\n'
+            '        fcntl.flock(f, fcntl.LOCK_EX)\n'
+            '        for _ in range(200):\n'
+            '            with open("/proc/self/stat") as stat:\n'
+            '                if stat.read().rsplit(") ", 1)[1].startswith("Z "):\n'
+            '                    print("zombie leader; worker holds lock", flush=True)\n'
+            '                    break\n'
+            '            time.sleep(0.01)\n'
+            '        time.sleep(10)\n'
+            '    os._exit(1)\n'
+            'threading.Thread(target=worker).start()\n'
+            'ctypes.CDLL(None).pthread_exit(None)\n')
+        rows = self.execute(self.inputs([{'cmd': 'python3 run_test.py; :', 'timeout_cap_seconds': 3},
+                                         {'cmd': 'python3 run_test.py --check'}]))
+        self.assertIn('zombie leader; worker holds lock',
+                      (self.root / 'output-1/plan/suite/case_0/raw.log').read_text())
+        self.assertEqual([row['status'] for row in rows], ['TIMEOUT', 'PASSED'])
+        self.assertEqual(rows[0]['error'], 'Case exceeded 3 seconds')
 
     def test_multinode_binds_real_hostfile_and_runs_on_controller(self):
         hostfile = self.root / 'allocated-hosts.cfg'
@@ -435,6 +848,125 @@ class CsvRunnerTests(unittest.TestCase):
         self.assertTrue(marker.exists())
         recovery.assert_called_once()
 
+    def test_late_multinode_cancel_recovers_each_worker_exactly_once(self):
+        hostfile = self.root / 'hosts.cfg'
+        hostfile.write_text('worker-a\nworker-b\n')
+        for command, safe in [('true', True), ('true', False), ('exit 1', True)]:
+            delivered = False
+            write = run_cases._write_json
+            def cancel_during_summary(path, data):
+                nonlocal delivered
+                if path.name == 'summary.json' and not delivered:
+                    delivered = True
+                    signal.raise_signal(signal.SIGTERM)
+                return write(path, data)
+            def report(host, script, case_id):
+                return {'safe': safe or host == 'worker-a'}
+            with self.subTest(cmd=command, safe=safe), \
+                    mock.patch.object(run_cases, '_write_json', side_effect=cancel_during_summary), \
+                    mock.patch.object(run_cases, '_remote_recovery', side_effect=report) as recover:
+                rows = self.execute(self.inputs([{'cmd': 'true'}, {'name': 'final', 'cmd': command}], nodes=2), hostfile)
+                root = self.root / f'output-{self.output_number}'
+                last = root / 'plan/suite/final'
+                self.assertEqual([r['status'] for r in rows], ['PASSED', 'CANCELLED'])
+                self.assertCountEqual([call.args[0] for call in recover.call_args_list], ['worker-a', 'worker-b'])
+                self.capture_dmesg.assert_called_once()
+                self.assertEqual(self.capture_dmesg.call_args.args[0]['name'], 'final')
+                self.assertEqual(json.loads((last / 'recovery.json').read_text())['safe'], safe)
+                self.assertEqual(json.loads((last / 'result.json').read_text()), rows[-1])
+                self.assertEqual(json.loads((root / 'summary.json').read_text())['counts'], {'PASSED': 1, 'CANCELLED': 1})
+                if not safe:
+                    self.assertIn('Remote process cleanup not confirmed', rows[-1]['error'])
+
+    def test_cancel_between_multinode_cases_recovers_last_executed_case(self):
+        hostfile = self.root / 'hosts.cfg'
+        hostfile.write_text('worker-a\nworker-b\n')
+        run_case = run_cases.run_case
+
+        def cancel_after_case(*args):
+            row = run_case(*args)
+            signal.raise_signal(signal.SIGTERM)
+            return row
+
+        inputs = self.inputs([{'cmd': 'true'}, {'cmd': 'true'}, {'cmd': 'true'}], nodes=2)
+        with mock.patch.object(run_cases, 'run_case', side_effect=cancel_after_case) as execute, \
+                mock.patch.object(run_cases, '_recover_multinode', return_value=True) as recover:
+            rows = self.execute(inputs, hostfile)
+        root = self.root / 'output-1'
+        execute.assert_called_once()
+        recover.assert_called_once()
+        self.assertIs(recover.call_args.args[0], inputs['cases'][0])
+        self.assertEqual([row['status'] for row in rows], ['CANCELLED', 'NOT_RUN', 'NOT_RUN'])
+        self.assertEqual(json.loads((root / 'plan/suite/case_0/result.json').read_text()), rows[0])
+        self.assertEqual(json.loads((root / 'summary.json').read_text())['counts'],
+                         {'CANCELLED': 1, 'NOT_RUN': 2})
+        with (root / 'results.csv').open() as stream:
+            self.assertEqual([row['status'] for row in csv.DictReader(stream)],
+                             ['CANCELLED', 'NOT_RUN', 'NOT_RUN'])
+
+    def test_signal_handlers_stay_installed_during_late_multinode_recovery(self):
+        hostfile = self.root / 'hosts.cfg'
+        hostfile.write_text('worker-a\nworker-b\n')
+        write_summary = run_cases._write_summary
+        previous = mock.Mock()
+        delivered = False
+
+        def cancel_after_summary(*args):
+            nonlocal delivered
+            write_summary(*args)
+            if not delivered:
+                delivered = True
+                signal.raise_signal(signal.SIGTERM)
+
+        def recover_with_second_signal(*args):
+            signal.raise_signal(signal.SIGINT)
+            return True
+
+        old_int = signal.signal(signal.SIGINT, previous)
+        try:
+            with mock.patch.object(run_cases, '_write_summary', side_effect=cancel_after_summary) as publish, \
+                    mock.patch.object(run_cases, '_recover_multinode', side_effect=recover_with_second_signal) as recover:
+                rows = self.execute(self.inputs([{'cmd': 'true'}], nodes=2), hostfile)
+            self.assertIs(signal.getsignal(signal.SIGINT), previous)
+        finally:
+            signal.signal(signal.SIGINT, old_int)
+        previous.assert_not_called()
+        recover.assert_called_once()
+        self.assertEqual(publish.call_count, 2)
+        self.assertEqual(rows[0]['status'], 'CANCELLED')
+        root = self.root / 'output-1'
+        self.assertEqual(json.loads((root / 'plan/suite/case_0/result.json').read_text()), rows[0])
+        self.assertEqual(json.loads((root / 'summary.json').read_text())['counts'], {'CANCELLED': 1})
+
+    def test_signal_during_handler_handoff_reaches_previous_handler(self):
+        hostfile = self.root / 'hosts.cfg'
+        hostfile.write_text('worker-a\nworker-b\n')
+        install_handler = signal.signal
+        previous = mock.Mock()
+
+        def signal_before_restore(signum, handler):
+            if signum == signal.SIGTERM and handler is previous:
+                signal.raise_signal(signal.SIGTERM)
+                previous.assert_not_called()
+            return install_handler(signum, handler)
+
+        old_term = install_handler(signal.SIGTERM, previous)
+        old_mask = signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGTERM})
+        try:
+            expected_mask = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGINT}) | {signal.SIGINT}
+            with mock.patch.object(run_cases.signal, 'signal', side_effect=signal_before_restore), \
+                    mock.patch.object(run_cases, '_recover_multinode') as recover:
+                rows = self.execute(self.inputs([{'cmd': 'true'}], nodes=2), hostfile)
+            self.assertIs(signal.getsignal(signal.SIGTERM), previous)
+            self.assertEqual(signal.pthread_sigmask(signal.SIG_BLOCK, set()), expected_mask)
+        finally:
+            install_handler(signal.SIGTERM, old_term)
+            signal.pthread_sigmask(signal.SIG_SETMASK, old_mask)
+        previous.assert_called_once()
+        self.assertEqual(previous.call_args.args[0], signal.SIGTERM)
+        recover.assert_not_called()
+        self.assertEqual(rows[0]['status'], 'PASSED')
+
     def test_multinode_recovery_failure_stops_remaining_cases(self):
         hostfile = self.root / 'hosts.cfg'
         hostfile.write_text('worker-a\nworker-b\n')
@@ -443,6 +975,30 @@ class CsvRunnerTests(unittest.TestCase):
             rows = self.execute(self.inputs([{'cmd': 'exit 1'}, {'cmd': f'touch {marker}'}], nodes=2), hostfile)
         self.assertEqual([row['status'] for row in rows], ['FAILED', 'NOT_RUN'])
         self.assertFalse(marker.exists())
+
+    def test_multinode_launcher_reap_failure_stops_even_after_remote_recovery(self):
+        hostfile = self.root / 'hosts.cfg'
+        hostfile.write_text('worker-a\nworker-b\n')
+        marker = self.root / 'must-not-exist'
+        stop_group = run_cases._stop_group
+
+        def stop_then_fail(process):
+            # Reap the real fixture process before simulating a failed reap.
+            stop_group(process)
+            raise subprocess.TimeoutExpired('launcher wait', 2)
+
+        inputs = self.inputs([{'cmd': 'exec sleep 4'}, {'cmd': f'touch {marker}'}], nodes=2, timeout=1)
+        with mock.patch.object(run_cases, '_stop_group', side_effect=stop_then_fail), \
+                mock.patch.object(run_cases, '_recover_multinode', return_value=True) as recover:
+            rows = self.execute(inputs, hostfile)
+        recover.assert_called_once()
+        self.assertFalse(marker.exists())
+        self.assertEqual([row['status'] for row in rows], ['TIMEOUT', 'NOT_RUN'])
+        self.assertIn('Case exceeded 1 seconds', rows[0]['error'])
+        self.assertIn('launcher wait', rows[0]['error'])
+        self.assertIn('Multi-node local process cleanup not confirmed', rows[1]['error'])
+        result = self.root / 'output-1/plan/suite/case_0/result.json'
+        self.assertEqual(json.loads(result.read_text()), rows[0])
 
     def test_remote_recovery_faults_are_unsafe_and_controller_pid_is_forwarded(self):
         script = self.root / 'remote_recovery.py'
