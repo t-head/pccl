@@ -199,6 +199,7 @@ jobs:
           PCCL_TESTS_REVISION: ${{ steps.pccl-tests.outputs.sha }}
           PCCL_TESTS_BRANCH: ${{ steps.pccl-tests.outputs.branch }}
         run: |
+          python3 -S -B plugins/gin/eic/test_va_segments.py
           python3 -S -B -W error::ResourceWarning -m unittest discover \
             -s .github/xtest -p 'test_run_cases.py' -v
           python3 -S -B -m unittest discover -s .github/xtest -p 'test_artifact_cache.py' -v

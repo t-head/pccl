@@ -202,6 +202,8 @@ $(BINDIR)/$(PARAMBIN): $(PARAMBINOBJ) $(LIBDIR)/$(LIBTARGET)
 	mkdir -p $(BINDIR)
 	$(CXX) $(CXXFLAGS) $< -o $@ -L$(LIBDIR) -lpccl $(LDFLAGS)
 
+# The generated file embeds PREFIX, which may change between installations.
+.PHONY: $(PKGDIR)/pccl.pc
 $(PKGDIR)/pccl.pc : pccl.pc.in
 	mkdir -p $(PKGDIR)
 	@printf "Generating %-35s > %s\n" $< $@
@@ -263,7 +265,7 @@ clean :
 	cd ${TESTSDIR}/graph_search_test && make clean
 	cd ${TESTSDIR}/unit_test && make clean
 
-install : lib binary
+install : lib binary $(PKGDIR)/pccl.pc
 	mkdir -p $(PREFIX)/lib
 	mkdir -p $(PREFIX)/lib/pkgconfig
 	mkdir -p $(PREFIX)/include

@@ -155,7 +155,7 @@ static ncclResult_t ncclGinPluginDisableOtherExternal(int pluginIndex) {
 
 static void initPluginLibsOnceFunc() {
   char* ginPluginName = nullptr;
-  const char* defaultGinPlugins[] = {"libpccl-gin.so", "libpccl-gin-troce.so"};
+  const char* defaultGinPlugins[] = {"libpccl-gin.so", "libpccl-gin-troce.so", "libpccl-gin-eic.so"};
   const char* envGinPlugin = nullptr;
   char* envGinPluginList = nullptr;
   char* savePtr = nullptr;

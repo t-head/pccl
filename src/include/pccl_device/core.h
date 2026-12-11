@@ -158,6 +158,7 @@ typedef enum {
   PCCL_GIN_TYPE_GDAKI = 3, // intentially not 2. Must match PCCL_NET_DEVICE_GIN_GDAKI for backward compatibility
   // Values 16-31 are reserved for PCCL extension backends.
   PCCLX_GIN_TYPE_TROCE = 16,
+  PCCLX_GIN_TYPE_EIC = 17,
 } pcclGinType_t;
 
 struct pcclCommProperties {

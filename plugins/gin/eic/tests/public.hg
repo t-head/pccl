@@ -1,0 +1,25 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 T-Head (Shanghai) Semiconductor Co., Ltd. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+#include <pccl_device.h>
+#ifndef _PCCLX_DEVICE_GIN_EIC_H_
+#error "public entry did not include EIC"
+#endif
+#if !PCCLX_GIN_EIC_ENABLE
+#error "EIC must be enabled"
+#endif
+#if defined(EIC_ONLY)
+#if PCCL_GIN_GDAKI_ENABLE || PCCL_GIN_PROXY_ENABLE || PCCLX_GIN_TROCE_ENABLE
+#error "other backends must be disabled"
+#endif
+#else
+#if !PCCL_GIN_GDAKI_ENABLE || !PCCL_GIN_PROXY_ENABLE || !PCCLX_GIN_TROCE_ENABLE
+#error "default aggregate configuration missing another backend"
+#endif
+#endif
+extern "C" __global__ void ginPublicPutValue(pcclDevComm comm, pcclWindow_t dst, uint64_t value) {
+  if (threadIdx.x) return;
+  pcclGin gin(comm, 0, PCCL_GIN_RESOURCE_SHARING_GPU);
+  gin.putValue(pcclTeamWorld(comm), 1 - comm.rank, dst, 0, value);
+  gin.flush(pcclCoopThread{});
+}

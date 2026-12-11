@@ -1,0 +1,11 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 T-Head (Shanghai) Semiconductor Co., Ltd. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+#include <pccl_device/gin/eic/gin_eic.h>
+#if !PCCLX_GIN_EIC_ENABLE || PCCL_GIN_GDAKI_ENABLE || PCCL_GIN_PROXY_ENABLE || PCCLX_GIN_TROCE_ENABLE
+#error "the backend probe requires EIC only"
+#endif
+extern "C" __global__ void eicBackendWait(pcclGinCtx ctx, pcclGinRequest_t* req) {
+  pcclGinApi_Wait<PCCLX_NET_DEVICE_GIN_EIC>::call(ctx, req[threadIdx.x],
+      false, nullptr, hggc::memory_order_acquire, ctx.abortFlag);
+}
