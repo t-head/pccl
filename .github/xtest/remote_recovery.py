@@ -4,10 +4,13 @@
 """Own and clean processes belonging to one execution group's cgroup."""
 
 import argparse
+import errno
 import json
 import os
 from pathlib import Path
 import re
+import signal
+import stat
 import time
 
 
@@ -15,11 +18,42 @@ CASE_ID = re.compile(r"[a-f0-9]{32}\Z")
 
 
 def _pids(path):
-    return [int(value) for value in path.read_text().split()]
+    members = [int(value) for value in path.read_text().split()]
+    if any(pid <= 0 for pid in members):
+        raise ValueError("Invalid PID in recovery cgroup")
+    return members
 
 
 def _kill(path):
-    (path / "cgroup.kill").write_text("1\n", encoding="ascii")
+    # Do not try to create a kernel control file on older workers.
+    fd = os.open(path / "cgroup.kill", os.O_WRONLY)
+    with os.fdopen(fd, "w", encoding="ascii") as stream:
+        stream.write("1\n")
+
+
+def _populated(path):
+    events = dict(line.split() for line in (path / "cgroup.events").read_text().splitlines())
+    if events.get("populated") not in ("0", "1"):
+        raise ValueError("Missing recovery cgroup population state")
+    return events["populated"] == "1"
+
+
+def _signal_members(procs, members):
+    if members and not (callable(getattr(os, "pidfd_open", None)) and
+                        callable(getattr(signal, "pidfd_send_signal", None))):
+        raise OSError("Cannot safely signal recovery cgroup members without pidfds")
+    for pid in set(members):
+        try:
+            fd = os.pidfd_open(pid)
+            try:
+                # Never signal a recycled numeric PID or a process that was
+                # not in this cgroup when we pinned its identity.
+                if pid in _pids(procs):
+                    signal.pidfd_send_signal(fd, signal.SIGKILL)
+            finally:
+                os.close(fd)
+        except ProcessLookupError:
+            pass
 
 
 def launch(case_id, command, cgroup_root="/sys/fs/cgroup"):
@@ -44,27 +78,41 @@ def recover(case_id, cgroup_root="/sys/fs/cgroup", sleeper=time.sleep):
         report["errors"].append("Invalid recovery Case ID")
         return report
     directory = Path(cgroup_root) / f"pccl-recovery-{case_id}"
+    procs = directory / "cgroup.procs"
     try:
-        if not directory.exists():
+        try:
+            mode = directory.lstat().st_mode
+        except FileNotFoundError:
             report["safe"] = True
             return report
-        if directory.is_symlink() or not directory.is_dir():
+        if not stat.S_ISDIR(mode):
             raise ValueError("Recovery cgroup is not a real directory")
-        processes_path = directory / "cgroup.procs"
-        report["before"] = _pids(processes_path)
-        if report["before"]:
-            _kill(directory)
-            deadline = time.monotonic() + 2
-            while time.monotonic() < deadline:
-                remaining = _pids(processes_path)
-                if not remaining:
-                    break
-                sleeper(0.1)
-        report["remaining"] = _pids(processes_path)
-        if report["remaining"]:
-            raise ValueError("Recovery cgroup still contains live processes")
-        directory.rmdir()
-        report["safe"] = True
+        report["before"] = report["remaining"] = _pids(procs)
+        deadline = time.monotonic() + 3
+        use_pidfds = False
+        while True:
+            if not _populated(directory):
+                try:
+                    directory.rmdir()
+                except OSError as error:
+                    if error.errno != errno.EBUSY:
+                        raise
+                else:
+                    report.update(safe=True, remaining=[])
+                    return report
+            report["remaining"] = _pids(procs)
+            if time.monotonic() >= deadline:
+                raise OSError("Recovery cgroup could not be emptied and removed")
+            if not use_pidfds:
+                try:
+                    _kill(directory)
+                except OSError as error:
+                    if error.errno not in (errno.ENOENT, errno.EOPNOTSUPP):
+                        raise
+                    use_pidfds = True
+            if use_pidfds:
+                _signal_members(procs, report["remaining"])
+            sleeper(0.05)
     except (OSError, ValueError) as error:
         report["errors"].append(str(error))
     return report
