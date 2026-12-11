@@ -41,6 +41,43 @@ def process_identity(pid):
         return None, None
 
 
+def probe_capabilities(group):
+    def error_details(exc):
+        return {'errno': exc.errno, 'error': exc.strerror}
+
+    record = {'kernel': os.uname().release, 'euid': os.geteuid(),
+              'pid_namespace': os.readlink('/proc/self/ns/pid'),
+              'cgroup_namespace': os.readlink('/proc/self/ns/cgroup'),
+              'cgroup_membership': Path('/proc/self/cgroup').read_text().strip(),
+              'cgroup_mounts': [line for line in Path('/proc/self/mountinfo').read_text().splitlines()
+                                if ' - cgroup2 ' in line],
+              'cgroup_events': (group / 'cgroup.events').read_text().strip()}
+    kill_file = group / 'cgroup.kill'
+    try:
+        info = kill_file.stat()
+        record['kill_stat'] = {'mode': oct(info.st_mode & 0o777), 'uid': info.st_uid, 'gid': info.st_gid}
+    except OSError as exc:
+        record['kill_stat'] = error_details(exc)
+    try:
+        fd = os.open(kill_file, os.O_WRONLY)
+        os.close(fd)
+        record['kill_open'] = 'ok'
+    except OSError as exc:
+        record['kill_open'] = error_details(exc)
+    try:
+        fd = os.pidfd_open(os.getpid())
+        try:
+            signal.pidfd_send_signal(fd, 0)
+        finally:
+            os.close(fd)
+        record['pidfd_signal_zero'] = 'ok'
+    except OSError as exc:
+        record['pidfd_signal_zero'] = error_details(exc)
+    except AttributeError:
+        record['pidfd_signal_zero'] = 'API unavailable'
+    return record
+
+
 def hold(evidence):
     pid = os.getpid()
     case_id = os.environ['PCCL_PROBE_CASE_ID']
@@ -48,7 +85,7 @@ def hold(evidence):
     assert str(pid) in (group / 'cgroup.procs').read_text().split(), 'holder is not enrolled'
     write_json(evidence, {'pid': pid, 'start': process_identity(pid)[1],
                           'hostname': socket.gethostname(), 'case_id': case_id,
-                          'cgroup_kill': (group / 'cgroup.kill').is_file()})
+                          'capabilities': probe_capabilities(group)})
     time.sleep(90)
 
 
@@ -138,24 +175,26 @@ def validate(evidence, revision):
         holder_hosts.add(holder['hostname'])
         assert holder['case_id'] == recovery['case_id']
         worker = recovery['workers'][host]
-        assert recovery['safe'] and worker['safe'] and not worker['remaining'], recovery
-        assert holder['pid'] in worker['before'], 'recovery did not find the live holder'
         result = subprocess.run(['cluster-exec', host, 'python3', str(SCRIPT), 'inspect', str(path)],
                                 check=True, capture_output=True, text=True, timeout=10)
         observed = json.loads(result.stdout.splitlines()[-1])
-        assert observed == {'holder_live': False, 'cgroup_exists': False}, observed
-        verification.append({'host': host, **observed})
+        verification.append({'host': host, **observed, 'capabilities': holder['capabilities'],
+                             'recovery': worker, 'holder_found': holder['pid'] in worker['before']})
     assert len(holder_hosts) == 2, holder_hosts
-    report = {'result': 'PASS', 'executor_revision': revision, 'statuses': [row['status'] for row in rows],
+    passed = recovery['safe'] and all(w['holder_found'] and not w['holder_live'] and not w['cgroup_exists']
+                                      and not w['recovery']['remaining'] for w in verification)
+    report = {'result': 'PASS' if passed else 'FAIL', 'executor_revision': revision,
+              'statuses': [row['status'] for row in rows],
               'workers': verification}
     write_json(evidence / 'acceptance.json', report)
     print(json.dumps(report), flush=True)
+    return 0 if passed else 1
 
 
 if __name__ == '__main__':
     mode, *args = sys.argv[1:]
     if mode == 'validate':
-        validate(Path(args[0]), args[1])
+        raise SystemExit(validate(Path(args[0]), args[1]))
     elif mode == 'start':
         start_workers(*map(Path, args))
     elif mode == 'launch':

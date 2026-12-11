@@ -138,10 +138,11 @@ jobs:
             dns_policy: ClusterFirstWithHostNet
           command: |
             set -eu
+            umask 022
             cd /workspace/source
             sha256sum --check candidate.sha256
             evidence=/mnt/wl_nas/devops/${{ github.run_id }}-${{ github.run_attempt }}/dual-cancel-evidence
-            mkdir "$evidence"
+            mkdir -m 0755 "$evidence"
             timeout -k 10s 3m python3 -SB harness/.github/experiments/minimal-timeout/dual_cancel.py \
               validate "$evidence" '${{ env.CANDIDATE_REVISION }}'
       - name: Retain cancellation results and worker cleanup evidence
