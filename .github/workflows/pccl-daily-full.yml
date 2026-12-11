@@ -1,5 +1,5 @@
 name: Minimal 810E timeout recovery validation
-run-name: Verify PR 317 (919117e) · ${{ inputs.scenario }}
+run-name: Verify PR 317 · ${{ inputs.scenario }}
 on:
   workflow_dispatch:
     inputs:
@@ -101,7 +101,7 @@ jobs:
       image: ghcr.io/actions/actions-runner:latest
     timeout-minutes: 40
     env:
-      CANDIDATE_REVISION: 919117e4fa1b89baf677b12a0722d941146e883b
+      CANDIDATE_REVISION: bd3c3a39a0707c0b3222baf1a831d974b465da96
     steps:
       - uses: actions/checkout@v4
         with:
