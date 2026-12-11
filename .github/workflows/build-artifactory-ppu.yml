@@ -126,6 +126,12 @@ on:
         required: true
         type: string
         default: '0'
+      test_scope:
+        description: 'Manual validation scope; the 810E EIC option builds only the for-test bundle and runs Device API Perf'
+        required: false
+        type: choice
+        default: all
+        options: [all, 810e_eic_device_api]
       max_parallel:
         description: 'Matrix rows compiled at once; must not exceed the number of online x86-ubuntu2404-8-32 runners, extra rows just queue'
         required: false
@@ -239,6 +245,7 @@ jobs:
           HGGCRT_VERSIONS: ${{ inputs.hggcrt_versions || '["12","13"]' }}
           ARTIFACT_VERSION: ${{ inputs.artifact_version || '' }}
           MAX_PARALLEL: ${{ inputs.max_parallel || '8' }}
+          TEST_SCOPE: ${{ inputs.test_scope || 'all' }}
           # Resolved by the step above; the note of a pccl-tests item names the branch and commit
           # that package was actually built from, which are not the pccl ones.
           PCCL_TESTS_SHA: ${{ steps.pccl_tests.outputs.sha }}
@@ -407,6 +414,9 @@ jobs:
           selected_os = parse_filter(os.environ["OS_VERSIONS"], "os_versions", OS_LABELS)
           selected_hggcrt = parse_filter(os.environ["HGGCRT_VERSIONS"], "hggcrt_versions", HGGCRT_LABELS)
           event_name = os.environ.get("GITHUB_EVENT_NAME", "")
+          test_scope = os.environ["TEST_SCOPE"]
+          if test_scope not in {"all", "810e_eic_device_api"}:
+              fail("unknown test_scope")
           now = datetime.now(timezone(timedelta(hours=8)))
           raw_label = os.environ.get("ARTIFACT_VERSION", "").strip()
           version = resolve_version(raw_label, event_name)
@@ -483,6 +493,8 @@ jobs:
               # package name instead of the os/hggcrt pair, which those rows share.
               pkg_name = row[4] if len(row) > 4 else f"pccl_hggcrt{hggcrt}_{os_label}"
               for_test = "_for_test_" in pkg_name
+              if test_scope == "810e_eic_device_api" and not for_test:
+                  continue
               if os_label not in selected_os or hggcrt not in selected_hggcrt:
                   continue
               if not image:
@@ -867,6 +879,7 @@ jobs:
         env:
           BUILD_ARTIFACT_ID: ${{ steps.for-test-artifact.outputs.artifact-id }}
           BUILD_VERSION: ${{ needs.prepare.outputs.version }}
+          TEST_SCOPE: ${{ inputs.test_scope || 'all' }}
         with:
           script: |
             const artifactId = process.env.BUILD_ARTIFACT_ID;
@@ -877,6 +890,11 @@ jobs:
               core.info(`Skipped automatic full test for weekend artifact ${artifactId}`);
             } else {
               const weeklyFriday = scheduledDay === 5;
+              const deviceApiOnly = process.env.TEST_SCOPE === '810e_eic_device_api';
+              const deviceApiSuites = [
+                'device_api_perf_810e_single_node_single_process_suite',
+                'device_api_perf_810e_multi_nodes2_suite',
+              ];
               try {
                 await github.rest.actions.createWorkflowDispatch({
                   ...context.repo,
@@ -886,12 +904,14 @@ jobs:
                     build_artifact_id: artifactId,
                     dataset: 'full',
                     max_cases_per_group: '500',
-                    allowed_nodes: weeklyFriday ? '1,2,4,8,16' : '1,2,4',
+                    allowed_nodes: deviceApiOnly ? '1,2' : weeklyFriday ? '1,2,4,8,16' : '1,2,4',
                     execution_timeout_minutes: weeklyFriday ? '2880' : '1440',
-                    platform: 'all',
+                    platform: deviceApiOnly ? 'oam810e_eic' : 'all',
+                    ...(deviceApiOnly ? {suite: deviceApiSuites.join(',')} : {}),
                   },
                 });
-                core.info(`Dispatched ${weeklyFriday ? 'weekly full' : 'daily'} test ` +
+                const scope = deviceApiOnly ? '810E EIC Device API Perf' : weeklyFriday ? 'weekly full' : 'daily';
+                core.info(`Dispatched ${scope} test ` +
                           `for artifact ${artifactId} of build run ${context.runId}`);
               } catch (error) {
                 core.warning(`Could not dispatch full test for artifact ${artifactId}: ${error.message}`);

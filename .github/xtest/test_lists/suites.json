@@ -146,6 +146,22 @@
       "env": "op_perf.env"
     },
     {
+      "plan": "pccl_810e_device_api_perf_810e_single_node1_plan",
+      "suite": "device_api_perf_810e_single_node_single_process_suite",
+      "nodes": 1,
+      "cards_per_node": 16,
+      "timeout": 300,
+      "env": "device_api_single.env"
+    },
+    {
+      "plan": "pccl_810e_device_api_perf_810e_multi_node2_plan",
+      "suite": "device_api_perf_810e_multi_nodes2_suite",
+      "nodes": 2,
+      "cards_per_node": 16,
+      "timeout": 300,
+      "env": "op_perf.env"
+    },
+    {
       "plan": "pccl_shm_local_register_perf_single_node1_plan",
       "suite": "local_register_perf_shm_single_node_suite",
       "nodes": 1,

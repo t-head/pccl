@@ -195,8 +195,6 @@ def apply_platform(bundle, profile, family=None):
         row["cmd"] = _command_numbers(row["cmd"], numeric)
         rows.append(row)
     rows = _without_fp8(rows)
-    if family == "device_api_shm":
-        rows = [row for row in rows if "GIN_TYPE=" not in row["cmd"]]
     if not rows:
         raise ValueError(f"Platform {profile['name']} selected no Cases for {family}")
     selected_suites = {(row["plan"], row["suite"]) for row in rows}
