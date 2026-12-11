@@ -616,6 +616,9 @@ jobs:
             set -euo pipefail
             source /usr/local/PPU_SDK/envsetup.sh
             : "${HPN_SDK_URL:?Selected HPN SDK URL was not forwarded to this worker}"
+            TMPDIR=$(bash /workspace/source/pccl/.github/workflows/scripts/worker_apt_tmp.sh)
+            export TMPDIR
+            bash /workspace/source/pccl/.github/workflows/scripts/configure_worker_apt.sh
             bash /workspace/source/pccl/.github/workflows/scripts/install_hpn_sdk.sh
             MPI_INTERFACE=$(awk '$2 == "00000000" {print $1; exit}' /proc/net/route)
             test -n "$MPI_INTERFACE"
@@ -628,7 +631,6 @@ jobs:
             ulimit -s 65536
             if ! command -v ibv_devinfo >/dev/null || ! command -v rdma >/dev/null || ! command -v ip >/dev/null; then
               export DEBIAN_FRONTEND=noninteractive
-              apt-get update
               apt-get install -y --no-install-recommends rdma-core ibverbs-utils iproute2
             fi
             if test -d /sys/module/alixpu_peermem; then
@@ -722,6 +724,9 @@ jobs:
             set -euo pipefail
             source /usr/local/PPU_SDK/envsetup.sh
             : "${HPN_SDK_URL:?Selected HPN SDK URL was not forwarded to this worker}"
+            TMPDIR=$(bash /workspace/source/pccl/.github/workflows/scripts/worker_apt_tmp.sh)
+            export TMPDIR
+            bash /workspace/source/pccl/.github/workflows/scripts/configure_worker_apt.sh
             bash /workspace/source/pccl/.github/workflows/scripts/install_hpn_sdk.sh
             MPI_INTERFACE=$(awk '$2 == "00000000" {print $1; exit}' /proc/net/route)
             test -n "$MPI_INTERFACE"
@@ -736,7 +741,6 @@ jobs:
             ulimit -s 65536
             if ! command -v ibv_devinfo >/dev/null || ! command -v rdma >/dev/null || ! command -v ip >/dev/null; then
               export DEBIAN_FRONTEND=noninteractive
-              apt-get update
               apt-get install -y --no-install-recommends rdma-core ibverbs-utils iproute2
             fi
             ibv_devinfo
@@ -823,6 +827,9 @@ jobs:
             set -euo pipefail
             source /usr/local/PPU_SDK/envsetup.sh
             : "${HPN_SDK_URL:?Selected HPN SDK URL was not forwarded to this worker}"
+            TMPDIR=$(bash /workspace/source/pccl/.github/workflows/scripts/worker_apt_tmp.sh)
+            export TMPDIR
+            bash /workspace/source/pccl/.github/workflows/scripts/configure_worker_apt.sh
             bash /workspace/source/pccl/.github/workflows/scripts/install_hpn_sdk.sh
             MPI_INTERFACE=$(awk '$2 == "00000000" {print $1; exit}' /proc/net/route)
             test -n "$MPI_INTERFACE"
@@ -837,7 +844,6 @@ jobs:
             ulimit -s 65536
             if ! command -v ibv_devinfo >/dev/null || ! command -v rdma >/dev/null || ! command -v ip >/dev/null; then
               export DEBIAN_FRONTEND=noninteractive
-              apt-get update
               apt-get install -y --no-install-recommends rdma-core ibverbs-utils iproute2
             fi
             ibv_devinfo
@@ -1081,7 +1087,7 @@ jobs:
               --reconciliation-root public-results \
               --platform "$platform" \
               --output "public-results/PCCL_${report_name}_daily_perf_${{ github.run_id }}.xlsx" \
-              --run-id '${{ github.run_id }}' --run-attempt '${{ github.run_attempt }}' \
+              --run-id '${{ github.run_id }}' \
               --run-url '${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}' \
               --dataset "$DATASET" \
               --source-revision '${{ needs.bundle.outputs.pccl_revision }}' \

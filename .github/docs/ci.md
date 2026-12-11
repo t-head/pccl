@@ -23,6 +23,12 @@ CI runs on two hardware platforms:
 
 ## Maintaining CI workflows
 
+Before installing the HPN SDK, each Ubuntu PR checkin or daily worker tries
+Tsinghua, then USTC, then Aliyun, requiring a complete APT index refresh. The first
+successful mirror becomes the only active Ubuntu source for that container:
+the HPN SDK installer and subsequent APT commands use it. If all three fail,
+worker setup fails before installing the SDK. The host APT configuration is not changed.
+
 ### Workflow pipeline
 
 | File | Responsibility |

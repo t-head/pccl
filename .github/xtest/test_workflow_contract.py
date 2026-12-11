@@ -294,6 +294,14 @@ class WorkflowContractTests(unittest.TestCase):
             self.assertIn('hpn_sdk_url: ${{ steps.sdk-selection.outputs.hpn_sdk_url }}', workflow)
             self.assertEqual(workflow.count('scripts/install_hpn_sdk.sh'), installs)
             self.assertEqual(workflow.count('HPN_SDK_URL:?Selected HPN SDK URL'), installs)
+            self.assertEqual(workflow.count('scripts/configure_worker_apt.sh'), installs)
+            self.assertEqual(len(re.findall(
+                r'(?m)^ +TMPDIR=\$\((bash \S*/scripts/)worker_apt_tmp\.sh\)\n'
+                r' +export TMPDIR\n +\1configure_worker_apt\.sh$', workflow)), installs)
+            self.assertEqual(len(re.findall(
+                r'(?m)^ +(bash \S*/scripts/)configure_worker_apt\.sh\n +\1install_hpn_sdk\.sh$',
+                workflow)), installs)
+            self.assertNotIn('apt-get update', workflow)
         self.assertIn('--image "$VALIDATION_IMAGE"', daily)
         self.assertIn('--hpn-sdk-url "$HPN_SDK_URL"', daily)
 
@@ -343,7 +351,7 @@ class WorkflowContractTests(unittest.TestCase):
         single = self.text[self.text.index('  single-node:'):self.text.index('  two-node:')]
         cluster = self.job('two-node')
         for section in (single, cluster):
-            self.assertIn('timeout -k 30s 300s apt-get update', section)
+            self.assertIn('scripts/configure_worker_apt.sh', section)
             self.assertIn('timeout -k 30s 600s apt-get install', section)
             self.assertIn('host_network: true', section)
             self.assertIn('dns_policy: ClusterFirstWithHostNet', section)
