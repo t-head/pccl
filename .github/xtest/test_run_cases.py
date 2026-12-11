@@ -881,6 +881,35 @@ class CsvRunnerTests(unittest.TestCase):
         self.assertEqual(json.loads((root / 'plan/suite/case_0/result.json').read_text()), rows[0])
         self.assertEqual(json.loads((root / 'summary.json').read_text())['counts'], {'CANCELLED': 1})
 
+    def test_signal_during_handler_handoff_reaches_previous_handler(self):
+        hostfile = self.root / 'hosts.cfg'
+        hostfile.write_text('worker-a\nworker-b\n')
+        install_handler = signal.signal
+        previous = mock.Mock()
+
+        def signal_before_restore(signum, handler):
+            if signum == signal.SIGTERM and handler is previous:
+                signal.raise_signal(signal.SIGTERM)
+                previous.assert_not_called()
+            return install_handler(signum, handler)
+
+        old_term = install_handler(signal.SIGTERM, previous)
+        old_mask = signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGTERM})
+        try:
+            expected_mask = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGINT}) | {signal.SIGINT}
+            with mock.patch.object(run_cases.signal, 'signal', side_effect=signal_before_restore), \
+                    mock.patch.object(run_cases, '_recover_multinode') as recover:
+                rows = self.execute(self.inputs([{'cmd': 'true'}], nodes=2), hostfile)
+            self.assertIs(signal.getsignal(signal.SIGTERM), previous)
+            self.assertEqual(signal.pthread_sigmask(signal.SIG_BLOCK, set()), expected_mask)
+        finally:
+            install_handler(signal.SIGTERM, old_term)
+            signal.pthread_sigmask(signal.SIG_SETMASK, old_mask)
+        previous.assert_called_once()
+        self.assertEqual(previous.call_args.args[0], signal.SIGTERM)
+        recover.assert_not_called()
+        self.assertEqual(rows[0]['status'], 'PASSED')
+
     def test_multinode_recovery_failure_stops_remaining_cases(self):
         hostfile = self.root / 'hosts.cfg'
         hostfile.write_text('worker-a\nworker-b\n')

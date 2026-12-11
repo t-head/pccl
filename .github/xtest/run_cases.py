@@ -896,6 +896,7 @@ def run_all(inputs, test_root, binary_dir, output, hostfile=None, base_environme
         interrupted[0] = signum
 
     previous = {sig: signal.signal(sig, cancel) for sig in (signal.SIGINT, signal.SIGTERM)}
+    handoff_mask = None
     rows = []
     last_executed = None
     ordered = sorted(enumerate(inputs["cases"]),
@@ -928,9 +929,14 @@ def run_all(inputs, test_root, binary_dir, output, hostfile=None, base_environme
         if len(rows) != len(inputs["cases"]) or actual != expected:
             raise ValueError("Execution count does not match the selected Cases")
         _write_summary(output, rows)
-        # Trailing NOT_RUN rows are not launch attempts. Keep handling signals
-        # until recovery and publication for the last executed Case finish.
+        # Block signals across the final check and handler handoff. A signal
+        # arriving in this window stays pending until the old handlers are back.
+        handoff_mask = signal.pthread_sigmask(signal.SIG_BLOCK, previous)
         if last_executed is not None and interrupted[0] is not None:
+            # Recovery and result publication still belong to the executor.
+            # Restore its mask before spawning any recovery subprocesses.
+            signal.pthread_sigmask(signal.SIG_SETMASK, handoff_mask)
+            handoff_mask = None
             final_case, last = last_executed
             # Non-passing multi-node Cases already went through recovery inside the loop.
             needs_recovery = last["status"] == "PASSED" and final_case["suite_spec"]["nodes"] > 1
@@ -944,8 +950,13 @@ def run_all(inputs, test_root, binary_dir, output, hostfile=None, base_environme
                 _write_json(output / last["plan"] / last["suite"] / last["name"] / "result.json", last)
                 _write_summary(output, rows)
     finally:
-        for sig, handler in previous.items():
-            signal.signal(sig, handler)
+        if handoff_mask is None:
+            handoff_mask = signal.pthread_sigmask(signal.SIG_BLOCK, previous)
+        try:
+            for sig, handler in previous.items():
+                signal.signal(sig, handler)
+        finally:
+            signal.pthread_sigmask(signal.SIG_SETMASK, handoff_mask)
     return rows
 
 
