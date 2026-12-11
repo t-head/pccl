@@ -139,10 +139,11 @@ defaults so their transport options match the internal suite commands.
 - Cancellation during Case-result or final-summary publication is reflected in
   the persisted Case, the summary and the run outcome, even for the last Case.
 - Multi-node commands run only on the master. After a multi-node Case does not
-  pass, the runner cleans its per-execution-group cgroup on every worker. It
-  continues only when the Case was not cancelled and both the local launcher
-  and all workers are confirmed clean. If cleanup cannot be confirmed or the
-  Case was cancelled, all remaining Cases are marked `NOT_RUN`.
+  pass, the runner cleans its per-execution-group cgroup on every worker. If
+  the kernel lacks `cgroup.kill`, it uses pidfds for confirmed group members.
+  The group must become unpopulated and be removed. Execution continues only
+  when the Case was not cancelled and both the local launcher and all workers
+  are confirmed clean; otherwise, remaining Cases are marked `NOT_RUN`.
 
 `raw.log` is the unmodified diagnostic stream used for checks. Results and raw
 logs remain in the private results area and are uploaded with the run's result

@@ -1,9 +1,11 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 T-Head (Shanghai) Semiconductor Co., Ltd. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+import errno
 import json
 import os
 from pathlib import Path
+import signal
 import subprocess
 import tempfile
 import unittest
@@ -30,51 +32,104 @@ class RemoteRecoveryTests(unittest.TestCase):
             child.unlink()
         os.rmdir(path)
 
+    def create_cgroup(self, members='', populated='0'):
+        self.cgroup.mkdir()
+        (self.cgroup / 'cgroup.procs').write_text(members)
+        (self.cgroup / 'cgroup.events').write_text(f'populated {populated}\nfrozen 0\n')
+
     def test_missing_cgroup_is_clean(self):
         report = remote_recovery.recover(CASE_ID, self.root)
         self.assertTrue(report['safe'])
         self.assertEqual(report['before'], [])
 
     def test_empty_cgroup_is_removed(self):
-        self.cgroup.mkdir()
-        (self.cgroup / 'cgroup.procs').write_text('')
+        self.create_cgroup()
         with mock.patch.object(Path, 'rmdir', side_effect=lambda: self.remove_cgroup(self.cgroup)):
             report = remote_recovery.recover(CASE_ID, self.root)
         self.assertTrue(report['safe'])
         self.assertFalse(self.cgroup.exists())
 
     def test_live_cgroup_is_killed_and_removed(self):
-        self.cgroup.mkdir()
-        (self.cgroup / 'cgroup.procs').write_text('123\n')
-        with mock.patch.object(remote_recovery, '_pids', side_effect=[[123], [], []]) as pids:
-            with mock.patch.object(remote_recovery, '_kill') as kill:
-                with mock.patch.object(Path, 'rmdir', side_effect=lambda: self.remove_cgroup(self.cgroup)):
-                    report = remote_recovery.recover(CASE_ID, self.root, sleeper=lambda _: None)
+        self.create_cgroup('123\n', '1')
+        with mock.patch.object(remote_recovery, '_populated', side_effect=[True, False]), \
+                mock.patch.object(remote_recovery, '_kill') as kill, \
+                mock.patch.object(Path, 'rmdir', side_effect=lambda: self.remove_cgroup(self.cgroup)):
+            report = remote_recovery.recover(CASE_ID, self.root, sleeper=lambda _: None)
         self.assertTrue(report['safe'])
         self.assertEqual(report['before'], [123])
         self.assertEqual(report['remaining'], [])
         kill.assert_called_once_with(self.cgroup)
-        self.assertEqual(pids.call_count, 3)
         self.assertFalse(self.cgroup.exists())
 
     def test_live_cgroup_that_cannot_be_emptied_is_unsafe(self):
-        self.cgroup.mkdir()
-        (self.cgroup / 'cgroup.procs').write_text('123\n')
-        with mock.patch.object(remote_recovery, '_pids', side_effect=[[123], [123], [123]]):
-            with mock.patch.object(remote_recovery, '_kill'):
-                with mock.patch.object(remote_recovery.time, 'monotonic', side_effect=[0, 3]):
-                    report = remote_recovery.recover(CASE_ID, self.root, sleeper=lambda _: None)
+        self.create_cgroup('123\n', '1')
+        with mock.patch.object(remote_recovery, '_kill'), \
+                mock.patch.object(remote_recovery.time, 'monotonic', side_effect=[0, 0, 3]):
+            report = remote_recovery.recover(CASE_ID, self.root, sleeper=lambda _: None)
         self.assertFalse(report['safe'])
         self.assertEqual(report['remaining'], [123])
         self.assertTrue(self.cgroup.exists())
 
     def test_kill_failure_is_unsafe(self):
-        self.cgroup.mkdir()
-        (self.cgroup / 'cgroup.procs').write_text('123\n')
-        with mock.patch.object(remote_recovery, '_kill', side_effect=OSError('read-only cgroup')):
+        self.create_cgroup('123\n', '1')
+        with mock.patch.object(remote_recovery, '_kill', side_effect=PermissionError(errno.EACCES, 'denied')), \
+                mock.patch.object(remote_recovery, '_signal_members') as fallback:
             report = remote_recovery.recover(CASE_ID, self.root)
         self.assertFalse(report['safe'])
-        self.assertIn('read-only cgroup', report['errors'][0])
+        self.assertEqual(report['remaining'], [123])
+        self.assertIn('denied', report['errors'][0])
+        fallback.assert_not_called()
+
+    def test_missing_kill_file_signals_only_members_and_waits_for_population(self):
+        self.create_cgroup('123\n124\n', '1')
+        procs = self.cgroup / 'cgroup.procs'
+
+        def pin(pid):
+            if pid == 124:
+                # Preserve the empty list if PID 123 has already been signalled.
+                if '124' in procs.read_text().split():
+                    procs.write_text('123\n')
+            return pid + 400
+
+        def send(fd, signum):
+            self.assertEqual((fd, signum), (523, signal.SIGKILL))
+            procs.write_text('')
+            (self.cgroup / 'cgroup.events').write_text('populated 0\n')
+
+        with mock.patch.object(os, 'pidfd_open', side_effect=pin, create=True), \
+                mock.patch.object(signal, 'pidfd_send_signal', side_effect=send, create=True) as send_signal, \
+                mock.patch.object(os, 'close') as close, \
+                mock.patch.object(Path, 'rmdir', side_effect=lambda: self.remove_cgroup(self.cgroup)):
+            report = remote_recovery.recover(CASE_ID, self.root, sleeper=lambda _: None)
+        self.assertTrue(report['safe'], report)
+        self.assertEqual(report['before'], [123, 124])
+        self.assertEqual(report['remaining'], [])
+        send_signal.assert_called_once_with(523, signal.SIGKILL)
+        self.assertCountEqual(close.call_args_list, [mock.call(523), mock.call(524)])
+
+    def test_empty_pid_list_while_populated_does_not_confirm_cleanup(self):
+        self.create_cgroup(populated='1')
+        with mock.patch.object(remote_recovery.time, 'monotonic', side_effect=[0, 0, 3]), \
+                mock.patch.object(Path, 'rmdir') as rmdir:
+            report = remote_recovery.recover(CASE_ID, self.root, sleeper=lambda _: None)
+        self.assertFalse(report['safe'])
+        self.assertIn('could not be emptied', report['errors'][0])
+        rmdir.assert_not_called()
+
+    def test_missing_kill_and_pidfd_stays_unsafe(self):
+        self.create_cgroup('123\n', '1')
+        with mock.patch.object(os, 'pidfd_open', None, create=True):
+            report = remote_recovery.recover(CASE_ID, self.root)
+        self.assertFalse(report['safe'])
+        self.assertEqual(report['remaining'], [123])
+        self.assertIn('without pidfds', report['errors'][0])
+
+    def test_empty_cgroup_with_failed_removal_stays_unsafe(self):
+        self.create_cgroup()
+        with mock.patch.object(Path, 'rmdir', side_effect=PermissionError(errno.EACCES, 'denied')):
+            report = remote_recovery.recover(CASE_ID, self.root)
+        self.assertFalse(report['safe'])
+        self.assertIn('denied', report['errors'][0])
 
     def test_invalid_case_id_is_rejected(self):
         report = remote_recovery.recover('invalid', self.root)
