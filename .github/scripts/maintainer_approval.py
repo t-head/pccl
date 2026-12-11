@@ -12,6 +12,7 @@ import reviewer_api
 import reviewer_state
 
 CHECK = "PCCL Review Gate"
+FULL_PASS_DESCRIPTION = "All required reviewers approved the current commit; approval requirements met"
 REVIEW_TRIGGER = ".github/workflows/review-event.yml"
 SOURCES = {".github/workflows/review-routing.yml": {"pull_request_target", "workflow_dispatch"},
            ".github/workflows/review-command.yml": {"pull_request_target"},
@@ -60,29 +61,54 @@ def pr_classification(pr, record):
     return None
 
 
+def has_maintainer_coverage(pr, record, roster, users):
+    requirements = routing.review_requirements(pr, record, roster, users)
+    has_maintainer = (any("Maintainer" in roles for roles in requirements.values()) or
+                      bool(users & {roster["lead_maintainer"]}))
+    return has_maintainer, requirements
+
+
+def format_coverage_summary(api, required, approved_members):
+    lines = []
+    if required:
+        lines.append("Required reviewers: " + ", ".join(f"@{api.login(user)}" for user in sorted(required)))
+    extra_approved = approved_members - required
+    if extra_approved:
+        lines.append("Approved module members: " +
+                     ", ".join(f"@{api.login(user)}" for user in sorted(extra_approved)))
+    return ("\n\n" + "\n\n".join(lines)) if lines else ""
+
+
 def module_approval(api, pr, roster, record, approvals):
     if record.get("pending_run_id"):
         return (False, "Invitation update incomplete; retry the invitation workflow" +
                 f"\n\n[Retry routing](https://github.com/{api.repository}/actions/runs/{record['pending_run_id']}).", {})
     history = api.pages(f"/issues/{pr['number']}/timeline")
+    members = routing.roster_members(roster)
     required = routing.required_reviewers(pr, roster, history)
-    if not required:
+    approved_members = approvals & members
+    coverage = required | approved_members
+    if not coverage:
         reason = ("Waiting for module classification; rerun reviewer routing" if not record["classification"]
                   else "At least one invited module member other than the author must remain")
         return False, reason, {}
-    required_summary = "\n\nRequired reviewers: " + ", ".join(f"@{api.login(user)}" for user in sorted(required))
+    coverage_summary = format_coverage_summary(api, required, approved_members)
     if pr_classification(pr, record) is None:
         return (False, "Waiting for module classification of this PR; run reviewer routing manually" +
-                required_summary, {})
-    requirements = routing.review_requirements(pr, record, roster, required)
-    if not any("Maintainer" in roles for roles in requirements.values()):
-        return (False, "Invite a module Maintainer; only Maintainer authors are exempt" + required_summary, {})
+                coverage_summary, {})
+    has_maintainer, requirements = has_maintainer_coverage(pr, record, roster, coverage)
     author_exemptions = routing.review_requirements(pr, record, roster, set())
-    if len(required) < 2 and not author_exemptions:
+    meets_full_coverage = has_maintainer and (len(coverage) >= 2 or bool(author_exemptions))
+    missing_required = required - approvals
+    if meets_full_coverage and not missing_required:
+        return True, FULL_PASS_DESCRIPTION + coverage_summary, {}
+    if not has_maintainer:
+        return (False, "Invite a module Maintainer; only Maintainer authors are exempt" + coverage_summary, {})
+    if len(coverage) < 2 and not author_exemptions:
         return (False, "Invite another module member besides the Maintainer; Reviewer authors are not exempt" +
-                required_summary, {})
+                coverage_summary, {})
     missing = {"Reviewer": {}, "Maintainer": {}, "Invited reviewer": {}}
-    for user in sorted(required - approvals):
+    for user in sorted(missing_required):
         assigned = False
         for module, roles in requirements.items():
             entry = roster["modules"][module]
@@ -98,10 +124,8 @@ def module_approval(api, pr, roster, record, approvals):
         if users:
             pending[role] = [f"@{api.login(user)}" for user in users]
             details.append(f"- {role}: " + ", ".join(pending[role]))
-    if pending:
-        reason = "Awaiting approval:\n\n" + "\n".join(details)
-        return False, reason + required_summary, pending
-    return True, "All required reviewers approved the current commit; approval requirements met" + required_summary, {}
+    reason = "Awaiting approval:\n\n" + "\n".join(details)
+    return False, reason + coverage_summary, pending
 
 
 def refresh(api, number):
