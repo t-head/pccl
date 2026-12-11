@@ -251,32 +251,34 @@ static ncclResult_t ncclGdrCudaFree(void* gdrHandle, ncclMemManager* manager = n
   return ncclSuccess;
 }
 
-// Allocate a host-CPU-accessible buffer.  If GDRCopy is enabled (and not
-// forced to host), the buffer is placed on the device and a CPU mapping is
-// returned via gdrHandle; otherwise a page-locked host buffer is used and
-// both *ptr and *devPtr alias the same address.  host_flags follows the
-// hggcHostAlloc flag set (e.g. hggcHostAllocWriteCombined).
+// Helper: Allocate memory accessible from CPU (either GDR or host memory)
 template <typename T>
 static ncclResult_t allocMemCPUAccessible(T **ptr, T **devPtr, size_t nelem, int host_flags,
                                           void **gdrHandle, ncclMemManager* manager = nullptr, bool forceHost = false) {
   if (ncclGdrCopy && !forceHost) {
     NCCLCHECK(ncclGdrCudaCalloc(ptr, devPtr, nelem, gdrHandle, nullptr, manager));
-  } else {
-    HGGCCHECK(hggcHostAlloc((void **)ptr, nelem * sizeof(T),
-                            host_flags ? host_flags : hggcHostAllocMapped));
     memset((void *)*ptr, 0, nelem * sizeof(T));
+    wc_store_fence(); // Flush out WC write
+  } else {
+    if (!ncclCuMemEnable()) {
+      ERROR("CPU-accessible host allocation requires HgMem support to be enabled.");
+      return ncclInvalidUsage;
+    }
+    NCCLCHECK(ncclHgMemHostAlloc((void **)ptr, nelem * sizeof(T), nullptr, nullptr));
     if (devPtr) *devPtr = *ptr;
     if (gdrHandle) *gdrHandle = NULL;
   }
   return ncclSuccess;
 }
 
+// Helper: Free memory allocated by allocMemCPUAccessible
 static inline ncclResult_t freeMemCPUAccessible(void *ptr, void *gdrHandle,
                                                 ncclMemManager* manager = nullptr) {
-  if (gdrHandle) {
-    return ncclGdrCudaFree(gdrHandle, manager);
+  if (gdrHandle != NULL) {  // If a GDR handle exists, it was GDR memory
+    NCCLCHECK(ncclGdrCudaFree(gdrHandle, manager));
+  } else {  // Otherwise, it was host memory (or GDR was off)
+    NCCLCHECK(ncclHgMemFreeAddr(ptr));
   }
-  if (ptr) HGGCCHECK(hggcFreeHost(ptr));
   return ncclSuccess;
 }
 

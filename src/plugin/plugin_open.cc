@@ -14,6 +14,7 @@
 
 #include "debug.h"
 #include "plugin.h"
+#include "alloc.h"
 
 #define MAX_STR_LEN 255
 
@@ -68,6 +69,11 @@ static void* openPluginLib(enum ncclPluginType type, const char* libName) {
   char libName_[MAX_STR_LEN] = { 0 };
   char openErrStr[MAX_STR_LEN + 1] = { 0 };
   char eNoEntNameList[PATH_MAX] = { 0 };
+
+  NCCLVERIFY(ncclFree(libNames[type]));
+  libNames[type] = nullptr;
+  NCCLVERIFY(ncclFree(ncclPluginLibPaths[type]));
+  ncclPluginLibPaths[type] = nullptr;
 
   if (libName && strlen(libName)) {
     snprintf(libName_, MAX_STR_LEN, "%s", libName);
@@ -146,8 +152,9 @@ void* ncclGetNetPluginLib(enum ncclPluginType type) {
 }
 
 ncclResult_t ncclClosePluginLib(void* handle, enum ncclPluginType type) {
-  if (handle && libHandles[type] == handle) {
-    dlclose(handle);
+  if (handle == nullptr) return ncclSuccess;
+  dlclose(handle);
+  if (libHandles[type] == handle) {
     libHandles[type] = nullptr;
     free(ncclPluginLibPaths[type]);
     ncclPluginLibPaths[type] = nullptr;
