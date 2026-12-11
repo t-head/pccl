@@ -34,6 +34,7 @@ struct pcclWindow_vidmem {
   uint32_t stride4G;
   uint32_t mcOffset4K;
   uint32_t ginOffset4K;
+  uint32_t winFlags;
   pcclGinWindow_t ginWins[PCCL_GIN_MAX_CONNECTIONS];
   struct pcclSegmentWindow* ginMultiSegmentWins; // multi-segment: pointer to accommodate variable num segments
   int numSegments;
