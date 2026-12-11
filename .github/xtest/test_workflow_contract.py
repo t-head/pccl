@@ -398,9 +398,25 @@ class WorkflowContractTests(unittest.TestCase):
                          {'standard': 116, 'notsm': 37, 'cluster': 1})
 
     def test_public_runtime_dependencies_remain_minimal(self):
-        self.assertEqual((ROOT / '.github/xtest/requirements.txt').read_text().strip(),
-                         '# Required by the public run_test.py entry point, not the CSV executor.\n'
-                         'filelock==4.2.10')
+        requirements = (ROOT / '.github/xtest/requirements.txt').read_text().splitlines()
+        dependencies = [line.strip() for line in requirements if line.strip() and not line.lstrip().startswith('#')]
+        self.assertEqual(len(dependencies), 1)
+        self.assertRegex(dependencies[0], r'^filelock==[0-9]+(?:\.[0-9]+)+$')
+        setup = (ROOT / '.github/workflows/scripts/setup_test_env.sh').read_text()
+        self.assertIn(f'pip install {dependencies[0]} || true', setup)
+
+    def test_offline_wheels_cover_current_and_retained_builds(self):
+        requirements = (ROOT / '.github/xtest/requirements.txt').read_text()
+        version = re.search(r'^filelock==([^\s]+)$', requirements, re.M).group(1)
+        daily = (ROOT / '.github/workflows/pccl-daily-full.yml').read_text()
+        for workflow, versions in ((self.text, {version}), (daily, {version, '4.2.10'})):
+            downloads = re.findall(r'^ +--dest deps filelock==([^\s]+)(?: .+)?$', workflow, re.M)
+            self.assertCountEqual(downloads, versions)
+            for pin in versions:
+                wheel = f'deps/filelock-{pin}-py3-none-any.whl'
+                self.assertRegex(workflow, rf"'[0-9a-f]{{64}}' \\\s*'{re.escape(wheel)}' \| sha256sum --check -")
+
+    def test_sanity_uses_the_supported_cluster_action(self):
         action = 'uses: t-head/ci-infra/cluster-run@main'
         self.assertIn('VALIDATION_NODE_SELECTOR: board-type=ZW-M890P,nic-type=cx8', self.text)
         for name in ('build-standard', 'build-notsm', 'single-node', 'two-node'):
