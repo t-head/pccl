@@ -421,11 +421,18 @@ jobs:
           if-no-files-found: error
           overwrite: true
           retention-days: 90
-      - name: Stage the pinned benchmark dependency
+      - name: Stage pinned Python wheels for current and retained build bundles
         run: |
           mkdir -p deps
           python3 -m pip download --disable-pip-version-check --only-binary=:all: --no-deps \
-            --dest deps filelock==4.2.10 XlsxWriter==3.2.5
+            --dest deps filelock==4.3.0 XlsxWriter==3.2.5
+          # A retained build can still ship requirements.txt pinned to 4.2.10.
+          # Download separately: pip cannot resolve two pins for the same package in one call.
+          python3 -m pip download --disable-pip-version-check --only-binary=:all: --no-deps \
+            --dest deps filelock==4.2.10
+          printf '%s  %s\n' \
+            'f933f39f7e01249a4a49b9abab30edc6d4b874624c3de5dd0b0d137aa8adb979' \
+            'deps/filelock-4.3.0-py3-none-any.whl' | sha256sum --check -
           printf '%s  %s\n' \
             '9479aaeb4db20b5a53e3da28493edd24720b66b8a0b84030aa56ccdf243d6857' \
             'deps/filelock-4.2.10-py3-none-any.whl' | sha256sum --check -

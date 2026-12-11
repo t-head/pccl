@@ -1,2 +1,2 @@
 # Required by the public run_test.py entry point, not the CSV executor.
-filelock==4.2.10
+filelock==4.3.0
