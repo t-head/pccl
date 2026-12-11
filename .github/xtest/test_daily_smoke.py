@@ -240,22 +240,26 @@ class DailySmokeTests(unittest.TestCase):
         oversized = group_cases.build_plan(FULL_INPUT, 25, allowed_nodes=(1, 2, 4, 8))
         self.assertGreater(len(oversized['groups']), 256)
 
-    def test_scheduled_resource_policy_excludes_only_groups_larger_than_four_nodes(self):
-        plan = group_cases.build_plan(FULL_INPUT, 500, allowed_nodes=(1, 2, 4))
-        self.assertEqual({group['nodes'] for group in plan['groups']}, {1, 2, 4})
-        self.assertEqual(len(plan['groups']), 25)
-        self.assertEqual(sum(len(group['cases']) for group in plan['groups']), 9506)
-        self.assertEqual([(record['nodes'], record['case_count']) for record in plan['exclusions']],
-                         [(8, 718), (16, 9)])
+    def test_scheduled_daily_resource_policy_includes_eight_nodes_and_excludes_sixteen(self):
+        plan = group_cases.build_plan(FULL_INPUT, 500, allowed_nodes=(1, 2, 4, 8))
+        self.assertEqual({group['nodes'] for group in plan['groups']}, {1, 2, 4, 8})
+        self.assertEqual(len(plan['groups']), 28)
+        self.assertEqual(sum(len(group['cases']) for group in plan['groups']), 10224)
+        eight_node_groups = [group for group in plan['groups'] if group['nodes'] == 8]
+        self.assertEqual(len(eight_node_groups), 3)
+        self.assertEqual(sum(len(group['cases']) for group in eight_node_groups), 718)
+        self.assertEqual({(group['rack_policy'], group['rack_count']) for group in eight_node_groups},
+                         {('same', 1), ('spread', 2)})
+        self.assertEqual([(record['nodes'], record['case_count']) for record in plan['exclusions']], [(16, 9)])
         with tempfile.TemporaryDirectory() as temporary:
             output = Path(temporary) / 'groups'
             group_cases.write_plan(plan, output, FULL_INPUT)
             coverage = json.loads((output / 'execution-coverage.json').read_text())
-        self.assertEqual(coverage['allowed_nodes'], [1, 2, 4])
+        self.assertEqual(coverage['allowed_nodes'], [1, 2, 4, 8])
         self.assertEqual(coverage['total_cases'], coverage['selected_cases'] + coverage['excluded_cases'])
-        self.assertEqual(coverage['excluded_cases'], 727)
+        self.assertEqual(coverage['excluded_cases'], 9)
         with self.assertRaisesRegex(ValueError, 'disabled by daily resource policy'):
-            group_cases.build_plan(FULL_INPUT, 500, nodes=8, allowed_nodes=(1, 2, 4))
+            group_cases.build_plan(FULL_INPUT, 500, nodes=16, allowed_nodes=(1, 2, 4, 8))
 
     def test_friday_weekly_schedule_includes_every_daily_case(self):
         plan = group_cases.build_plan(FULL_INPUT, 500, allowed_nodes=(1, 2, 4, 8, 16))
@@ -459,7 +463,13 @@ class DailySmokeTests(unittest.TestCase):
         self.assertIn("dataset: 'full'", dispatch)
         self.assertIn("scheduledDay === 0 || scheduledDay === 6", dispatch)
         self.assertIn("weeklyFriday = scheduledDay === 5", dispatch)
-        self.assertIn("allowed_nodes: weeklyFriday ? '1,2,4,8,16' : '1,2,4'", dispatch)
+        self.assertIn("const dailyAllowedNodes = scheduledDay === null ? '1,2,4' : '1,2,4,8'", dispatch)
+        self.assertIn("allowed_nodes: deviceApiOnly ? '1,2' : weeklyFriday ? '1,2,4,8,16' : dailyAllowedNodes",
+                      dispatch)
+        self.assertIn('options: [all, 810e_eic_device_api]', build)
+        self.assertIn('if test_scope == "810e_eic_device_api" and not for_test:', build)
+        self.assertIn("platform: deviceApiOnly ? 'oam810e_eic' : 'all'", dispatch)
+        self.assertIn("...(deviceApiOnly ? {suite: deviceApiSuites.join(',')} : {})", dispatch)
         self.assertIn("execution_timeout_minutes: weeklyFriday ? '2880' : '1440'", dispatch)
         self.assertIn('needs: [prepare, build]', build.split('\n  upload:\n', 1)[1])
         self.assertEqual(text.count('ALLOWED_NODES:'), 1)

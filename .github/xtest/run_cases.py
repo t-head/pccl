@@ -37,6 +37,16 @@ DEVICE_SELECTION_PATTERNS = (
 )
 
 
+def _uses_common_ib_defaults(case):
+    # These rows mirror the internal perf commands; do not force transport tuning
+    # options that the source suites do not set.
+    if case["suite"] in ("device_api_perf_810e_single_node_single_process_suite",
+                        "device_api_perf_810e_multi_nodes2_suite"):
+        return False
+    return not (case["suite"] == "copyengine_perf_shm_single_node_suite" and re.fullmatch(
+        r"test_op_copyengine_broadcast_perf_ranks_[248]_nnodes1", case["name"]))
+
+
 def _with_ib_environment(command):
     """Forward the common IB settings to local and remote MPI ranks."""
     exports = " ".join("-x " + name + "=1" for name in
@@ -234,9 +244,10 @@ def load_inputs(directory, profile, nodes=None, suite=None):
             raise ValueError("Node filter must be a positive integer")
         cases = [case for case in cases if case["suite_spec"]["nodes"] == nodes]
     if suite is not None:
-        if not SAFE_NAME.fullmatch(suite):
-            raise ValueError("Suite filter must be a portable Suite name")
-        cases = [case for case in cases if case["suite"] == suite]
+        names = {name.strip() for name in suite.split(",")}
+        if not all(SAFE_NAME.fullmatch(name) for name in names):
+            raise ValueError("Suite filter must contain only portable Suite names")
+        cases = [case for case in cases if case["suite"] in names]
     if not cases:
         raise ValueError("Profile contains no Cases for the requested node count and Suite")
     return {"metadata": metadata, "suites": suites, "cases": cases, "profile": profile,
@@ -481,8 +492,10 @@ def run_case(case, runtime, interrupted):
                     "python_env": str(runtime["output"] / "python-env")}
         environment = _expand_environment(
             _environment_file(runtime["input"] / "envs" / suite["env"]), runtime["base_environment"], bindings)
-        environment["NCCL_IB_ADAPTIVE_ROUTING"] = "1"
-        environment["NCCL_IB_OOO_RQ"] = "1"
+        common_ib_defaults = _uses_common_ib_defaults(case)
+        if common_ib_defaults:
+            environment["NCCL_IB_ADAPTIVE_ROUTING"] = "1"
+            environment["NCCL_IB_OOO_RQ"] = "1"
         # Keep the build ahead of inherited installations while retaining the
         # exported SDK path order after it.
         if suite["nodes"] > 1:
@@ -521,7 +534,8 @@ def run_case(case, runtime, interrupted):
                 command = command.replace("./build/", str(wrappers) + "/")
                 environment["PCCL_LOGICAL_VISIBLE_DEVICES"] = effective
             command = _with_device_environment(command, effective, logical=per_worker, path=path)
-        command = _with_ib_environment(command)
+        if common_ib_defaults:
+            command = _with_ib_environment(command)
         _stage_work(work, runtime["runner_root"], runtime["binary_dir"], runtime["hostfile"])
         (directory / "command.txt").write_text(command + "\n", encoding="utf-8")
         popen_command = ["/bin/sh", "-c", command]
@@ -774,7 +788,7 @@ def main():
     parser.add_argument("--input", type=Path, required=True)
     parser.add_argument("--profile", choices=("standard", "notsm"), required=True)
     parser.add_argument("--nodes", type=int, help="Run only Cases whose Suite requests this node count")
-    parser.add_argument("--suite", help="Execute only the exact Suite name")
+    parser.add_argument("--suite", help="Filter by exact Suite names (comma-separated)")
     parser.add_argument("--test-root", type=Path)
     parser.add_argument("--binary-dir", type=Path)
     parser.add_argument("--output", type=Path)

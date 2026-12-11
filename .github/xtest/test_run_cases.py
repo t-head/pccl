@@ -502,6 +502,29 @@ class CsvRunnerTests(unittest.TestCase):
         self.assertEqual(len(standard['cases']), 1)
         self.assertEqual([row['name'] for row in notsm['cases']], ['notsm_only', 'notsm_other'])
 
+    def test_source_aligned_perf_cases_do_not_inject_ib_tuning(self):
+        launcher = self.binary / 'mpirun'
+        launcher.write_text('#!/bin/sh\nprintf "%s\\n" "$@"\n'
+                            'printf "ROUTING=%s OOO=%s\\n" "$NCCL_IB_ADAPTIVE_ROUTING" "$NCCL_IB_OOO_RQ"\n')
+        launcher.chmod(0o755)
+        for suite, name, expect_tuning in (
+            ('device_api_perf_810e_single_node_single_process_suite', 'alltoall_D3', False),
+            ('device_api_perf_810e_multi_nodes2_suite', 'alltoall_D4', False),
+            ('copyengine_perf_shm_single_node_suite', 'test_op_copyengine_broadcast_perf_ranks_2_nnodes1', False),
+            ('copyengine_perf_shm_single_node_suite', 'test_op_copyengine_alltoall_perf_ranks_2_nnodes1', True),
+        ):
+            with self.subTest(suite=suite, name=name):
+                inputs = self.inputs([{'name': name, 'cmd': 'mpirun --allow-run-as-root true'}])
+                case = inputs['cases'][0]
+                case['suite'] = suite
+                self.assertEqual(self.execute(inputs)[0]['status'], 'PASSED')
+                output = self.root / f'output-{self.output_number}' / 'plan' / suite / name
+                raw = (output / 'raw.log').read_text()
+                command = (output / 'command.txt').read_text()
+                for flag in ('NCCL_IB_ADAPTIVE_ROUTING=1', 'NCCL_IB_OOO_RQ=1'):
+                    self.assertEqual(flag in command, expect_tuning)
+                self.assertIn('ROUTING=1 OOO=1' if expect_tuning else 'ROUTING= OOO=', raw)
+
     def test_node_filter_separates_mixed_profile_without_rewriting_csv(self):
         hostfile = self.root / 'hosts.cfg'
         hostfile.write_text('worker-a\nworker-b\n')
@@ -520,6 +543,10 @@ class CsvRunnerTests(unittest.TestCase):
         self.assertEqual([case['name'] for case in cluster['cases']], ['cluster'])
         selected = run_cases.load_inputs(self.input, 'standard', nodes=1, suite='suite')
         self.assertEqual([case['name'] for case in selected['cases']], ['single'])
+        both = run_cases.load_inputs(self.input, 'standard', suite='suite, cluster')
+        self.assertEqual([case['name'] for case in both['cases']], ['single', 'cluster'])
+        with self.assertRaisesRegex(ValueError, 'portable'):
+            run_cases.load_inputs(self.input, 'standard', suite='suite,')
         with self.assertRaisesRegex(ValueError, 'no Cases'):
             run_cases.load_inputs(self.input, 'standard', nodes=1, suite='missing')
         with self.assertRaisesRegex(ValueError, 'portable'):

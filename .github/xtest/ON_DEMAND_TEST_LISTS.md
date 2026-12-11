@@ -47,6 +47,10 @@ files. CSV is not an input or output of that publication step.
   `test_lists/symetric_perf_shm.json`, `test_lists/copyengine_perf_shm.json`,
   `test_lists/op_perf_shm_2_rack.json`, `test_lists/op_perf_rdma_shm.json`, and
   `test_lists/commabort_test_shm.json`: the remaining Runner families.
+- `test_lists/device_api_810e_eic.json`: the 810E EIC full Device API Perf
+  matrix (six single-node and four two-node cases), including GIN types 2 and 3.
+- `test_lists/copyengine_broadcast_shm.json`: the M890P CX8 single-node CE
+  Broadcast cases at 2, 4, and 8 ranks. This definition is not used on 810E EIC.
 - `test_lists/suites.json`: Plan/Suite identity, nodes, cards, timeout and shared
   environment references.
 - `test_lists/envs/`: shared public runtime environments.
@@ -84,23 +88,21 @@ The workflow supports two `workflow_dispatch` choices:
 
 - `smoke`: four Cases in one execution group, including one collective and one
   graph native unit Case.
-- `full`: all 10,243 M890P daily Cases in 35 Suites before filtering. The
-  scheduled 1/2/4-node policy selects 9,516 Cases in 25 M890P groups and records
-  727 eight- or sixteen-node Cases as excluded. Two-rack Suites are isolated from
+- `full`: all 10,246 M890P Cases in 35 Suites before filtering. The scheduled
+  1/2/4/8-node daily policy selects 10,237 Cases in 28 M890P groups and records
+  the 9 sixteen-node Cases as excluded. Two-rack Suites are isolated from
   ordinary same-resource Suites and use `rack_policy: spread` with
   `rack_count: 2`. Ordinary M890P multi-node groups use `rack_policy: same`
   for automatic same-rack placement. OAM-810E multi-node groups use
   `segment_policy: same` instead, keeping all workers in one ICN segment.
 
-The M890P full selection adds ten communicator Cases to the preserved source
-baseline. Daily preparation also
-applies `platforms/oam810e_eic.json` to the supported shared families and adds
-7,688 full-selection Cases after excluding all 42 FP8 Cases and 24 GIN Cases
-inherited from the shared device_api family. The dedicated 18-Case 810E GIN3
-selection is deferred until GIN communicator support is validated on the target
-environment; M890P GIN coverage is unchanged. Combined dual-platform generation
-produces 17,931 Cases, selects 17,922 in 53 groups, and retains each group's
-platform and `node_selector`. Dual-platform smoke has nine Cases in five groups,
+The M890P full selection adds ten communicator Cases and three CopyEngine
+Broadcast Cases to the preserved source baseline. Daily preparation also applies
+`platforms/oam810e_eic.json` to supported shared families and adds 7,670 810E
+Cases, including its dedicated Device API Perf matrix. M890P GIN coverage is
+unchanged. Combined dual-platform generation produces 17,916 Cases, selects
+17,907 in 53 daily groups, and retains each group's platform and `node_selector`.
+Dual-platform smoke has nine Cases in five groups,
 including one 810E collective and one graph native unit Case.
 
 Both platforms include two Shrink, three Grow and five Revoke native unit
@@ -137,13 +139,13 @@ This is the requested allocation, not a claim that pending Pods received devices
 
 After the first for-test matrix row uploads its artifact, scheduled and manual
 `build_artifactory` runs dispatch `full` with that exact GitHub Actions artifact
-ID. Monday-Thursday scheduled builds allow only 1/2/4 nodes; Friday's scheduled
-build includes every daily Case and the 8/16-node groups. Scheduled weekend
+ID. Monday-Thursday scheduled builds allow 1/2/4/8 nodes; Friday's scheduled
+build includes every daily Case and the 16-node group. Scheduled weekend
 builds do not dispatch tests. Manual builds retain the 1/2/4-node dispatch
 policy. Push-triggered builds still build and upload the for-test bundle but do
 not automatically dispatch tests. The daily
-dual-platform selection has 17,204 Cases in 50 groups with 727 exclusions.
-Friday's weekly selection retains all 17,931 generated Cases without a
+dual-platform selection has 17,907 Cases in 53 groups with 9 exclusions.
+Friday's weekly selection retains all 17,916 generated Cases without a
 node-policy exclusion.
 Manual dispatch uses the same
 JSON generation path, requires `build_artifact_id` from a compatible build on
@@ -170,10 +172,11 @@ The image and HPN selection are common to M890P and 810E; they are not platform
 profile fields. Both platforms test the same for-test bundle, without rebuilding
 the library or binaries. The report records the source revisions and bundle digest.
 
-Every executed Case inherits `NCCL_IB_ADAPTIVE_ROUTING=1` and
-`NCCL_IB_OOO_RQ=1`, including Cases with `NCCL_IB_DISABLE=1`. The executor
-forwards both settings through mpirun / `run_test.py` MPI options without
-duplicating settings already present in a shared family command.
+By default the executor forwards `NCCL_IB_ADAPTIVE_ROUTING=1` and
+`NCCL_IB_OOO_RQ=1` through mpirun / `run_test.py` MPI options, even when
+`NCCL_IB_DISABLE=1`. The 810E EIC Device API Perf and M890P CX8 CopyEngine
+Broadcast cases preserve the internal suite transport options without injecting
+those defaults.
 
 Each generated bundle contains `generation.json` with definition and Suite
 hashes, the selected profile, and the exact Case-key hash. The workflow copies

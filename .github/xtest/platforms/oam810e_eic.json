@@ -57,14 +57,7 @@
       "nodes": [1],
       "numeric": {"ranks": {"8": 16}, "nproc": {"8": 16}}
     },
-    "device_api_shm": {
-      "nodes": [1, 2],
-      "numeric": {
-        "ranks": {"16": 32},
-        "npernode": {"8": 16},
-        "np": {"16": 32}
-      }
-    },
+    "device_api_810e_eic": {"nodes": [1, 2]},
     "local_register_perf_shm": {"nodes": [1]},
     "symetric_perf_shm": {"nodes": [1]},
     "copyengine_perf_shm": {"nodes": [1]},
