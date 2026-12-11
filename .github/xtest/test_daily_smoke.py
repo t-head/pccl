@@ -98,10 +98,10 @@ class DailySmokeTests(unittest.TestCase):
 
     def test_full_daily_commands_cover_expected_suites_and_resources(self):
         selected = run_cases.load_inputs(FULL_INPUT, 'standard', nodes=1)
-        self.assertEqual(len(selected['cases']), 5859)
+        self.assertEqual(len(selected['cases']), 5875)
         self.assertEqual(len({(row['plan'], row['suite']) for row in selected['cases']}), 12)
         cluster = run_cases.load_inputs(FULL_INPUT, 'standard', nodes=2)
-        self.assertEqual(len(cluster['cases']), 1924)
+        self.assertEqual(len(cluster['cases']), 1932)
         self.assertEqual(len({(row['plan'], row['suite']) for row in cluster['cases']}), 10)
         self.assertTrue(all(row['suite_spec']['nodes'] == 2 for row in cluster['cases']))
         register = next(row for row in cluster['cases']
@@ -116,7 +116,7 @@ class DailySmokeTests(unittest.TestCase):
         self.assertIn('-npernode 8', copyengine['cmd'])
         self.assertIn('--hostfile {hostfile}', copyengine['cmd'])
         direct_multi = [row for row in cluster['cases'] if row['cmd'].startswith('mpirun ')]
-        self.assertEqual(len(direct_multi), 92)
+        self.assertEqual(len(direct_multi), 100)
         for row in direct_multi:
             if row['suite'] == 'commabort_test_shm_multi_nodes2_suite':
                 self.assertIn('-np 4', row['cmd'])
@@ -146,7 +146,7 @@ class DailySmokeTests(unittest.TestCase):
         sanity = next(row for row in selected['cases'] if row['suite'] == 'sanity_m890p_register_suite')
         self.assertIn('--register 1', sanity['cmd'])
         self.assertEqual(sum(row['check'] == 'performance' for row in selected['cases']), 45)
-        self.assertEqual(sum(row['check'] == 'exit_code' for row in selected['cases']), 5814)
+        self.assertEqual(sum(row['check'] == 'exit_code' for row in selected['cases']), 5830)
         self.assertTrue(all(row['suite_spec']['nodes'] == 1 for row in selected['cases']))
         self.assertEqual({row['suite_spec']['timeout'] for row in selected['cases']}, {300, 3600, 7200})
 
@@ -161,8 +161,8 @@ class DailySmokeTests(unittest.TestCase):
         self.assertEqual(sum('{python_env}' in row['cmd'] for row in rows), 8028)
         self.assertEqual(sum(row['cmd'].startswith('python3 run_test.py') for row in rows), 510)
         single_node_rows = run_cases.load_inputs(FULL_INPUT, 'standard', nodes=1)['cases']
-        self.assertEqual(sum(row['cmd'].startswith('mpirun ') for row in single_node_rows), 148)
-        self.assertEqual(sum(row['cmd'].startswith('mpirun ') for row in rows), 335)
+        self.assertEqual(sum(row['cmd'].startswith('mpirun ') for row in single_node_rows), 163)
+        self.assertEqual(sum(row['cmd'].startswith('mpirun ') for row in rows), 374)
 
     def test_daily_metadata_and_empty_notsm_are_explicit(self):
         metadata = json.loads((SMOKE_INPUT / 'export.json').read_text())
@@ -175,7 +175,7 @@ class DailySmokeTests(unittest.TestCase):
 
     def test_full_export_is_runner_scoped_and_available_as_an_explicit_dataset(self):
         coverage = json.loads(SOURCE_COVERAGE.read_text())
-        self.assertEqual(coverage['selected_cases'], 10193)
+        self.assertEqual(coverage['selected_cases'], 10233)
         self.assertEqual(coverage['skipped_cases'], 2097)
         self.assertEqual(len(coverage['selected_suites']), 35)
         self.assertEqual(len(coverage['skipped_suites']), 10)
@@ -183,13 +183,13 @@ class DailySmokeTests(unittest.TestCase):
         self.assertIn('outside PCCL scope', skipped['sailucx_test_shm_single_node_suite'][0])
         self.assertIn('outside PCCL scope', skipped['sailbandwidth_perf_shm_multi_nodes2_suite'][0])
         self.assertIn('PCCL composite_test binary', skipped['composite_test_shm_single_node_suite'][0])
-        expected = {1: 5859, 2: 1924, 4: 1691, 8: 710, 16: 9}
+        expected = {1: 5875, 2: 1932, 4: 1699, 8: 718, 16: 9}
         for nodes, count in expected.items():
             selected = run_cases.load_inputs(FULL_INPUT, 'standard', nodes=nodes)
             self.assertEqual(len(selected['cases']), count)
         with (FULL_INPUT / 'standard.csv').open(newline='') as stream:
             rows = list(csv.DictReader(stream))
-        self.assertEqual(len(rows), 10193)
+        self.assertEqual(len(rows), 10233)
         self.assertEqual(sum('pcclCommAbortTest' in row['cmd'] for row in rows), 16)
         self.assertFalse((ROOT / '.github/xtest/daily-full-csv').exists())
         self.assertFalse((ROOT / '.github/xtest/daily-minimal-csv').exists())
@@ -202,16 +202,16 @@ class DailySmokeTests(unittest.TestCase):
 
     def test_manual_resource_policy_keeps_larger_nodes_available(self):
         plan = group_cases.build_plan(FULL_INPUT, 500, allowed_nodes=(1, 2, 4, 8))
-        self.assertEqual(sum(len(group['cases']) for group in plan['groups']), 10184)
+        self.assertEqual(sum(len(group['cases']) for group in plan['groups']), 10224)
         self.assertEqual(len(plan['groups']), 28)
         self.assertEqual({nodes: sum(len(group['cases']) for group in plan['groups']
                                      if group['nodes'] == nodes)
                           for nodes in (1, 2, 4, 8)},
-                         {1: 5859, 2: 1924, 4: 1691, 8: 710})
+                         {1: 5875, 2: 1932, 4: 1699, 8: 718})
         self.assertEqual([(record['nodes'], record['case_count']) for record in plan['exclusions']],
                          [(16, 9)])
         manual = group_cases.build_plan(FULL_INPUT, 500, allowed_nodes=(1, 2, 4, 8, 16))
-        self.assertEqual(sum(len(group['cases']) for group in manual['groups']), 10193)
+        self.assertEqual(sum(len(group['cases']) for group in manual['groups']), 10233)
         self.assertEqual(len(manual['groups']), 29)
         self.assertEqual(manual['exclusions'], [])
         self.assertEqual(next(group for group in manual['groups'] if group['nodes'] == 16)['rack_policy'],
@@ -226,12 +226,12 @@ class DailySmokeTests(unittest.TestCase):
         selected = {(case['plan'], case['suite'], case['name'])
                     for group in plan['groups'] for case in group['cases']}
         excluded = {tuple(key) for key in sum((record['case_keys'] for record in plan['exclusions']), [])}
-        self.assertEqual(coverage['total_cases'], 10193)
+        self.assertEqual(coverage['total_cases'], 10233)
         self.assertEqual(coverage['excluded_cases'], 9)
-        self.assertEqual(len(selected | excluded), 10193)
+        self.assertEqual(len(selected | excluded), 10233)
         self.assertTrue(selected.isdisjoint(excluded))
         eight_nodes = group_cases.build_plan(FULL_INPUT, 500, nodes=8, allowed_nodes=(1, 2, 4, 8))
-        self.assertEqual(sum(len(group['cases']) for group in eight_nodes['groups']), 710)
+        self.assertEqual(sum(len(group['cases']) for group in eight_nodes['groups']), 718)
         self.assertEqual(len(eight_nodes['groups']), 3)
         with self.assertRaisesRegex(ValueError, 'disabled by daily resource policy'):
             group_cases.build_plan(FULL_INPUT, 500, nodes=16, allowed_nodes=(1, 2, 4, 8))
@@ -244,18 +244,24 @@ class DailySmokeTests(unittest.TestCase):
         plan = group_cases.build_plan(FULL_INPUT, 500, allowed_nodes=(1, 2, 4))
         self.assertEqual({group['nodes'] for group in plan['groups']}, {1, 2, 4})
         self.assertEqual(len(plan['groups']), 25)
-        self.assertEqual(sum(len(group['cases']) for group in plan['groups']), 9474)
+        self.assertEqual(sum(len(group['cases']) for group in plan['groups']), 9506)
         self.assertEqual([(record['nodes'], record['case_count']) for record in plan['exclusions']],
-                         [(8, 710), (16, 9)])
+                         [(8, 718), (16, 9)])
         with tempfile.TemporaryDirectory() as temporary:
             output = Path(temporary) / 'groups'
             group_cases.write_plan(plan, output, FULL_INPUT)
             coverage = json.loads((output / 'execution-coverage.json').read_text())
         self.assertEqual(coverage['allowed_nodes'], [1, 2, 4])
         self.assertEqual(coverage['total_cases'], coverage['selected_cases'] + coverage['excluded_cases'])
-        self.assertEqual(coverage['excluded_cases'], 719)
+        self.assertEqual(coverage['excluded_cases'], 727)
         with self.assertRaisesRegex(ValueError, 'disabled by daily resource policy'):
             group_cases.build_plan(FULL_INPUT, 500, nodes=8, allowed_nodes=(1, 2, 4))
+
+    def test_friday_weekly_schedule_includes_every_daily_case(self):
+        plan = group_cases.build_plan(FULL_INPUT, 500, allowed_nodes=(1, 2, 4, 8, 16))
+        self.assertEqual({group['nodes'] for group in plan['groups']}, {1, 2, 4, 8, 16})
+        self.assertEqual(sum(len(group['cases']) for group in plan['groups']), 10233)
+        self.assertEqual(plan['exclusions'], [])
 
     def test_native_unit_binaries_are_built_into_the_existing_artifact(self):
         text = BUILD_SCRIPT.read_text()
@@ -436,17 +442,25 @@ class DailySmokeTests(unittest.TestCase):
         build = ARTIFACT_WORKFLOW.read_text()
         build_block = build.split('\n  build:\n', 1)[1].split('\n  upload:\n', 1)[0]
         dispatch = build_block.split('name: Start full test for this bundle', 1)[1]
+        build_table = build.split('BUILD_TABLE = [', 1)[1].split('\n          ]', 1)[0]
+        table_rows = [line.strip() for line in build_table.splitlines()
+                      if line.strip() and not line.strip().startswith('#')]
         self.assertIn("- cron: '0 11 * * *'", build)
+        self.assertTrue(table_rows[0].startswith('("ubuntu2404", "13"'))
+        self.assertIn('"pccl_for_test_hggcrt13_ubuntu24"', table_rows[1])
         self.assertLess(build_block.index('id: for-test-artifact'),
                         build_block.index('name: Start full test for this bundle'))
-        self.assertIn("matrix.bundle_name != '' && steps.for-test-artifact.outcome == 'success'", dispatch)
+        self.assertIn("github.event_name != 'push' && matrix.bundle_name != '' && "
+                        "steps.for-test-artifact.outcome == 'success'", dispatch)
         self.assertIn('continue-on-error: true', dispatch)
         self.assertIn('steps.for-test-artifact.outputs.artifact-id', dispatch)
         self.assertIn("workflow_id: 'pccl-daily-full.yml'", dispatch)
         self.assertIn('createWorkflowDispatch', dispatch)
         self.assertIn("dataset: 'full'", dispatch)
-        self.assertIn("allowed_nodes: '1,2,4'", dispatch)
-        self.assertIn("fridayNightly ? '2880' : '1440'", dispatch)
+        self.assertIn("scheduledDay === 0 || scheduledDay === 6", dispatch)
+        self.assertIn("weeklyFriday = scheduledDay === 5", dispatch)
+        self.assertIn("allowed_nodes: weeklyFriday ? '1,2,4,8,16' : '1,2,4'", dispatch)
+        self.assertIn("execution_timeout_minutes: weeklyFriday ? '2880' : '1440'", dispatch)
         self.assertIn('needs: [prepare, build]', build.split('\n  upload:\n', 1)[1])
         self.assertEqual(text.count('ALLOWED_NODES:'), 1)
         self.assertIn("ALLOWED_NODES: ${{ inputs.allowed_nodes || '1,2,4,8' }}", text)

@@ -12432,8 +12432,16 @@
       "command": "build/hggcGraphUnitTest --num_threads=8 --test_config_file={test_root}/pccl/tests/unit_test/hggc_graph_test_configs/simple_test.json"
     }
   ],
+  "explicit_cases": [
+    {
+      "nodes": 1,
+      "name": "daily_CommMemManagerTest_num_gpus_8_postsil_unit_test_shm",
+      "check": "exit_code",
+      "cmd": "build/pcclCommMemManagerTest -g 8"
+    }
+  ],
   "profiles": {
-    "full": {},
+    "full": {"include_explicit": true},
     "smoke": {
       "nodes": [
         1
@@ -12452,11 +12460,11 @@
     }
   },
   "provenance": {
-    "source_revision": "cefc8624ec1a2b58bc54e76eedeefae90046d84f",
+    "source_revision": "dc22fabb4dc788730cc2a7457fbac168b7449693",
     "source_selection": "m890p_daily_standard_full_native_unit",
-    "source_case_count": 1294,
+    "source_case_count": 1295,
     "source_excluded_case_count": 311,
-    "source_rows_sha256": "268d3230e7ad8f24a6d0aabb61bf6afcdac0b825d30d11a3ef4aa7959c406e48",
+    "source_rows_sha256": "6f8bced2b721ccc7fb84cfce5250a4ff43376ac574d7dfbc218573ecfabc7aed",
     "source_suites": [
       "pccl_shm_postsil_unit_test_single_node1_plan/postsil_unit_test_shm_single_node_suite"
     ],

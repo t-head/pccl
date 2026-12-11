@@ -84,9 +84,9 @@ The workflow supports two `workflow_dispatch` choices:
 
 - `smoke`: four Cases in one execution group, including one collective and one
   graph native unit Case.
-- `full`: all 10,203 M890P daily Cases in 35 Suites before filtering. The
-  scheduled 1/2/4-node policy selects 9,484 Cases in 25 M890P groups and records
-  719 eight- or sixteen-node Cases as excluded. Two-rack Suites are isolated from
+- `full`: all 10,243 M890P daily Cases in 35 Suites before filtering. The
+  scheduled 1/2/4-node policy selects 9,516 Cases in 25 M890P groups and records
+  727 eight- or sixteen-node Cases as excluded. Two-rack Suites are isolated from
   ordinary same-resource Suites and use `rack_policy: spread` with
   `rack_count: 2`. Ordinary M890P multi-node groups use `rack_policy: same`
   for automatic same-rack placement. OAM-810E multi-node groups use
@@ -95,11 +95,11 @@ The workflow supports two `workflow_dispatch` choices:
 The M890P full selection adds ten communicator Cases to the preserved source
 baseline. Daily preparation also
 applies `platforms/oam810e_eic.json` to the supported shared families and adds
-7,676 full-selection Cases after excluding all 36 FP8 Cases and 24 GIN Cases
+7,688 full-selection Cases after excluding all 42 FP8 Cases and 24 GIN Cases
 inherited from the shared device_api family. The dedicated 18-Case 810E GIN3
 selection is deferred until GIN communicator support is validated on the target
 environment; M890P GIN coverage is unchanged. Combined dual-platform generation
-produces 17,879 Cases, selects 17,870 in 53 groups, and retains each group's
+produces 17,931 Cases, selects 17,922 in 53 groups, and retains each group's
 platform and `node_selector`. Dual-platform smoke has nine Cases in five groups,
 including one 810E collective and one graph native unit Case.
 
@@ -135,19 +135,27 @@ For daily debug runs, `groups.json` retains the command-derived
 the result artifact retains it in `groups.json` and `daily-summary.json`.
 This is the requested allocation, not a claim that pending Pods received devices.
 
-After the for-test artifact is uploaded, `build_artifactory` dispatches `full`
-with that exact GitHub Actions artifact ID and allows only 1/2/4 nodes. There
-is no separate 22:00 Asia/Shanghai test schedule. The dual-platform selection
-has 17,160 Cases in 50 groups with 719 exclusions. Manual dispatch uses the same
+After the first for-test matrix row uploads its artifact, scheduled and manual
+`build_artifactory` runs dispatch `full` with that exact GitHub Actions artifact
+ID. Monday-Thursday scheduled builds allow only 1/2/4 nodes; Friday's scheduled
+build includes every daily Case and the 8/16-node groups. Scheduled weekend
+builds do not dispatch tests. Manual builds retain the 1/2/4-node dispatch
+policy. Push-triggered builds still build and upload the for-test bundle but do
+not automatically dispatch tests. The daily
+dual-platform selection has 17,204 Cases in 50 groups with 727 exclusions.
+Friday's weekly selection retains all 17,931 generated Cases without a
+node-policy exclusion.
+Manual dispatch uses the same
 JSON generation path, requires `build_artifact_id` from a compatible build on
 the same ref, defaults to 1/2/4/8 nodes, and can opt in to 16 nodes with
 `allowed_nodes`. No legacy daily CSV dataset remains.
 
 The per-group `cluster-run` queue-and-execution timeout is 1,440 minutes
-(24 hours) for automatic runs and 2,880 minutes (48 hours) for Friday's nightly
-build. Manual dispatch uses `execution_timeout_minutes`, which defaults
-to 1,440 and can be set explicitly. The execute Job allows 30 additional minutes
-for setup and cleanup. Suite and Case timeouts are unchanged.
+(24 hours) for automatic runs and 2,880 minutes (48 hours) for Friday's weekly
+run. Manual dispatch uses
+`execution_timeout_minutes`, which defaults to 1,440 and can be set explicitly.
+The execute Job allows 30 additional minutes for setup and cleanup. Suite and
+Case timeouts are unchanged.
 
 Both dispatch choices install HPN SDK 2.1.3 by default. Manual runs can use
 `hpn_sdk_url` to select another trusted HTTPS package; dispatch inputs are not
@@ -176,10 +184,18 @@ retained separately from the public `pccl` revision.
 ## Performance Excel report
 
 Prepare also writes `performance-cases.json` before resource-policy grouping.
-The full selection contains 168 performance-related Cases, including ordinary
-`op_perf` Cases whose `check` remains `exit_code` and Cases later excluded by the
-node policy. This preserves complete report coverage rather than only the
-successfully executed subset.
+The M890P full selection contains 382 performance-related Cases, and the
+dual-platform selection contains 539. The registry covers op_perf,
+copyengine_perf, symetric_perf, device_api_perf and local_register_perf Suites.
+Their source `OpDataCollector`, `CopyengineDataCollector` and
+`SymetricDataCollector` implementations consume the same dual-layout table, so
+the report intentionally shares `run_cases.parse_performance` for those output
+formats. Unregistered perf output formats fail closed instead of being parsed
+with an incompatible table layout.
+
+Ordinary `op_perf` Cases whose `check` remains `exit_code` and Cases later
+excluded by the node policy remain in the selection. This preserves complete
+report coverage rather than only the successfully executed subset.
 
 After group reconciliation, the summary job uses `run_cases.parse_performance`
 to read the retained `raw.log` files and generate
@@ -219,7 +235,7 @@ required report cannot pass silently.
 The performance workbook's `Metadata` sheet records the selected image and
 effective HPN SDK URL.
 
-Tests compare every generated row with the source-export digests: all 10,193
+Tests compare every generated row with the source-export digests: all 10,233
 Cases and all 35 Suite definitions match,
 including commands, checks, Suite resources, environment references and
 explicit special Cases. The shared environment file contents are maintained

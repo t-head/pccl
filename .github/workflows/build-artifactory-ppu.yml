@@ -19,7 +19,7 @@ name: build_artifactory
 # pair, and there is no second workflow that can drift out of step. pccl-tests keeps its own
 # workflow only as a manual (workflow_dispatch) fallback.
 #
-# One extra matrix row compiles ubuntu2404 / hggcrt13 a second time for the test pipeline and names
+# The first matrix row compiles ubuntu2404 / hggcrt13 a second time for the test pipeline and names
 # its output pccl_for_test_hggcrt13_ubuntu24, using its own copy of the build script, so that package
 # can diverge without perturbing the release one. That row emits neither package above: it ships the
 # ${build_output} tree (pccl_build/, comm-internal-testbox/) as one <bundle_name>.tar.gz, which is
@@ -27,8 +27,9 @@ name: build_artifactory
 # the test edition so a query can tell it apart from the release items. It carries no PPU_SDK/: the
 # build script installs the SDK inside the image and the copy used to be bigger than the rest of the
 # bundle together, so a consumer installs the matching SDK version on its side.
-# After the for-test Actions artifact is uploaded, dispatch the full tests separately. Neither
-# release compilation nor transfer back waits for the test run, and its result stays separate.
+# After the for-test Actions artifact is uploaded, scheduled and manually dispatched builds dispatch
+# the full tests separately. Push builds only build and upload the bundle. Neither release
+# compilation nor transfer back waits for the test run, and its result stays separate.
 #
 # Everything runs on the internal x86-ubuntu2404-8-32 runner pool (8 vCPU / 32 GB): the matching
 # distribution image is started locally with docker and the workspace is bind-mounted at
@@ -81,10 +82,10 @@ name: build_artifactory
 # pull as 401, so each row logs in with the release account before it pulls its image.
 
 on:
-  # Nightly artifact build at 19:00 UTC+8 (11:00 UTC; GitHub cron is always UTC). GitHub only
-  # picks schedule triggers up from the default branch, so this stays dormant until the file
-  # is merged there. The scheduler queues runs instead of starting them on the minute, so the
-  # build really starts a few minutes after 19:00; the label and the built commit are the slot's.
+  # Nightly artifact build at 19:00 UTC+8 (11:00 UTC; GitHub cron is always UTC). After its
+  # for-test upload, Monday-Thursday runs dispatch daily 1/2/4-node Cases and Friday runs
+  # dispatch the complete weekly plan, including 8/16-node Cases. Scheduled weekend builds do
+  # not dispatch tests. GitHub only reads schedule triggers from the default branch.
   schedule:
     - cron: '0 11 * * *'
   # Build on every push to the default branch. `paths` keeps ordinary source commits from
@@ -260,6 +261,13 @@ jobs:
           # runtime is downloaded and installed by the tar build script via sdk_url/sdk_name.
           SDK_BASE_URL = "https://download.t-head.cn/artifactory/ptgai-generic-release/PPU_SDK/v2.2.1"
           BUILD_TABLE = [
+              # Build the test bundle before the release rows so its artifact is available early.
+              # The optional 5th element pins the package name; the row then builds with
+              # <pkg_name>_build.sh (pccl_for_test_hggcrt13_ubuntu24_build.sh, a copy of
+              # pccl_hggcrt13_tar_build.sh that only targets ubuntu 24.04). Same image and SDK as
+              # the regular ubuntu2404 / hggcrt13 row below.
+              ("ubuntu2404", "13", "ppu_hggcrt3_ubuntu2404-2.2.1-184ee6.run",
+               "download.t-head.cn/docker_base/ubuntu:24.04", "pccl_for_test_hggcrt13_ubuntu24"),
               ("ubuntu2004", "12", "ppu_hggcrt2_ubuntu2004-2.2.1-184ee6.run",
                "download.t-head.cn/docker_base/ubuntu:20.04"),
               ("ubuntu2204", "12", "ppu_hggcrt2_ubuntu2204-2.2.1-184ee6.run",
@@ -284,13 +292,6 @@ jobs:
                "download.t-head.cn/docker_base/alinux4:latest"),
               ("alinux4", "13", "ppu_hggcrt3_afa4-2.2.1-184ee6.run",
                "download.t-head.cn/docker_base/alinux4:latest"),
-              # A second ubuntu2404 / hggcrt13 row whose packages are reserved for the test pipeline.
-              # The optional 5th element pins the package name; the row then builds with
-              # <pkg_name>_build.sh (pccl_for_test_hggcrt13_ubuntu24_build.sh, a copy of
-              # pccl_hggcrt13_tar_build.sh that only targets ubuntu 24.04). Same image and SDK as
-              # the ubuntu2404 / hggcrt13 row above.
-              ("ubuntu2404", "13", "ppu_hggcrt3_ubuntu2404-2.2.1-184ee6.run",
-               "download.t-head.cn/docker_base/ubuntu:24.04", "pccl_for_test_hggcrt13_ubuntu24"),
           ]
           OS_LABELS = sorted({row[0] for row in BUILD_TABLE})
           HGGCRT_LABELS = sorted({row[1] for row in BUILD_TABLE})
@@ -858,7 +859,7 @@ jobs:
           retention-days: 30
 
       - name: Start full test for this bundle
-        if: matrix.bundle_name != '' && steps.for-test-artifact.outcome == 'success'
+        if: github.event_name != 'push' && matrix.bundle_name != '' && steps.for-test-artifact.outcome == 'success'
         # This only submits a separate run. Even a dispatch failure cannot gate transfer back.
         continue-on-error: true
         timeout-minutes: 2
@@ -871,25 +872,31 @@ jobs:
             const artifactId = process.env.BUILD_ARTIFACT_ID;
             if (!/^[1-9]\d*$/.test(artifactId)) throw new Error('Missing for-test artifact ID');
             const slotDate = new Date(`${process.env.BUILD_VERSION.slice(0, 10)}T19:00:00+08:00`);
-            const fridayNightly = context.eventName === 'schedule' && slotDate.getUTCDay() === 5;
-            try {
-              await github.rest.actions.createWorkflowDispatch({
-                ...context.repo,
-                workflow_id: 'pccl-daily-full.yml',
-                ref: context.ref.replace(/^refs\/(heads|tags)\//, ''),
-                inputs: {
-                  build_artifact_id: artifactId,
-                  dataset: 'full',
-                  max_cases_per_group: '500',
-                  allowed_nodes: '1,2,4',
-                  execution_timeout_minutes: fridayNightly ? '2880' : '1440',
-                  platform: 'all',
-                },
-              });
-              core.info(`Dispatched full test for artifact ${artifactId} of build run ${context.runId}`);
-            } catch (error) {
-              core.warning(`Could not dispatch full test for artifact ${artifactId}: ${error.message}`);
-              throw error;
+            const scheduledDay = context.eventName === 'schedule' ? slotDate.getUTCDay() : null;
+            if (scheduledDay === 0 || scheduledDay === 6) {
+              core.info(`Skipped automatic full test for weekend artifact ${artifactId}`);
+            } else {
+              const weeklyFriday = scheduledDay === 5;
+              try {
+                await github.rest.actions.createWorkflowDispatch({
+                  ...context.repo,
+                  workflow_id: 'pccl-daily-full.yml',
+                  ref: context.ref.replace(/^refs\/(heads|tags)\//, ''),
+                  inputs: {
+                    build_artifact_id: artifactId,
+                    dataset: 'full',
+                    max_cases_per_group: '500',
+                    allowed_nodes: weeklyFriday ? '1,2,4,8,16' : '1,2,4',
+                    execution_timeout_minutes: weeklyFriday ? '2880' : '1440',
+                    platform: 'all',
+                  },
+                });
+                core.info(`Dispatched ${weeklyFriday ? 'weekly full' : 'daily'} test ` +
+                          `for artifact ${artifactId} of build run ${context.runId}`);
+              } catch (error) {
+                core.warning(`Could not dispatch full test for artifact ${artifactId}: ${error.message}`);
+                throw error;
+              }
             }
 
   # One transfer-back call per package. The reusable workflow publishes the package artifact as the

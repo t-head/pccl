@@ -102,6 +102,47 @@ class PerformanceReportTests(unittest.TestCase):
             self.selection, self.groups, self.coverage, self.results,
             {"run_id": "123", "dataset": "full"}, self.reconciliation, platform=platform)
 
+    def test_perf_registry_selects_and_parses_every_supported_source_family(self):
+        expected = {
+            "op_perf": ("普通 op_perf", "OpDataCollector"),
+            "copyengine_perf": ("copyengine 性能", "CopyengineDataCollector"),
+            "symetric_perf": ("symetric 性能", "SymetricDataCollector"),
+            "device_api_perf": ("device-api 性能", "OpDataCollector"),
+            "local_register_perf": ("local-register 性能", "Op/SymetricDataCollector"),
+        }
+        self.assertEqual({entry[0]: entry[1:] for entry in performance_report.PERF_SUITE_REGISTRY},
+                         expected)
+        log_path = self.root / "registered.log"
+        log_path.write_text(performance_log())
+        for marker, (category, _) in expected.items():
+            with self.subTest(marker=marker):
+                case = make_case(f"test_{marker}_all_reduce", f"example_{marker}_shm_suite")
+                self.assertEqual(case["category"], category)
+                parsed = performance_report._parse_case(case, log_path, [])
+                self.assertEqual(parsed["data_status"], "VALID")
+                self.assertEqual(len(parsed["rows"]), 64)
+
+    def test_unregistered_perf_suite_does_not_fall_through_to_the_table_parser(self):
+        with self.assertRaisesRegex(ValueError, "No performance parser registered"):
+            performance_report._category({"suite": "unknown_perf_shm_single_node_suite",
+                                          "check": "exit_code"})
+
+    def test_rank_fallback_uses_the_command_before_suite_capacity(self):
+        case = make_case("device_api_alltoall", "device_api_perf_810e_single_node_suite")
+        case.update(nodes=2, cards_per_node=16)
+        case["cmd"] = "mpirun -np 32 -npernode 16 alltoall_perf -t 1 -g 1"
+        self.assertEqual(performance_report._ranks(case), 32)
+        case["cmd"] = "alltoall_perf -t 8 -g 1"
+        self.assertEqual(performance_report._ranks(case), 8)
+        case["cmd"] = "alltoall_perf --num_gpus=16"
+        self.assertEqual(performance_report._ranks(case), 16)
+        case["name"] = "device_api_alltoall_ranks_4_nnodes2"
+        self.assertEqual(performance_report._ranks(case), 4)
+        case["name"] = "device_api_alltoall"
+        case["cmd"] = "alltoall_perf -t 0"
+        with self.assertRaisesRegex(ValueError, "positive integer"):
+            performance_report._ranks(case)
+
     def add_810e_results(self):
         case = make_case("test_op_all_reduce_perf_ranks_2_nnodes1_810e",
                          "op_perf_810e_single_node_suite")
