@@ -140,7 +140,7 @@ jobs:
             set -eu
             cd /workspace/source
             sha256sum --check candidate.sha256
-            evidence=/mnt/wl_nas/devops/pccl-810e-dual-cancel-${{ github.run_id }}-${{ github.run_attempt }}
+            evidence=/mnt/wl_nas/devops/${{ github.run_id }}-${{ github.run_attempt }}/dual-cancel-evidence
             mkdir "$evidence"
             timeout -k 10s 3m python3 -SB harness/.github/experiments/minimal-timeout/dual_cancel.py \
               validate "$evidence" '${{ env.CANDIDATE_REVISION }}'
@@ -149,5 +149,5 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: minimal-810e-dual-cancel
-          path: /wl_nas/devops/pccl-810e-dual-cancel-${{ github.run_id }}-${{ github.run_attempt }}
+          path: /wl_nas/devops/${{ github.run_id }}-${{ github.run_attempt }}/dual-cancel-evidence
           retention-days: 7
