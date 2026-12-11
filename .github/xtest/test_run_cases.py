@@ -523,6 +523,31 @@ class CsvRunnerTests(unittest.TestCase):
             with self.assertRaisesRegex(OSError, 'Cannot identify'):
                 run_cases._own_cgroup()
 
+    def test_own_cgroup_skips_read_only_views_before_writable_mount(self):
+        views = [self.root / name for name in ('ro-mount', 'ro-superblock', 'writable')]
+        for view in views:
+            (view / 'job').mkdir(parents=True)
+            (view / 'job/cgroup.procs').write_text(f'{os.getpid()}\n')
+        entries = [
+            f'42 21 0:26 /delegated {views[0]} ro,nosuid - cgroup2 cgroup rw',
+            f'43 21 0:27 /delegated {views[1]} rw,nosuid - cgroup2 cgroup ro',
+            f'44 21 0:26 /delegated {views[2]} rw,nosuid - cgroup2 cgroup rw',
+        ]
+        read_text = Path.read_text
+
+        def read_proc(path, *args, **kwargs):
+            if str(path) == '/proc/self/cgroup':
+                return '0::/delegated/job\n'
+            if str(path) == '/proc/self/mountinfo':
+                return '\n'.join(entries)
+            return read_text(path, *args, **kwargs)
+
+        with mock.patch.object(Path, 'read_text', read_proc):
+            self.assertEqual(run_cases._own_cgroup(), views[2] / 'job')
+            entries.pop()
+            with self.assertRaisesRegex(OSError, 'Cannot identify'):
+                run_cases._own_cgroup()
+
     def test_rejected_enrollment_never_executes_the_command(self):
         leaf = self.root / 'reject-attach'
         (leaf / 'cgroup.procs').mkdir(parents=True)

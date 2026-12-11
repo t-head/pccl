@@ -395,7 +395,12 @@ def _own_cgroup():
     for line in Path("/proc/self/mountinfo").read_text().splitlines():
         left, _, right = line.partition(" - ")
         fields = left.split()
-        if len(fields) < 6 or right.split()[:1] != ["cgroup2"]:
+        filesystem = right.split()
+        if len(fields) < 6 or len(filesystem) < 3 or filesystem[0] != "cgroup2":
+            continue
+        # Either the mount itself (e.g. a read-only bind) or its backing
+        # filesystem can prevent creation of child cgroups.
+        if any("ro" in options.split(",") for options in (fields[5], filesystem[2])):
             continue
         mount_root, mount_point = map(mount_path, fields[3:5])
         if not mount_root.is_absolute() or not mount_point.is_absolute() or ".." in mount_point.parts:
