@@ -22,6 +22,8 @@
 extern int ppuDiesNum;
 extern void* pcclCeOkiReduceFuncs[];
 
+static PCCL_PARAM(CeOkiReduceBlocks, "CE_OKI_REDUCE_BLOCKS", pcclCeReduceMaxBlocks);
+
 // Keep submission and polling on the caller's stream so both read the epoch after
 // preceding graph/eager work has finished using these QPs. Stream ordering covers
 // submission only; the CQ poll is still needed to wait for the asynchronous DMA.
@@ -99,8 +101,8 @@ static ncclResult_t pcclCeOkiReduceLaunch(
   hggcStream_t stream
 );
 
-// One cooperative kernel does the whole collective on the caller's stream: blocks
-// [0, pcclCeReduceMaxBlocks) reduce the chunks as the peers' DMA delivers them, and the last
+// One cooperative kernel does the whole collective on the caller's stream: the
+// reduce blocks consume chunks as the peers' DMA delivers them, and the last
 // block barriers with the peers, drives the OKI queues for the reduce-scatter and -- for
 // AllReduce -- the allgather, waits for its own completion queues, and barriers again.
 //
@@ -221,7 +223,10 @@ static ncclResult_t pcclCeOkiReduceLaunch(
   // Cooperative: the reduce blocks grid_sync among themselves and the cmd block spins on the
   // fences they publish, so every block must be resident.
   struct dispatchStrategyExAD launchConfig = {/*blocksPerMultiprocessor=*/1, /*gridStepX=*/1, /*gridStepY=*/1, /*subDispatch=*/-2, /*cooperative=*/1};
-  dim3 grid = {pcclCeReduceMaxBlocks + 1, 1, 1};
+  const int64_t requestedBlocks = pcclParamCeOkiReduceBlocks();
+  const unsigned reduceBlocks = requestedBlocks >= 1 && requestedBlocks <= pcclCeReduceMaxBlocks
+      ? static_cast<unsigned>(requestedBlocks) : pcclCeReduceMaxBlocks;
+  dim3 grid = {reduceBlocks + 1, 1, 1};
   dim3 block = {pcclCeReduceMaxThreads, 1, 1};
   // Under symmetric subdispatch, some CTAs see only their partition's size in gridDim.x.
   void* pargs[] = {&kargs, &grid.x};

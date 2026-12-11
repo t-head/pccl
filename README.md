@@ -85,6 +85,11 @@ export PCCL_HOME=/path/to/pccl/build  # or your PCCL installation directory
 ./build/all_reduce_perf -b 8 -e 256M -f 2 -g <ngpus>
 ```
 
+Set `PCCL_CE_OKI_REDUCE_BLOCKS` to tune the number of reduction blocks per rank for
+LtOki AllReduce and ReduceScatter. It accepts integers from 1 to 32 and defaults
+to 32. Out-of-range values use the default. The launch also includes one DMA
+command block.
+
 ## Copyright
 
 PCCL is derived from NVIDIA NCCL.

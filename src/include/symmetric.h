@@ -36,8 +36,9 @@ constexpr int pcclSymMidBufferPerRank = (pcclCeReduceChunkSize * pcclCeReduceMax
 // Periodically wait for all peer tails to limit long-transfer pipeline drift.
 constexpr int pcclCeOkiWaitAllTailsInterval = 4;
 
-constexpr int pcclCeReduceMaxBlocks = 4;
-constexpr int pcclCeReduceMaxThreads = 1024;
+constexpr int pcclCeReduceMaxBlocks = 32;
+constexpr int pcclCeReduceMaxThreads = 128;
+constexpr int pcclCeOkiQueuesPerWarp = 4;
 constexpr int bulkBytesPerThread = 16;
 
 constexpr __host__ __device__ int ncclSymLLMaxSlots(int eltSize = ncclSymLLMaxEltSize) {
