@@ -70,6 +70,8 @@ extern const char* topoLinkTypeStr[];
 #define PATH_PHBH 7 // high priority PHB when graph search
 #define PATH_PHB 8
 #define PATH_SYS 9
+#define PATH_NET 10 // Connection through the network
+#define PATH_DIS 11 // Disconnected
 
 extern const char* topoPathTypeStr[];
 
