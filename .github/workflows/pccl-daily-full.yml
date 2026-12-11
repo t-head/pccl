@@ -1,18 +1,28 @@
 name: Minimal 810E timeout recovery validation
-run-name: Verify PR 317 cgroup cleanup and two-PPU reuse
-on: workflow_dispatch
+run-name: Verify PR 317 (919117e) · ${{ inputs.scenario }}
+on:
+  workflow_dispatch:
+    inputs:
+      scenario:
+        description: Independent, minimal hardware scenario
+        type: choice
+        required: true
+        default: single-timeout
+        options: [single-timeout, dual-cancellation]
 permissions:
   contents: read
 jobs:
   verify:
-    if: github.repository == 't-head/pccl' && github.ref == 'refs/heads/experiment/810e-timeout-recovery-minimal'
+    if: >-
+      github.repository == 't-head/pccl' && github.ref == 'refs/heads/experiment/verify-317-final-smoke' &&
+      inputs.scenario == 'single-timeout'
     name: One 810E node, two PPUs, one forced timeout
     runs-on: k8s-runner-group-cpu-thead
     container:
       image: ghcr.io/actions/actions-runner:latest
-    timeout-minutes: 1470
+    timeout-minutes: 45
     env:
-      CANDIDATE_REVISION: 2ae1d66fd3ea67288e27198e67810319dadfb346
+      CANDIDATE_REVISION: 919117e4fa1b89baf677b12a0722d941146e883b
     steps:
       - name: Check out the exact PR revision under test
         uses: actions/checkout@v4
@@ -51,7 +61,7 @@ jobs:
           nnodes: 0
           nproc_per_node: 2
           node_selector: board-type=OAM-810E,nic-type=eic
-          timeout_minutes: 1440
+          timeout_minutes: 25
           cleanup_policy: always
           # Match the production single-node daily worker, not the CPU controller.
           container_options: |
@@ -68,4 +78,76 @@ jobs:
           name: minimal-810e-timeout-acceptance
           path: /wl_nas/devops/pccl-810e-timeout-smoke-${{ github.run_id }}-${{ github.run_attempt }}/acceptance.json
           if-no-files-found: error
+          retention-days: 7
+      - name: Retain regression and case diagnostics on failure
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: single-timeout-diagnostics
+          path: |
+            /wl_nas/devops/pccl-810e-timeout-smoke-${{ github.run_id }}-${{ github.run_attempt }}/*.json
+            /wl_nas/devops/pccl-810e-timeout-smoke-${{ github.run_id }}-${{ github.run_attempt }}/*.log
+            /wl_nas/devops/pccl-810e-timeout-smoke-${{ github.run_id }}-${{ github.run_attempt }}/results/**/result.json
+            /wl_nas/devops/pccl-810e-timeout-smoke-${{ github.run_id }}-${{ github.run_attempt }}/results/**/raw.log
+          retention-days: 7
+
+  dual-cancellation:
+    if: >-
+      github.repository == 't-head/pccl' && github.ref == 'refs/heads/experiment/verify-317-final-smoke' &&
+      inputs.scenario == 'dual-cancellation'
+    name: Two 810E nodes, one PPU each, one late cancellation
+    runs-on: k8s-runner-group-cpu-thead
+    container:
+      image: ghcr.io/actions/actions-runner:latest
+    timeout-minutes: 40
+    env:
+      CANDIDATE_REVISION: 919117e4fa1b89baf677b12a0722d941146e883b
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: pccl
+          ref: ${{ env.CANDIDATE_REVISION }}
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          path: harness
+          persist-credentials: false
+          sparse-checkout: .github/experiments/minimal-timeout
+          sparse-checkout-cone-mode: false
+      - name: Verify source before allocating workers
+        run: |
+          set -eu
+          test "$(git -C pccl rev-parse HEAD)" = "$CANDIDATE_REVISION"
+          sha256sum pccl/.github/xtest/run_cases.py pccl/.github/xtest/remote_recovery.py \
+            pccl/.github/xtest/cluster-bin/* > candidate.sha256
+      - name: Cancel after the first Case returns and verify both workers are cleaned
+        uses: t-head/ci-infra/cluster-run@c93404fa493348de83747ea95e4eef76811cacca
+        with:
+          image: download.t-head.cn/docker_release/ppu:sdk2.2.1-hggcrt3-ubuntu24.04-py312-20261123
+          namespace: ppu-sched
+          launch_mode: master
+          nnodes: 2
+          nproc_per_node: 1
+          segment_policy: same
+          node_selector: board-type=OAM-810E,nic-type=eic
+          timeout_minutes: 20
+          cleanup_policy: always
+          container_options: |
+            privileged: true
+            host_network: true
+            dns_policy: ClusterFirstWithHostNet
+          command: |
+            set -eu
+            cd /workspace/source
+            sha256sum --check candidate.sha256
+            evidence=/mnt/wl_nas/devops/pccl-810e-dual-cancel-${{ github.run_id }}-${{ github.run_attempt }}
+            mkdir "$evidence"
+            timeout -k 10s 3m python3 -SB harness/.github/experiments/minimal-timeout/dual_cancel.py \
+              validate "$evidence" '${{ env.CANDIDATE_REVISION }}'
+      - name: Retain cancellation results and worker cleanup evidence
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: minimal-810e-dual-cancel
+          path: /wl_nas/devops/pccl-810e-dual-cancel-${{ github.run_id }}-${{ github.run_attempt }}
           retention-days: 7

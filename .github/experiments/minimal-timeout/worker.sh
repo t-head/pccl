@@ -49,7 +49,9 @@ c++ -std=c++17 -O1 -I"$sdk/include" pccl/.github/experiments/minimal-timeout/dev
     test_run_cases.CsvRunnerTests.test_detached_forking_worker_is_gone_before_next_case \
     test_run_cases.CsvRunnerTests.test_capped_timeout_reaps_runner_subgroup_before_next_case \
     test_run_cases.CsvRunnerTests.test_timed_out_zombie_leader_with_live_worker_releases_lock \
-    test_run_cases.CsvRunnerTests.test_cancellation_during_publication_consistent_with_summary_and_exit) \
+    test_run_cases.CsvRunnerTests.test_cancellation_during_publication_consistent_with_summary_and_exit \
+    test_run_cases.CsvRunnerTests.test_signal_during_handler_handoff_reaches_previous_handler \
+    test_run_cases.CsvRunnerTests.test_signal_handlers_stay_installed_during_late_multinode_recovery) \
     2>&1 | tee "$PROBE_EVIDENCE/cgroup-regressions.log"
 python3 -B "$PROBE_SCRIPT" preflight
 rc=0
