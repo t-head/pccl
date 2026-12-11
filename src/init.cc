@@ -1749,7 +1749,7 @@ static ncclResult_t initTransportsRank(ncclComm_t comm, ncclComm_t parent, uint6
     }
   }
 
-  if (netCount > 0) {
+  if (!comm->runtimeConn && netCount > 0) {
     // Connect to local net proxy
     struct ncclProxyConnector proxyConn;
     NCCLCHECKGOTO(ncclProxyConnect(comm, TRANSPORT_NET, 1, comm->rank, &proxyConn), res, fail);
