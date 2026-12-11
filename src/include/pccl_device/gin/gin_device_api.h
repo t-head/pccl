@@ -19,5 +19,8 @@
 #if PCCLX_GIN_TROCE_ENABLE
 #include "troce/gin_troce.h"
 #endif
+#if PCCLX_GIN_EIC_ENABLE
+#include "eic/gin_eic.h"
+#endif
 
 #endif

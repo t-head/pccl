@@ -6,3 +6,4 @@ bash build.sh --use_sdk --enable_tests
 # produces pcclras/pcclparam. Re-run without --enable_tests: it is incremental and leaves the test
 # artifacts built above in place.
 bash build.sh --use_sdk
+make -C ext-gin/eic check-headers check-host

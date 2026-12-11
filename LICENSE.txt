@@ -7,16 +7,19 @@ Modifications Copyright (c) 2020-2026 T-Head (Shanghai) Semiconductor Co., Ltd. 
 
 -------------------------------------------------------------------------------
 
-This project contains code under two different licenses:
+This project contains code under the following licenses:
 
-1. BSD-3-Clause License (see at the end):
+1. BSD-3-Clause License:
    - All files derived from NVIDIA NCCL versions prior to 2.29.7 (majority of the codebase).
 
 2. Apache-2.0 License (right below):
    - Code introduced after NCCL 2.29.7 (which switched to Apache-2.0).
    - PCCL original files.
 
-Files borrowed from other projects include their own license text.
+3. BSD-2-Clause License (see the EIC notice below):
+   - EIC driver ABI and hardware declarations derived from ali-rdma-core.
+
+Files borrowed from other projects include their own license notices.
 
 -------------------------------------------------------------------------------
 
@@ -248,3 +251,31 @@ Files borrowed from other projects include their own license text.
  OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
  (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
  OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+-------------------------------------------------------------------------------
+
+EIC libfic2 declarations (BSD-2-Clause)
+
+Copyright 2019-2020 Alibaba Group Holding Limited and/or its affiliates.
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+  - Redistributions of source code must retain the above copyright notice,
+    this list of conditions and the following disclaimer.
+
+  - Redistributions in binary form must reproduce the above copyright notice,
+    this list of conditions and the following disclaimer in the documentation
+    and/or other materials provided with the distribution.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT OWNER OR CONTRIBUTORS BE LIABLE
+FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
