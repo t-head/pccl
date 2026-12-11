@@ -12,8 +12,10 @@ Maintained by the `workflow` module. See the [workflow overview](../WORKFLOWS.md
 ### Review gate (`PCCL Review Gate`)
 
 - **All invitees must approve**: every invited individual listed in [Module members](../skills/pccl-review-assignment/modules.json) must **Approve** the current HEAD. Unlisted users, teams, and bots do not affect the gate.
-- **Two-person floor**: total coverage cannot drop below **2 distinct listed members**, including at least one Maintainer from any module.
-- **Author Maintainer credit**: if the author is a Maintainer of a classified affected module, they satisfy one of the two slots automatically (at least one non-author must still be invited and approve; Reviewer authors do not count).
+- **Uninvited member approvals**: a non-author listed in [Module members](../skills/pccl-review-assignment/modules.json) who approves the current HEAD without being formally requested also counts toward coverage and Maintainer eligibility; remaining invited reviewers must still approve unless removed.
+- **Two-person floor**: total coverage cannot drop below **2 distinct listed members**, including at least one Maintainer from any module (or the Lead Maintainer).
+- **Author Maintainer credit**: if the author is a Maintainer of a classified affected module, they satisfy one of the two slots automatically and are noted as exempt in the **Review modules** summary (at least one non-author must still approve; Reviewer authors do not count).
+- **Maintainer re-approval after follow-up pushes**: once an earlier commit on the PR passed the full review gate, subsequent commits satisfy the gate with a current-HEAD **Approve** from any listed Maintainer, provided no listed member has an active `CHANGES_REQUESTED` review, no listed member has a manually dismissed verdict, and no reviewer was newly invited or manually re-requested without approving the current HEAD.
 
 ### Squash commit message preview
 

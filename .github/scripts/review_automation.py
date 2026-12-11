@@ -461,15 +461,26 @@ def review_request_history(history):
     return requested, automated, cancelled
 
 
-def required_reviewers(pr, roster, history):
-    # The timeline retains invitations after a review leaves the pending-request list.
-    required, _, _ = review_request_history(history)
-    required.update(user["id"] for user in pr["requested_reviewers"] if user["type"] == "User")
+def roster_members(roster):
     members = {roster["lead_maintainer"]}
     for entry in roster["modules"].values():
         members.add(entry["maintainer"])
         members.update(entry["reviewers"])
-    return (required & members) - {pr["user"]["id"]}
+    return members
+
+
+def roster_maintainers(roster):
+    maintainers = {roster["lead_maintainer"]}
+    for entry in roster["modules"].values():
+        maintainers.add(entry["maintainer"])
+    return maintainers
+
+
+def required_reviewers(pr, roster, history):
+    # The timeline retains invitations after a review leaves the pending-request list.
+    required, _, _ = review_request_history(history)
+    required.update(user["id"] for user in pr["requested_reviewers"] if user["type"] == "User")
+    return (required & roster_members(roster)) - {pr["user"]["id"]}
 
 
 def select_reviewers(modules, module_roster, current, latest, author):
@@ -525,6 +536,15 @@ def notify_modules(api, pr, record, roster, invited):
         for role, user_id in roles:
             if user_id in invited:
                 body += f"@{api.login(user_id)}, please review as **{role}** for the **{module}** module.\n\n"
+    author = pr["user"]["id"]
+    exempt_modules = [module for module in proposal["modules"] + proposal["additional_modules"]
+                      if module in roster["modules"] and roster["modules"][module]["maintainer"] == author]
+    if exempt_modules:
+        assignments = [f"**Maintainer** for the **{module}** module" for module in exempt_modules]
+        description = (", ".join(assignments[:-1]) + " and " + assignments[-1]
+                       if len(assignments) > 1 else assignments[0])
+        body += (f"@{api.login(author)}: {description} (PR author; Maintainer approval waived). "
+                 "Other modules follow the normal approval rules.\n\n")
     body += (f"[Module members](https://github.com/{api.repository}/blob/{WORKFLOW_BRANCH}/"
              ".github/skills/pccl-review-assignment/modules.json)\n")
     if notice is None:
@@ -537,16 +557,22 @@ def notify_modules(api, pr, record, roster, invited):
 
 # Review history
 
-def current_approvals(pr, reviews):
-    """Comments do not replace a verdict; withdrawn and old-head approvals do not count."""
+def latest_review_verdicts(pr, reviews):
+    """Track each non-author human reviewer's latest non-comment verdict."""
     decisions = {}
     for review in sorted(reviews, key=lambda item: (item.get("submitted_at") or "", item["id"])):
-        if (review["user"].get("type") == "User" and
+        user = review.get("user") or {}
+        if (user.get("type") == "User" and
+                user.get("id") != pr["user"]["id"] and
                 review["state"] in {"APPROVED", "CHANGES_REQUESTED", "DISMISSED"}):
-            decisions[review["user"]["id"]] = review
-    return {user_id for user_id, review in decisions.items()
-            if review["state"] == "APPROVED" and review["commit_id"] == pr["head"]["sha"]
-            and user_id != pr["user"]["id"]}
+            decisions[user["id"]] = review
+    return decisions
+
+
+def current_approvals(pr, reviews):
+    """Comments do not replace a verdict; withdrawn and old-head approvals do not count."""
+    return {user_id for user_id, review in latest_review_verdicts(pr, reviews).items()
+            if review["state"] == "APPROVED" and review["commit_id"] == pr["head"]["sha"]}
 
 
 # Actions entry points

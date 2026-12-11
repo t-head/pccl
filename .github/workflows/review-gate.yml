@@ -49,6 +49,7 @@ jobs:
       queue: max
       cancel-in-progress: false
     permissions:
+      actions: read
       contents: read
       pull-requests: read
       statuses: write
