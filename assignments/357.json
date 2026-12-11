@@ -1,0 +1,21 @@
+{
+  "classification": {
+    "base_ref": "main",
+    "head_sha": "55e9a8f714f701eefaf3c694537f741aaec2ae7b",
+    "input_fingerprint": "95a7f3935fc6db132eb062d09880650d4acf8f45fbb585ba0c8f096ac96c6082",
+    "omitted_patches": [],
+    "pr_number": 357,
+    "proposal": {
+      "additional_modules": [],
+      "modules": [
+        "scheduling"
+      ],
+      "reason": "src/enqueue.cc changes `getP2pChunkSize` and `scheduleP2pTasksToPlan` to alter P2P channel parallelism and batching policy (channel clamp/rounding, switch-tiling gating for Gather/Scatter, and alltoall-like max-work caps), which is the core host-side AlltoAll/P2P scheduling behavior owned by `scheduling` rather than generic enqueue plumbing."
+    },
+    "run_number": 538
+  },
+  "pending_run_id": 48763231316,
+  "reviewers": {
+    "scheduling": 340404662
+  }
+}
