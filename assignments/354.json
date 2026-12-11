@@ -1,0 +1,21 @@
+{
+  "classification": {
+    "base_ref": "main",
+    "head_sha": "883d1626fafabc597fa522f44d42660b3b4328b7",
+    "input_fingerprint": "84408eab29352ed268ea6d1308f4a7406556001d1e5c265b9e5250b2e6fa0b36",
+    "omitted_patches": [],
+    "pr_number": 354,
+    "proposal": {
+      "additional_modules": [],
+      "modules": [
+        "workflow"
+      ],
+      "reason": "The main substantive change is review/approval policy automation: `.github/scripts/maintainer_approval.py` adds uninvited listed-member approval coverage and prior-full-pass Maintainer re-approval logic, while `.github/scripts/review_automation.py` restores the author-Maintainer exemption notice and shared roster/verdict helpers; these are contribution/review workflow behaviors owned by `workflow`."
+    },
+    "run_number": 529
+  },
+  "pending_run_id": 48725190599,
+  "reviewers": {
+    "workflow": 333277982
+  }
+}
