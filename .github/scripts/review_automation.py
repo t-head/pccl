@@ -469,6 +469,13 @@ def roster_members(roster):
     return members
 
 
+def roster_maintainers(roster):
+    maintainers = {roster["lead_maintainer"]}
+    for entry in roster["modules"].values():
+        maintainers.add(entry["maintainer"])
+    return maintainers
+
+
 def required_reviewers(pr, roster, history):
     # The timeline retains invitations after a review leaves the pending-request list.
     required, _, _ = review_request_history(history)
@@ -550,16 +557,22 @@ def notify_modules(api, pr, record, roster, invited):
 
 # Review history
 
-def current_approvals(pr, reviews):
-    """Comments do not replace a verdict; withdrawn and old-head approvals do not count."""
+def latest_review_verdicts(pr, reviews):
+    """Track each non-author human reviewer's latest non-comment verdict."""
     decisions = {}
     for review in sorted(reviews, key=lambda item: (item.get("submitted_at") or "", item["id"])):
-        if (review["user"].get("type") == "User" and
+        user = review.get("user") or {}
+        if (user.get("type") == "User" and
+                user.get("id") != pr["user"]["id"] and
                 review["state"] in {"APPROVED", "CHANGES_REQUESTED", "DISMISSED"}):
-            decisions[review["user"]["id"]] = review
-    return {user_id for user_id, review in decisions.items()
-            if review["state"] == "APPROVED" and review["commit_id"] == pr["head"]["sha"]
-            and user_id != pr["user"]["id"]}
+            decisions[user["id"]] = review
+    return decisions
+
+
+def current_approvals(pr, reviews):
+    """Comments do not replace a verdict; withdrawn and old-head approvals do not count."""
+    return {user_id for user_id, review in latest_review_verdicts(pr, reviews).items()
+            if review["state"] == "APPROVED" and review["commit_id"] == pr["head"]["sha"]}
 
 
 # Actions entry points
