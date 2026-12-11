@@ -1,0 +1,23 @@
+{
+  "classification": {
+    "base_ref": "main",
+    "head_sha": "042b78c230212af50d91a0b3288c88c611bdd702",
+    "input_fingerprint": "16b0811255249581c1244c47a7ecb4941a7e84314e274af7e2da9dc18f607600",
+    "omitted_patches": [],
+    "pr_number": 356,
+    "proposal": {
+      "additional_modules": [],
+      "modules": [
+        "device-topology",
+        "graph-search"
+      ],
+      "reason": "- **device-topology**: `src/graph/paths.cc`, `src/graph/topo.cc`, and `src/graph/topo.h` introduce `PATH_NET`/`PATH_DIS`, initialize new path entries to `DIS`, mark unreachable GPU peers as `NET`, and gate affinity/proxy handling by path type; this is the core reachability/path-classification behavior change.\n- **graph-search**: `src/graph/search.cc` changes path-follow logic to reject `PATH_DIS` (`path->type >= PATH_DIS`) instead of relying on hop-count zero, an independent correctness change in logical graph traversal that should be reviewed by graph-search owners."
+    },
+    "run_number": 535
+  },
+  "pending_run_id": 48751062877,
+  "reviewers": {
+    "device-topology": 341355176,
+    "graph-search": 341349555
+  }
+}
