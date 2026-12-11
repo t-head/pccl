@@ -2507,8 +2507,8 @@ static ncclResult_t taskAppend(ncclComm_t comm, struct ncclInfo* info) {
     }
 #endif
 
-    struct ncclDevrWindow* sendWin;
-    struct ncclDevrWindow* recvWin;
+    struct ncclDevrWindow* sendWin = nullptr;
+    struct ncclDevrWindow* recvWin = nullptr;
     ncclDevrFindWindow(comm, info->sendbuff, &sendWin);
     ncclDevrFindWindow(comm, info->recvbuff, &recvWin);
     // Join first: it resets the planner and opens the scope used by stream tracking.

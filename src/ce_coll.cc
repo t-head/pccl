@@ -43,6 +43,8 @@ PCCL_PARAM(CeAg2StageMinSize, "CE_AG_2STAGE_MIN_SIZE", 0);
 PCCL_PARAM(CeAg2StageOptMinSize, "CE_AG_2STAGE_OPT_MIN_SIZE", 0);
 PCCL_PARAM(CeEnableAr, "CE_ENABLE_AR", 0);
 PCCL_PARAM(CeEnableRs, "CE_ENABLE_RS", 0);
+PCCL_PARAM(CeBroadcastAlgo, "CE_BROADCAST_ALGO", -1);
+PCCL_PARAM(CeBroadcastScatterAgMinSize, "CE_BROADCAST_SCATTER_AG_MIN_SIZE", -1);
 PCCL_PARAM(CeOkiEnableAg, "CE_OKI_ENABLE_AG", 0);
 PCCL_PARAM(CeDieByRank, "CE_DIE_BY_RANK", 1);
 // The same override applies to both defaults, including PCCL_NO_CACHE and NCCL_.
@@ -228,6 +230,7 @@ bool ncclCeReduceEnabled(ncclFunc_t coll) {
 
 bool ncclCeImplemented(ncclFunc_t coll, int/*ncclRedOp_t*/ red, ncclDataType_t ty, bool okiSupport) {
   switch (coll) {
+  case ncclFuncBroadcast:
   case ncclFuncAllGather:
   case ncclFuncAlltoAll:
   case ncclFuncScatter:
@@ -449,6 +452,7 @@ void splitSize(ssize_t totalSize, int round, int numRounds, ssize_t* size) {
 // only that side has anything to balance, and that side is the bottleneck.
 static inline bool ceRankPartitionApplies(ncclFunc_t coll) {
   switch (coll) {
+  case ncclFuncBroadcast:
   case ncclFuncAllGather:
   case ncclFuncAlltoAll:
   case ncclFuncScatter:
@@ -499,13 +503,13 @@ static inline void ceAssignPartition(bool byRank, int myRank, int targetRank, in
 }
 
 static inline bool pcclCeUseRankPartition(ncclComm_t comm, const struct ncclCeCollArgs* args, int dividenNum) {
-  // Large graph AllGather copies run faster when each transfer uses every
+  // Large graph AllGather and Broadcast copies run faster when each transfer uses every
   // partition. Eager and smaller calls keep rank partitioning to reduce DMA ops.
-  bool splitGraphAllGather = args->func == ncclFuncAllGather &&
+  bool splitGraphColl = (args->func == ncclFuncAllGather || args->func == ncclFuncBroadcast) &&
       (comm->nRanks == 4 || comm->nRanks == 8 || comm->nRanks == 16) &&
       ncclCudaGraphValid(comm->planner.capturingGraph) &&
       args->nElts * args->eltSize > static_cast<size_t>(ceAllGatherGraphThreshold);
-  int64_t byRankParam = splitGraphAllGather ? pcclParamCeDieByRankGraphAllGather() : pcclParamCeDieByRank();
+  int64_t byRankParam = splitGraphColl ? pcclParamCeDieByRankGraphAllGather() : pcclParamCeDieByRank();
   bool byRank = dividenNum > 1 && comm->icnRmtType == PCCL_ICNLINK_SWITCH &&
                 ceRankPartitionApplies(args->func) && byRankParam != 0;
   // Keep the same partition in the multi-stream and divided batch paths.
@@ -853,6 +857,156 @@ fail:
   goto exit;
 }
 
+// CE broadcast algorithm selection table by platform and rank count.
+// Messages >= scatterAgMinBytes use 2-stage Scatter + AllGather;
+// Messages < scatterAgMinBytes use direct push.
+static const struct pcclCeBroadcastConfig ceBroadcastConfigs[] = {
+// ppuType,     nRanks, scatterAgMinBytes
+  { _ZW_M890P,   4,     4_MB },
+  { _ZW_M890P,   8,     8_MB },
+  { _ZW_M890L,   4,     4_MB },
+  { _ZW_M890L,   8,     8_MB },
+  { _PPU_ZW810E, 4,     1_MB },
+  { _PPU_ZW810E, 8,     2_MB },
+};
+
+static const int ceBroadcastConfigsCount = sizeof(ceBroadcastConfigs) / sizeof(ceBroadcastConfigs[0]);
+
+static enum pcclCeBroadcastAlgo pcclCeBroadcastSelectAlgo(PPU_TYPE ppuType, int nRanks, size_t totalBytes) {
+  if (totalBytes == 0 || nRanks <= 2) return PCCL_CE_BCAST_ALGO_DIRECT;
+  int64_t overrideAlgo = pcclParamCeBroadcastAlgo();
+  if (overrideAlgo == PCCL_CE_BCAST_ALGO_DIRECT) return PCCL_CE_BCAST_ALGO_DIRECT;
+  if (overrideAlgo == PCCL_CE_BCAST_ALGO_SCATTER_ALLGATHER) return PCCL_CE_BCAST_ALGO_SCATTER_ALLGATHER;
+
+  int64_t overrideMinSize = pcclParamCeBroadcastScatterAgMinSize();
+  if (overrideMinSize >= 0) {
+    return (totalBytes >= static_cast<size_t>(overrideMinSize))
+        ? PCCL_CE_BCAST_ALGO_SCATTER_ALLGATHER : PCCL_CE_BCAST_ALGO_DIRECT;
+  }
+
+  for (int i = 0; i < ceBroadcastConfigsCount; i++) {
+    if (ceBroadcastConfigs[i].ppuType == ppuType && ceBroadcastConfigs[i].nRanks == nRanks) {
+      return (totalBytes >= ceBroadcastConfigs[i].scatterAgMinBytes)
+          ? PCCL_CE_BCAST_ALGO_SCATTER_ALLGATHER : PCCL_CE_BCAST_ALGO_DIRECT;
+    }
+  }
+  return PCCL_CE_BCAST_ALGO_DIRECT;
+}
+
+ncclResult_t ncclCeBroadcast(ncclComm_t comm, struct ncclCeCollArgs* args, hggcStream_t stream) {
+  ncclResult_t ret = ncclSuccess;
+
+  const size_t totalBytes = args->nElts * args->eltSize;
+  uint8_t* mySendBuff = (uint8_t*)args->sendBuff;
+  uint8_t* myRecvBuff = (uint8_t*)args->recvBuff;
+  int rootRank = args->rootRank;
+  void* peerDstPtr;
+  size_t offset;
+  enum pcclCeBroadcastAlgo algo = pcclCeBroadcastSelectAlgo(comm->ppuType, comm->nRanks, totalBytes);
+
+  struct ncclCeBatchOpsParams batchOpsParams = {};
+  NCCLCHECKGOTO(ncclCeInitBatchOpsParams(&batchOpsParams, comm->nRanks), ret, fail);
+
+  INFO(NCCL_TUNING, "CE Broadcast rank %d ppuType %d root %d bytes %zu algo %d graph %d",
+       comm->rank, (int)comm->ppuType, rootRank, totalBytes, (int)algo,
+       (int)ncclCudaGraphValid(comm->planner.capturingGraph));
+
+  // Ensure all ranks are ready before starting transfers
+  NCCLCHECKGOTO(ncclMemOpSync(comm, args, stream), ret, fail);
+
+  if (totalBytes != 0 && algo == PCCL_CE_BCAST_ALGO_DIRECT) {
+    if (comm->rank == rootRank) {
+      if (mySendBuff != myRecvBuff) {
+        batchOpsParams.targets[batchOpsParams.numOps] = rootRank;
+        batchOpsParams.srcs[batchOpsParams.numOps] = (void*)mySendBuff;
+        batchOpsParams.dsts[batchOpsParams.numOps] = (void*)myRecvBuff;
+        batchOpsParams.sizes[batchOpsParams.numOps] = totalBytes;
+        batchOpsParams.numOps++;
+      }
+
+      offset = myRecvBuff - (uint8_t*)args->recvWin->userPtr;
+      for (int r = 1; r < comm->nRanks; r++) {
+        int dstRank = (rootRank + r) % comm->nRanks;
+        NCCLCHECKGOTO(ncclDevrGetLsaRankPtr(comm, args->recvWin, offset, dstRank, &peerDstPtr), ret, fail);
+        batchOpsParams.targets[batchOpsParams.numOps] = dstRank;
+        batchOpsParams.srcs[batchOpsParams.numOps] = (void*)mySendBuff;
+        batchOpsParams.dsts[batchOpsParams.numOps] = peerDstPtr;
+        batchOpsParams.sizes[batchOpsParams.numOps] = totalBytes;
+        batchOpsParams.numOps++;
+      }
+      NCCLCHECKGOTO(pcclCeLaunchBatchOpsImpl(comm, args, &batchOpsParams, stream), ret, fail);
+    }
+  } else if (totalBytes != 0) {
+    size_t chunkStride = totalBytes >= (size_t)comm->nRanks * 512
+        ? ROUNDUP(DIVUP(totalBytes, (size_t)comm->nRanks), 512)
+        : DIVUP(totalBytes, (size_t)comm->nRanks);
+
+    // Stage 1: Scatter root's buffer into 1/N chunks across all ranks
+    if (comm->rank == rootRank) {
+      for (int r = 0; r < comm->nRanks; r++) {
+        int dstRank = (rootRank + r) % comm->nRanks;
+        size_t chunkStart = std::min((size_t)dstRank * chunkStride, totalBytes);
+        size_t chunkEnd = std::min(chunkStart + chunkStride, totalBytes);
+        size_t chunkBytes = chunkEnd - chunkStart;
+        if (chunkBytes == 0) continue;
+
+        if (dstRank == rootRank) {
+          if (mySendBuff != myRecvBuff) {
+            batchOpsParams.targets[batchOpsParams.numOps] = rootRank;
+            batchOpsParams.srcs[batchOpsParams.numOps] = (void*)(mySendBuff + chunkStart);
+            batchOpsParams.dsts[batchOpsParams.numOps] = (void*)(myRecvBuff + chunkStart);
+            batchOpsParams.sizes[batchOpsParams.numOps] = chunkBytes;
+            batchOpsParams.numOps++;
+          }
+        } else {
+          offset = (myRecvBuff + chunkStart) - (uint8_t*)args->recvWin->userPtr;
+          NCCLCHECKGOTO(ncclDevrGetLsaRankPtr(comm, args->recvWin, offset, dstRank, &peerDstPtr), ret, fail);
+          batchOpsParams.targets[batchOpsParams.numOps] = dstRank;
+          batchOpsParams.srcs[batchOpsParams.numOps] = (void*)(mySendBuff + chunkStart);
+          batchOpsParams.dsts[batchOpsParams.numOps] = peerDstPtr;
+          batchOpsParams.sizes[batchOpsParams.numOps] = chunkBytes;
+          batchOpsParams.numOps++;
+        }
+      }
+      if (batchOpsParams.numOps > 0) {
+        NCCLCHECKGOTO(pcclCeLaunchBatchOpsImpl(comm, args, &batchOpsParams, stream), ret, fail);
+      }
+    }
+
+    // Ensure Stage 1 Scatter completes before Stage 2 AllGather
+    NCCLCHECKGOTO(ncclMemOpSync(comm, args, stream), ret, fail);
+
+    // Stage 2: AllGather each rank's 1/N chunk to all other ranks
+    size_t myStart = std::min((size_t)comm->rank * chunkStride, totalBytes);
+    size_t myEnd = std::min(myStart + chunkStride, totalBytes);
+    size_t myChunkBytes = myEnd - myStart;
+    if (myChunkBytes != 0) {
+      batchOpsParams.numOps = 0;
+      uint8_t* srcPtr = myRecvBuff + myStart;
+      offset = srcPtr - (uint8_t*)args->recvWin->userPtr;
+      for (int r = 1; r < comm->nRanks; r++) {
+        int dstRank = (comm->rank + r) % comm->nRanks;
+        NCCLCHECKGOTO(ncclDevrGetLsaRankPtr(comm, args->recvWin, offset, dstRank, &peerDstPtr), ret, fail);
+        batchOpsParams.targets[batchOpsParams.numOps] = dstRank;
+        batchOpsParams.srcs[batchOpsParams.numOps] = (void*)srcPtr;
+        batchOpsParams.dsts[batchOpsParams.numOps] = peerDstPtr;
+        batchOpsParams.sizes[batchOpsParams.numOps] = myChunkBytes;
+        batchOpsParams.numOps++;
+      }
+      NCCLCHECKGOTO(pcclCeLaunchBatchOpsImpl(comm, args, &batchOpsParams, stream), ret, fail);
+    }
+  }
+
+  // Ensure all transfers are complete across all ranks
+  NCCLCHECKGOTO(ncclMemOpSync(comm, args, stream), ret, fail);
+
+exit:
+  ncclCeFreeBatchOpsParams(&batchOpsParams);
+  return ret;
+fail:
+  goto exit;
+}
+
 ncclResult_t ncclCeScatter(ncclComm_t comm, struct ncclCeCollArgs* args, hggcStream_t stream) {
   ncclResult_t ret = ncclSuccess;
 
@@ -978,6 +1132,9 @@ ncclResult_t ncclLaunchCeColl(ncclComm_t comm, struct ncclKernelPlan* plan) {
   NCCLCHECKGOTO(ncclProfilerStartCeCollEvent(comm, args, stream), ret, fail);
 
   switch (args->func) {
+    case ncclFuncBroadcast:
+      NCCLCHECKGOTO(ncclCeBroadcast(comm, args, stream), ret, fail);
+      break;
     case ncclFuncAllGather:
 #if PCCL_HGGC_VERSION >= PCCL_HGGC_DRIVER_VERSION(2, 2, 0)
       if (ceOkiAllGatherSupported && pcclParamCeOkiEnableAg() == 1 && comm->okiSupport && !plan->persistent) {

@@ -16,12 +16,24 @@
 #include "symmetric.h"
 #include "devcomm.h"
 #include "sym_kernels.h"
+#include "check_items.h"
 #include <mutex>
 
 struct pcclCeAllGatherStrategy {
   int peerNumStage1;
   int peerNumStage2;
   int icnConnectedPeers[NCCL_MAX_LOCAL_RANKS];
+};
+
+enum pcclCeBroadcastAlgo {
+  PCCL_CE_BCAST_ALGO_DIRECT = 0,
+  PCCL_CE_BCAST_ALGO_SCATTER_ALLGATHER = 1,
+};
+
+struct pcclCeBroadcastConfig {
+  PPU_TYPE ppuType;
+  int nRanks;
+  size_t scatterAgMinBytes;
 };
 
 struct pcclCeCollConfig {
@@ -131,6 +143,8 @@ ncclResult_t ncclCeFinalize(ncclComm_t comm);
 ncclResult_t ncclMemOpSync(ncclComm_t comm, struct ncclCeCollArgs* args, hggcStream_t stream);
 
 ncclResult_t ncclLaunchCeColl(ncclComm_t comm, struct ncclKernelPlan* plan);
+
+ncclResult_t ncclCeBroadcast(ncclComm_t comm, struct ncclCeCollArgs* args, hggcStream_t stream);
 
 ncclResult_t ncclCeAllGather(ncclComm_t comm, struct ncclCeCollArgs* args, hggcStream_t stream);
 
