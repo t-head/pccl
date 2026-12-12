@@ -7,7 +7,7 @@
 #
 
 # PCCL Device API Examples
-EXAMPLES = 01_allreduce_lsa 02_alltoall_gin 03_alltoall_hybrid
+EXAMPLES = 01_allreduce_lsa 02_alltoall_gin 03_alltoall_hybrid 04_lsa_peer_read
 
 # Default target
 all: $(EXAMPLES)
@@ -44,6 +44,7 @@ help:
 	@echo "  01_allreduce_lsa          - AllReduce collective operation"
 	@echo "  02_alltoall_gin           - Pure GIN AlltoAll (network-only)"
 	@echo "  03_alltoall_hybrid        - Hybrid GIN+LSA AlltoAll (optimized)"
+	@echo "  04_lsa_peer_read          - Read one integer from the next LSA rank"
 	@echo ""
 	@echo "To build/run individual examples:"
 	@echo "  make -C 01_allreduce_lsa"
