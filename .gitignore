@@ -39,6 +39,7 @@ docs/examples/**/allreduce_sm
 docs/examples/**/allreduce_lsa
 docs/examples/**/alltoall_gin
 docs/examples/**/alltoall_hybrid
+docs/examples/**/lsa_peer_read
 
 # Test build artifacts and dependencies
 tests/graph_search_test/3rd_party/
