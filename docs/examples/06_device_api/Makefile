@@ -19,14 +19,14 @@ $(EXAMPLES):
 # Clean all build artifacts
 clean:
 	for example in $(EXAMPLES); do \
-		$(MAKE) -C $$example clean; \
+		$(MAKE) -C $$example clean || exit $$?; \
 	done
 
 # Test all examples
 test: all
 	for example in $(EXAMPLES); do \
 		echo "Testing $$example..."; \
-		$(MAKE) -C $$example test; \
+		$(MAKE) -C $$example test || exit $$?; \
 	done
 
 # Help

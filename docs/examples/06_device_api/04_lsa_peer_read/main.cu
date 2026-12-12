@@ -5,6 +5,10 @@
 
 #include "pccl_device.h"
 #include "utils.h"
+#include <atomic>
+
+// Pthread ranks share the exit status. MPI collects each process's exit status.
+static std::atomic<bool> failed{false};
 
 __global__ void readNextRank(pcclDevComm devComm, pcclWindow_t window) {
   const pcclTeam team = pcclTeamLsa(devComm);
@@ -32,7 +36,9 @@ static void* runRank(int rank, int ranks, int device, int) {
   PCCLCHECK(pcclCommQueryProperties(comm, &props));
   if (ranks < 2 || !props.deviceApiSupport || props.nLsaTeams != 1) {
     fprintf(stderr, "This example requires at least two ranks in one Device API capable LSA team.\n");
-    exit(EXIT_FAILURE);
+    PCCLCHECK(pcclCommDestroy(comm));
+    failed = true;
+    return nullptr;
   }
 
   const pcclTeam team = pcclTeamLsa(comm);
@@ -61,12 +67,14 @@ static void* runRank(int rank, int ranks, int device, int) {
   const int expected = (team.rank + 1) % team.nRanks;
   if (words[1] != expected) {
     fprintf(stderr, "LSA rank %d expected %d, read %d\n", team.rank, expected, words[1]);
-    exit(EXIT_FAILURE);
+    failed = true;
+  } else {
+    printf("LSA rank %d read %d\n", team.rank, words[1]);
   }
-  printf("LSA rank %d read %d\n", team.rank, words[1]);
   return nullptr;
 }
 
 int main(int argc, char** argv) {
-  return run_example(argc, argv, runRank);
+  const int status = run_example(argc, argv, runRank);
+  return status == 0 && !failed ? EXIT_SUCCESS : EXIT_FAILURE;
 }
