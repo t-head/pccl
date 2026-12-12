@@ -1,0 +1,25 @@
+{
+  "classification": {
+    "base_ref": "main",
+    "head_sha": "93d813e548e478dd65434b44e2df9772b216b9be",
+    "input_fingerprint": "f36ea6d4131a56dc8eac92e323c47a02092c81c816dbe94c606c5734902b524d",
+    "omitted_patches": [],
+    "pr_number": 363,
+    "proposal": {
+      "additional_modules": [
+        "gin"
+      ],
+      "modules": [
+        "network",
+        "kernels"
+      ],
+      "reason": "- network: Core change enables DMA-BUF in built-in IB/NET transport and proxy path (`src/transport/net.cc`, `src/transport/net_ib/reg.cc`, `src/transport/net_ib/init.cc`, `src/transport/net_ib/common.cc`), including capability flags (`NCCL_PTR_DMABUF`) and `regMrDmaBuf` registration/flush behavior.\n- kernels: `connFifo` replaces separate size/offset FIFOs in device primitives (`src/collectives/device/prims_simple_base.h`, `prims_ll*.h`, `prims_signal*.h`) and shared structs (`src/include/collectives.h`, `src/include/devcomm.h`), changing device-side send/recv metadata contract.\n- gin: GIN registration path now uses shared DMA-BUF export helper and explicit fallback/FD-close handling (`src/gin/gin_host_proxy.cc`, `src/transport/net_ib/gdaki/gin_host_gdaki.cc`, `src/transport/net_ib/gin.cc`), an independent GIN-specific behavior update."
+    },
+    "run_number": 548
+  },
+  "pending_run_id": 48996548906,
+  "reviewers": {
+    "kernels": 340404662,
+    "network": 341355176
+  }
+}
