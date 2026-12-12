@@ -26,6 +26,13 @@ From the repository root in a configured SAIL SDK environment with PCCL built in
 NTHREADS=2 ./docs/examples/06_device_api/04_lsa_peer_read/lsa_peer_read
 ```
 
+For one MPI process per device, rebuild the executable when switching launchers.
+
+```sh
+./docs/build_examples.sh --example lsa_peer_read --use_mpi --rebuild
+mpirun -np 2 ./docs/examples/06_device_api/04_lsa_peer_read/lsa_peer_read
+```
+
 The expected lines can appear in either order.
 
 ```text
