@@ -461,15 +461,19 @@ def review_request_history(history):
     return requested, automated, cancelled
 
 
-def required_reviewers(pr, roster, history):
-    # The timeline retains invitations after a review leaves the pending-request list.
-    required, _, _ = review_request_history(history)
-    required.update(user["id"] for user in pr["requested_reviewers"] if user["type"] == "User")
+def roster_members(roster):
     members = {roster["lead_maintainer"]}
     for entry in roster["modules"].values():
         members.add(entry["maintainer"])
         members.update(entry["reviewers"])
-    return (required & members) - {pr["user"]["id"]}
+    return members
+
+
+def required_reviewers(pr, roster, history):
+    # The timeline retains invitations after a review leaves the pending-request list.
+    required, _, _ = review_request_history(history)
+    required.update(user["id"] for user in pr["requested_reviewers"] if user["type"] == "User")
+    return (required & roster_members(roster)) - {pr["user"]["id"]}
 
 
 def select_reviewers(modules, module_roster, current, latest, author):
