@@ -11,10 +11,10 @@ Maintained by the `workflow` module. See the [workflow overview](../WORKFLOWS.md
 
 ### Review gate (`PCCL Review Gate`)
 
-- **All invitees must approve**: every invited individual listed in [Module members](../skills/pccl-review-assignment/modules.json) must **Approve** the current HEAD. Unlisted users, teams, and bots do not affect the gate.
-- **Uninvited member approvals**: a non-author listed in [Module members](../skills/pccl-review-assignment/modules.json) who approves the current HEAD without being formally requested also counts toward coverage and Maintainer eligibility; remaining invited reviewers must still approve unless removed.
-- **Two-person floor**: total coverage cannot drop below **2 distinct listed members**, including at least one Maintainer from any module (or the Lead Maintainer).
-- **Author Maintainer credit**: if the author is a Maintainer of a classified affected module, they satisfy one of the two slots automatically and are noted as exempt in the **Review modules** summary (at least one non-author must still approve; Reviewer authors do not count).
+- **Approvals**: all invited [Module members](../skills/pccl-review-assignment/modules.json) must **Approve**; uninvited non-author members also count, unlisted accounts/teams/bots are ignored, and any active `CHANGES_REQUESTED` from a listed member blocks.
+- **Minimum coverage**: at least **2 distinct listed members**, including a Maintainer or the Lead Maintainer.
+- **Author Maintainer credit**: a Maintainer author of an affected module fills one slot (noted in **Review modules**); at least one non-author must still approve.
+- **Follow-up pushes**: prior **Approve** verdicts carry over unless manually dismissed or replaced by `CHANGES_REQUESTED`. Current HEAD still needs an active **Approve** on that SHA from a non-author Maintainer (or any non-author member with author Maintainer credit).
 
 ### Squash commit message preview
 
