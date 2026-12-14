@@ -57,8 +57,11 @@ static int getNthreads(const char* name, int env, int min, int max, int def) {
 //
 //     NCCL_PROTO="^LL128;allreduce:LL128"
 // Enable everything but LL128, but only LL128 for allreduce.
-ncclResult_t ncclParseList(const char* str, const char* prefixElems[], int nprefixes, const char* elems[], int nelems, int* list) {
+ncclResult_t ncclParseList(const char* str, const char* prefixElems[], int nprefixes, const char* elems[],
+    int nelems, int* list, bool* hasOverride) {
   ncclResult_t ret = ncclSuccess;
+  bool hasPositiveSelect = false;
+  if (hasOverride != nullptr) *hasOverride = false;
   int* defaultList = nullptr;
   char* fullStr = nullptr;
   char* tmpFullStr = nullptr;
@@ -92,6 +95,7 @@ ncclResult_t ncclParseList(const char* str, const char* prefixElems[], int npref
       unset = 1; set = 0; elemList++;
     } else {
       unset = 0; set = 1;
+      hasPositiveSelect = true;
     }
 
     bool foundPrefix = false;
@@ -133,6 +137,10 @@ ncclResult_t ncclParseList(const char* str, const char* prefixElems[], int npref
     ncclFree(subToken);
 
     fullToken = strtok_r(NULL, ";", &tmpFullStr);
+  }
+
+  if (hasOverride != nullptr) {
+    *hasOverride = hasPositiveSelect || memcmp(list, defaultList, listCount * sizeof(int)) != 0;
   }
 
 exit:
@@ -407,10 +415,12 @@ ncclResult_t ncclTopoTuneModel(ncclComm_t comm, int minCompCap, int maxCompCap, 
   }
   int* algoEnable = comm->algoEnable;
 
+  comm->protoUserOverride = false;
   const char *protoStr = pcclGetEnvWithDualPrefix("PCCL_PROTO");
   if (protoStr) {
     INFO(NCCL_ENV, "PCCL_PROTO set by environment to %s", protoStr);
-    NCCLCHECK(ncclParseList(protoStr, ncclFuncStr, NCCL_NUM_FUNCTIONS_WITH_P2P, ncclProtoStr, NCCL_NUM_PROTOCOLS, protoEnable));
+    NCCLCHECK(ncclParseList(protoStr, ncclFuncStr, NCCL_NUM_FUNCTIONS_WITH_P2P, ncclProtoStr, NCCL_NUM_PROTOCOLS,
+        protoEnable, &comm->protoUserOverride));
   }
 
   const char *algoStr = pcclGetEnvWithDualPrefix("PCCL_ALGO");
