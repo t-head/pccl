@@ -72,7 +72,8 @@ ncclResult_t ncclTopoGetCpuAffinity(struct ncclTopoSystem* system, int rank, cpu
 
 ncclResult_t ncclTopoCpuType(struct ncclTopoSystem* system, int* arch, int* vendor, int* model);
 ncclResult_t ncclTopoGetNetCount(struct ncclTopoSystem* system, int* count);
-ncclResult_t ncclParseList(const char* str, const char* prefixElems[], int nprefixes, const char* elems[], int nelems, int* list);
+ncclResult_t ncclParseList(const char* str, const char* prefixElems[], int nprefixes, const char* elems[],
+    int nelems, int* list, bool* hasOverride = nullptr);
 ncclResult_t ncclTopoGetLocalNet(struct ncclTopoSystem* system, int rank, int64_t* id, int* dev);
 ncclResult_t ncclTopoGetLocalGinDevs(ncclComm_t comm, int* localGinDevs, int* localGinCount);
 
