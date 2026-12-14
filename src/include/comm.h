@@ -574,6 +574,8 @@ struct pcclComm {
   struct ncclIntruQueueMpsc<struct ncclCommCallback, &ncclCommCallback::next> callbackQueue;
 
   int algoEnable[NCCL_NUM_FUNCTIONS*NCCL_NUM_ALGORITHMS];
+  bool algoUserOverride;
+  bool protoUserOverride;
   ncclTuner_t* tuner;
 
   int hgtxMessageIndex;
