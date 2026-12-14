@@ -1,0 +1,21 @@
+{
+  "classification": {
+    "base_ref": "main",
+    "head_sha": "fd55d3f8be334e6f3403a9a0224721676498a829",
+    "input_fingerprint": "7aad1681925fa5b4b835a36acc7009b40ac984592250aded21ccaf10f085fdd8",
+    "omitted_patches": [],
+    "pr_number": 369,
+    "proposal": {
+      "additional_modules": [],
+      "modules": [
+        "kernel-plugin"
+      ],
+      "reason": "src/misc/ext_kernel.cc changes pcclExtKernelPluginLoad() to gate ext-kernel initialization on effective overrides (comm->algoUserOverride/protoUserOverride) instead of mere env presence, which is the core behavior change (preserving ext-kernel eligibility for no-op exclusions). Related edits in src/init.cc, src/include/comm.h, and src/graph/tuning.cc/.h populate those flags and reorder initialization as supporting wiring for this plugin-loading decision, so kernel-plugin is the primary owner."
+    },
+    "run_number": 587
+  },
+  "pending_run_id": 49231341327,
+  "reviewers": {
+    "kernel-plugin": 341751581
+  }
+}
