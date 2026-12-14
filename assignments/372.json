@@ -1,0 +1,25 @@
+{
+  "classification": {
+    "base_ref": "main",
+    "head_sha": "ca0ac10bdaac6e31b2bf9266ba60f80dbc26a2fe",
+    "input_fingerprint": "591eb809e5f9c73ccd5ebffddc82b00a8f2d96b4c08a931882732657b699a368",
+    "omitted_patches": [],
+    "pr_number": 372,
+    "proposal": {
+      "additional_modules": [
+        "gin"
+      ],
+      "modules": [
+        "network",
+        "kernels"
+      ],
+      "reason": "- network: `src/transport/net.cc` plus `src/transport/net_ib/{init.cc,reg.cc,connect.cc,common.cc}` implement the main feature\u2014DMA-BUF capability exposure (`NCCL_PTR_DMABUF`), IB `regMrDmaBuf` registration, proxy `useDmaBuf` path, and flush/gdr behavior\u2014so NET transport/backend ownership is primary.\\n- kernels: `src/include/collectives.h` introduces `ncclConnFifo`, and `src/collectives/device/prims_{simple_base,ll,ll128,signal*}.h` switches device primitives from separate size/offset FIFOs to the unified FIFO with mode/offset/size semantics, changing kernel-side connection contract and slot handling.\\n- gin: `src/gin/gin_host_proxy.cc` and `src/transport/net_ib/gdaki/gin_host_gdaki.cc` add shared DMA-BUF export helper usage and fallback/FD-close behavior for GIN MR registration, an independently substantive GIN-path update."
+    },
+    "run_number": 590
+  },
+  "pending_run_id": 49233980559,
+  "reviewers": {
+    "kernels": 341355176,
+    "network": 341355176
+  }
+}
