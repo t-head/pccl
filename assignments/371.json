@@ -1,0 +1,26 @@
+{
+  "classification": {
+    "base_ref": "main",
+    "head_sha": "2796096d09972695b2b69fbc13f5648e25c468ab",
+    "input_fingerprint": "b5f27c103557d855e9aee024bce9cae7bc1127f65b968c7feff67c7ddd88f794",
+    "omitted_patches": [
+      {
+        "filename": "src/ce_coll/ce_coll_oki.cc",
+        "reason": "GitHub API did not provide a patch"
+      }
+    ],
+    "pr_number": 371,
+    "proposal": {
+      "additional_modules": [],
+      "modules": [
+        "copy-engine"
+      ],
+      "reason": "src/ce_coll.cc is refactored into a topology dispatcher while new backends src/ce_coll/ce_coll_direct.cc and src/ce_coll/ce_coll_switch.cc carry the substantive CE/DMA logic (batch copy submission, partitioning, stream/event synchronization, and Broadcast/AllGather/AlltoAll/Scatter/Gather execution), which is exactly copy-engine ownership; src/include/ce_coll.h API split, src/init.cc config lifecycle delegation, src/Makefile updates, and renamed src/ce_coll/ce_coll_oki.cc are supporting integration for that same CE execution path rather than independent module behavior changes."
+    },
+    "run_number": 588
+  },
+  "pending_run_id": 49232968279,
+  "reviewers": {
+    "copy-engine": 333277982
+  }
+}
