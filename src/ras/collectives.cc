@@ -735,7 +735,7 @@ static ncclResult_t rasCollCommsInit(struct rasCollRequest** pReq, size_t* pReqL
       // always 0.  It will increase after we send this response back to the peer we got the request from.
       rank->peerIdx = 0;
       rank->collOpCount = ncclComm->collOpCount;
-      rank->status.initState = (uint32_t)ncclComm->initState;
+      rank->status.initState = (uint32_t)__atomic_load_n(&ncclComm->initState, __ATOMIC_ACQUIRE);
       rank->status.asyncError = (uint32_t)__atomic_load_n(&ncclComm->asyncResult, __ATOMIC_ACQUIRE);
       // TODO: check proxyState asyncResult
       // if (rank->status.asyncError == (uint32_t)ncclSuccess && ncclComm->proxyState)
