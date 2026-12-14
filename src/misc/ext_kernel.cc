@@ -97,10 +97,8 @@ ncclResult_t pcclExtKernelPluginLoad(ncclComm_t comm) {
   // Initialize to NULL by default if plugin extKernel cannot be loaded.
   comm->extKernel = NULL;
   if (pcclParamEnableExtKernel() == 0) return ncclSuccess;
-  const char* algoStr = pcclGetEnvWithDualPrefix("PCCL_ALGO");
-  const char* protoStr = pcclGetEnvWithDualPrefix("PCCL_PROTO");
-  if (algoStr != NULL || protoStr != NULL) {
-    INFO(NCCL_EXT, "Skip ext kernel init due to PCCL_ALGO or PCCL_PROTO set");
+  if (comm->algoUserOverride || comm->protoUserOverride) {
+    INFO(NCCL_EXT, "Skip ext kernel init due to effective PCCL_ALGO or PCCL_PROTO override");
     return ncclSuccess;
   }
 
