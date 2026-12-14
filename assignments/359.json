@@ -1,0 +1,21 @@
+{
+  "classification": {
+    "base_ref": "main",
+    "head_sha": "86824000d825005c9dba860ec25cc4be6a5187e4",
+    "input_fingerprint": "3e5a163d610523d3aa701102824786c05976e8a32df574e61d61c9a165868e03",
+    "omitted_patches": [],
+    "pr_number": 359,
+    "proposal": {
+      "additional_modules": [],
+      "modules": [
+        "ci"
+      ],
+      "reason": "ci is the primary owner because the substantive changes are CI test-generation/dispatch policy updates: .github/workflows/build-artifactory-ppu.yml adds test_scope-driven dispatch behavior and weekday node-policy changes, while .github/workflows/pccl-daily-full.yml and .github/xtest/{run_cases.py,platform_cases.py,test_lists/*} realign generated suites/case filters (including 810E Device API and CE Broadcast coverage) without changing PCCL runtime module implementations."
+    },
+    "run_number": 606
+  },
+  "pending_run_id": 49276490536,
+  "reviewers": {
+    "ci": 359605308
+  }
+}
