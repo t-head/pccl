@@ -1,0 +1,21 @@
+{
+  "classification": {
+    "base_ref": "main",
+    "head_sha": "8fc8ce01faea789f5695721eaf179209e1f7f035",
+    "input_fingerprint": "25fa38b894957e63d8e996cd21a75986b6ab5b81f5b5efa069e17becfa9c0a89",
+    "omitted_patches": [],
+    "pr_number": 365,
+    "proposal": {
+      "additional_modules": [],
+      "modules": [
+        "profiler"
+      ],
+      "reason": "The core functional change is in Inspector profiler teardown synchronization: `plugins/profiler/inspector/inspector.cc` changes `inspectorDumpThread::stopThread()` from a fixed sleep to `pthread_join` (guarded by new `threadStarted` state), and `plugins/profiler/inspector/inspector.h` adds `threadStarted` to the dump-thread state. This is a profiler/inspector lifecycle and timing-safety fix, so `profiler` is the primary owner over broader runtime modules."
+    },
+    "run_number": 571
+  },
+  "pending_run_id": 49198484400,
+  "reviewers": {
+    "profiler": 340521072
+  }
+}
