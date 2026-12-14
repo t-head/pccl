@@ -1,0 +1,26 @@
+{
+  "schema_version": 2,
+  "family": "copyengine_broadcast_shm",
+  "defaults": {
+    "check": "validation_summary",
+    "case_name": "test_op_copyengine_broadcast_perf_ranks_{ranks}_nnodes1"
+  },
+  "axes": {"operation": ["broadcast_perf"]},
+  "layouts": {
+    "single": [
+      {"name": "ranks_2", "values": {"ranks": 2}},
+      {"name": "ranks_4", "values": {"ranks": 4}},
+      {"name": "ranks_8", "values": {"ranks": 8}}
+    ]
+  },
+  "bindings": {
+    "1": {"plan": "pccl_shm_copyengine_perf_single_node1_plan", "suite": "copyengine_perf_shm_single_node_suite"}
+  },
+  "groups": [
+    {
+      "name": "single_broadcast", "nodes": [1], "layout_set": "single", "axes": ["operation"],
+      "command": "mpirun --allow-run-as-root -np {ranks} -npernode {ranks} -mca btl_tcp_if_include {mpi_interface} -mca btl ^openib -mca btl_openib_warn_no_device_params_found 0 -x PCCL_CUMEM_ENABLE=1 {operation} -t 1 -g 1 -d half -b 8 -e 16G -f 2 -n 20 -w 5 -R 2 --elapsed_type 1 -x 2"
+    }
+  ],
+  "profiles": {"full": {}}
+}
