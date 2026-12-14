@@ -116,6 +116,28 @@ class RemoteRecoveryTests(unittest.TestCase):
         self.assertIn('could not be emptied', report['errors'][0])
         rmdir.assert_not_called()
 
+    def test_pidfd_errors_do_not_skip_other_members(self):
+        self.create_cgroup('123\n124\n125\n', '1')
+        denied = PermissionError(errno.EPERM, 'open denied')
+
+        def send(fd, signum):
+            if fd == 524:
+                raise PermissionError(errno.EPERM, 'signal denied')
+
+        with mock.patch.object(os, 'pidfd_open', side_effect=[denied, 524, 525], create=True) as pin, \
+                mock.patch.object(signal, 'pidfd_send_signal', side_effect=send, create=True) as send_signal, \
+                mock.patch.object(os, 'close') as close, \
+                mock.patch.object(Path, 'rmdir') as rmdir:
+            report = remote_recovery.recover(CASE_ID, self.root, sleeper=lambda _: None)
+
+        self.assertFalse(report['safe'])
+        self.assertIn('PID 123: [Errno 1] open denied', report['errors'][0])
+        self.assertIn('PID 124: [Errno 1] signal denied', report['errors'][0])
+        self.assertEqual(pin.call_args_list, [mock.call(123), mock.call(124), mock.call(125)])
+        self.assertEqual(send_signal.call_args_list, [mock.call(524, signal.SIGKILL), mock.call(525, signal.SIGKILL)])
+        self.assertEqual(close.call_args_list, [mock.call(524), mock.call(525)])
+        rmdir.assert_not_called()
+
     def test_missing_kill_and_pidfd_stays_unsafe(self):
         self.create_cgroup('123\n', '1')
         with mock.patch.object(os, 'pidfd_open', None, create=True):

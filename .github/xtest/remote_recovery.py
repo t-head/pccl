@@ -42,7 +42,8 @@ def _signal_members(procs, members):
     if members and not (callable(getattr(os, "pidfd_open", None)) and
                         callable(getattr(signal, "pidfd_send_signal", None))):
         raise OSError("Cannot safely signal recovery cgroup members without pidfds")
-    for pid in set(members):
+    errors = []
+    for pid in dict.fromkeys(members):
         try:
             fd = os.pidfd_open(pid)
             try:
@@ -54,6 +55,10 @@ def _signal_members(procs, members):
                 os.close(fd)
         except ProcessLookupError:
             pass
+        except (OSError, ValueError) as error:
+            errors.append(f"PID {pid}: {error}")
+    if errors:
+        raise OSError("; ".join(errors))
 
 
 def launch(case_id, command, cgroup_root="/sys/fs/cgroup"):
