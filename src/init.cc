@@ -1285,9 +1285,11 @@ static ncclResult_t initTransportsRank(ncclComm_t comm, ncclComm_t parent, uint6
   int algoEnableNum = 0;
   bool algoTreeEnable = false;
   bool algoRingEnable = false;
+  comm->algoUserOverride = false;
   if (algoStr) {
     INFO(NCCL_ENV, "PCCL_ALGO set by environment to %s", algoStr);
-    NCCLCHECK(ncclParseList(algoStr, ncclFuncStr, NCCL_NUM_FUNCTIONS, ncclAlgoStr, NCCL_NUM_ALGORITHMS, comm->algoEnable));
+    NCCLCHECK(ncclParseList(algoStr, ncclFuncStr, NCCL_NUM_FUNCTIONS, ncclAlgoStr, NCCL_NUM_ALGORITHMS,
+        comm->algoEnable, &comm->algoUserOverride));
   }
 
   for (int a=0; a<NCCL_NUM_ALGORITHMS; a++) {
@@ -1727,14 +1729,15 @@ static ncclResult_t initTransportsRank(ncclComm_t comm, ncclComm_t parent, uint6
 
   TRACE(NCCL_INIT, "rank %d nranks %d - CONNECTED %d RINGS AND TREES", rank, nranks, comm->nChannels);
 
+  // Compute time models for algorithm and protocol combinations before loading
+  // ext-kernel so protoUserOverride reflects PCCL_PROTO.
+  NCCLCHECKGOTO(ncclTopoTuneModel(comm, minCompCap, maxCompCap, treeGraph, ringGraph,
+        fcGraph), res, fail);
+
   NCCLCHECKGOTO(initExtKernelPlugin(comm), res, fail);
   if (comm->extKernel) {
     NCCLCHECK(buildConnectionForExtKernelPlugin(comm));
   }
-
-  // Compute time models for algorithm and protocol combinations
-  NCCLCHECKGOTO(ncclTopoTuneModel(comm, minCompCap, maxCompCap, treeGraph, ringGraph,
-        fcGraph), res, fail);
 
   comm->planner.peers = ncclMemoryStackAlloc<ncclKernelPlanner::Peer>(&comm->memPermanent, comm->nRanks);
 
