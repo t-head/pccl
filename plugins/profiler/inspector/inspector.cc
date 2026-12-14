@@ -934,6 +934,7 @@ void inspectorDumpThread::startThread() {
       "PCCL Inspector inspectorDumpThread: couldn't create dump thread!");
     return;
   }
+  threadStarted = true;
   TRACE_INSPECTOR("PCCL Inspector inspectorDumpThread: created");
 }
 
@@ -942,7 +943,15 @@ void inspectorDumpThread::stopThread() {
   inspectorLockWr(&guard);
   run = false;
   inspectorUnlockRWLock(&guard);
-  std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  if (threadStarted) {
+    int err = pthread_join(pthread, nullptr);
+    if (err != 0) {
+      INFO_INSPECTOR(
+        "PCCL Inspector inspectorDumpThread: failed to join dump thread: %s",
+        strerror(err));
+    }
+    threadStarted = false;
+  }
   INFO_INSPECTOR( "PCCL Inspector inspectorDumpThread: stopped");
 }
 

@@ -165,6 +165,7 @@ struct deviceFlushInfo {
 
 struct inspectorDumpThread {
   bool run{false};
+  bool threadStarted{false};
   jsonFileOutput* jfo;
   char* outputRoot;
   uint64_t sampleIntervalUsecs;
