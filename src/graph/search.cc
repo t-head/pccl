@@ -148,8 +148,15 @@ static ncclResult_t ncclTopoFollowPath(struct ncclTopoSystem* system, struct ncc
   *node = system->nodes[type2].nodes+index2;
   if (type1 == -1) return ncclSuccess;
   struct ncclTopoNode* node1 = system->nodes[type1].nodes+index1;
+  struct ncclTopoNode* node2 = system->nodes[type2].nodes+index2;
+
+  if (node1->paths[type2] == nullptr || node2->paths[type1] == nullptr) {
+    ERROR("No path computed to go from %s/%d to %s/%d", topoNodeTypeStr[type1], index1, topoNodeTypeStr[type2], index2);
+    return ncclInternalError;
+  }
+
   struct ncclTopoLinkList* path = node1->paths[type2]+index2;
-  struct ncclTopoLinkList* revPath = (*node)->paths[type1] + index1;
+  struct ncclTopoLinkList* revPath = node2->paths[type1] + index1;
 
   // Now check link type
   *node = NULL;
@@ -697,7 +704,7 @@ ncclResult_t ncclTopoSearchRec(struct ncclTopoSystem* system, struct ncclTopoGra
   NCCLCHECK(ncclTopoSearchParams(system, graph->pattern, &backToNet, &backToFirstRank));
   if (!system->icnFullyConnected) {
     // Start from NET
-    ncclTopoSearchRecNet(system, graph, saveGraph, backToNet, backToFirstRank, time);
+    NCCLCHECK(ncclTopoSearchRecNet(system, graph, saveGraph, backToNet, backToFirstRank, time));
   } else {
     // Intra-node only.
     if (graph->nChannels == 0) {
