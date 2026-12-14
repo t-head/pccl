@@ -1,0 +1,21 @@
+{
+  "classification": {
+    "base_ref": "main",
+    "head_sha": "40f7587a1f34cc21c2796084e929847a9450ec9a",
+    "input_fingerprint": "bad065d079f87b924f8097619c4b200b7c447c4272d973084fe30760cc6ac608",
+    "omitted_patches": [],
+    "pr_number": 367,
+    "proposal": {
+      "additional_modules": [],
+      "modules": [
+        "profiler"
+      ],
+      "reason": "plugins/profiler/inspector/inspector_plugin.cc plus new inspector_ring.{h,cc}, inspector_event_pool.{h,cc}, inspector_json.{h,cc}, and inspector_prom.cc implement the core behavior change: Inspector now tracks/records P2P events, buffers completed ops, and exports updated JSON v4.0/Prometheus v5.1 metrics. src/enqueue.cc only propagates scheduled channel counts into profiler-facing task metadata, a feature-coupled caller update rather than an independent enqueue/scheduling policy change."
+    },
+    "run_number": 577
+  },
+  "pending_run_id": 49208286353,
+  "reviewers": {
+    "profiler": 341349555
+  }
+}
