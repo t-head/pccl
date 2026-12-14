@@ -155,7 +155,6 @@ struct CeOkiMixedTest {
     PCCLCHECK(pcclGroupEnd());
     TEST_CHECK(comm->okiSupport);
     TEST_CHECK(comm->ceStreams && comm->ceEvents && comm->ceSyncEvent && comm->ceStreamsNum > 0);
-    TEST_CHECK(comm->ceCollConfigs.agOneStageStrategy);
     PCCLCHECK(pcclCommWindowRegister(comm, sendBuff, numSlots * strideElements * sizeof(float),
                                     &sendWin, PCCL_WIN_COLL_SYMMETRIC));
     PCCLCHECK(pcclCommWindowRegister(comm, recvBuff, numSlots * strideElements * sizeof(float),

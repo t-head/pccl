@@ -585,7 +585,7 @@ struct pcclComm {
   hggcStream_t* ceStreams;
   hggcEvent_t* ceEvents;
   hggcEvent_t ceSyncEvent;
-  struct pcclCeCollConfig ceCollConfigs;
+  void* ceCollConfigs;
   struct ncclCeColl ceColl;
 
   uint64_t devMemUsed;

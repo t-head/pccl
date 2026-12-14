@@ -550,8 +550,7 @@ static ncclResult_t commFree(ncclComm_t comm) {
 
     NCCLCHECK(ncclFree(comm->ceStreams));
     NCCLCHECK(ncclFree(comm->ceEvents));
-    NCCLCHECK(ncclFree(comm->ceCollConfigs.agOneStageStrategy));
-    NCCLCHECK(ncclFree(comm->ceCollConfigs.agTwoStageStrategy));
+    NCCLCHECK(pcclCeFreeConfigs(comm));
   }
 
   // Remove from process comm dump list before freeing to prevent use-after-free in pcclDumpCommList
@@ -1823,13 +1822,7 @@ static ncclResult_t initTransportsRank(ncclComm_t comm, ncclComm_t parent, uint6
       }
     }
     HGGCCHECKGOTO(hggcEventCreateWithFlags(&comm->ceSyncEvent, hggcEventDisableTiming), res, fail);
-    NCCLCHECKGOTO(ncclCalloc(&comm->ceCollConfigs.agOneStageStrategy, 1), res, fail);
-    NCCLCHECKGOTO(pcclInitCeAllGatherStrategy(comm->ceCollConfigs.agOneStageStrategy, comm, /* twoStage */ 0), res, fail);
-
-    if (comm->nRanks == 8) {
-      NCCLCHECKGOTO(ncclCalloc(&comm->ceCollConfigs.agTwoStageStrategy, 1), res, fail);
-      NCCLCHECKGOTO(pcclInitCeAllGatherStrategy(comm->ceCollConfigs.agTwoStageStrategy, comm, /* twoStage */ 1), res, fail);
-    }
+    NCCLCHECKGOTO(pcclCeInitConfigs(comm), res, fail);
   }
 
   // Call devCommSetup before the last barrier, making sure we don't have a thread running in front and starting to

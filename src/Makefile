@@ -13,7 +13,8 @@ include ../makefiles/version.mk
 SRCDIR ?= $(abspath .)
 INCEXPORTS  := pccl.h pccl_device.h \
 	$(patsubst include/%,%,$(wildcard include/pccl_device/*.h include/pccl_device/*/*.h include/pccl_device/*/*/*.h))
-LIBSRCFILES := $(filter-out ce_coll_oki.cc,$(wildcard *.cc)) \
+LIBSRCFILES := $(wildcard *.cc) \
+               $(filter-out ce_coll/ce_coll_oki.cc,$(wildcard ce_coll/*.cc)) \
                $(wildcard graph/*.cc) \
                $(wildcard register/*.cc) \
                $(wildcard misc/*.cc) \
@@ -30,7 +31,7 @@ LIBSRCFILES := $(filter-out ce_coll_oki.cc,$(wildcard *.cc)) \
                $(wildcard gin/*.cc) \
                $(wildcard plugin/gin/*.cc)
 ifeq ($(HGGC_HAS_OKI), 1)
-  LIBSRCFILES += ce_coll_oki.cc
+  LIBSRCFILES += ce_coll/ce_coll_oki.cc
 endif
 
 LIBSRCFILES_CPP := $(wildcard transport/net_ib/gdaki/doca-gpunetio/src/*.cpp)

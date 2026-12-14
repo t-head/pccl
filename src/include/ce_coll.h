@@ -17,13 +17,6 @@
 #include "devcomm.h"
 #include "sym_kernels.h"
 #include "check_items.h"
-#include <mutex>
-
-struct pcclCeAllGatherStrategy {
-  int peerNumStage1;
-  int peerNumStage2;
-  int icnConnectedPeers[NCCL_MAX_LOCAL_RANKS];
-};
 
 enum pcclCeBroadcastAlgo {
   PCCL_CE_BCAST_ALGO_DIRECT = 0,
@@ -34,13 +27,6 @@ struct pcclCeBroadcastConfig {
   PPU_TYPE ppuType;
   int nRanks;
   size_t scatterAgMinBytes;
-};
-
-struct pcclCeCollConfig {
-  // Strategy lifecycle management: Initialized lazily at runtime on first use
-  // and destroyed when the communicator is finalized to ensure proper resource cleanup
-  struct pcclCeAllGatherStrategy* agOneStageStrategy;
-  struct pcclCeAllGatherStrategy* agTwoStageStrategy;
 };
 
 // CE-private symmetric storage, devr-backed.
@@ -87,12 +73,6 @@ struct ncclCeBatchOpsParams {
 #endif
 };
 
-ncclResult_t ncclCeInitBatchOpsParams(struct ncclCeBatchOpsParams* params, int nRanks);
-ncclResult_t ncclCeFreeBatchOpsParams(struct ncclCeBatchOpsParams* params);
-
-bool pcclCeUsesOkiRings(ncclComm_t comm);
-ncclResult_t pcclCeHintMemcpyStream(hggcStream_t stream, int ringId);
-
 static inline int ceArDtypeToIndex(pcclDataType_t dtype) {
   if (dtype == pcclHalf) return 0;
   else if (dtype == pcclBfloat16) return 1;
@@ -137,22 +117,57 @@ uint8_t pcclCeOkiRequestedFeatures();
 bool ncclCeReduceEnabled(ncclFunc_t coll);
 bool ncclCeAvailable(ncclComm_t comm, ncclFunc_t coll, int/*ncclRedOp_t*/ red, ncclDataType_t ty, size_t count, ncclSymRegType_t winRegType, const void* recvbuff);
 
+ncclResult_t pcclCeInitConfigs(ncclComm_t comm);
+ncclResult_t pcclCeFreeConfigs(ncclComm_t comm);
 ncclResult_t ncclCeInit(ncclComm_t comm);
 ncclResult_t ncclCeFinalize(ncclComm_t comm);
 
 ncclResult_t ncclMemOpSync(ncclComm_t comm, struct ncclCeCollArgs* args, hggcStream_t stream);
 
+bool pcclCeUsesOkiRings(ncclComm_t comm);
+ncclResult_t pcclCeHintMemcpyStream(hggcStream_t stream, int ringId);
+
+ncclResult_t ncclCeInitBatchOpsParams(struct ncclCeBatchOpsParams* params, size_t nRanks);
+ncclResult_t ncclCeFreeBatchOpsParams(struct ncclCeBatchOpsParams* params);
+
+#define CE_COLL_DMA_MIN_SIZE (128 * 1024)
+
+// Graph replay needs larger messages and an even split across CE partitions.
+static constexpr int64_t ceAllGatherGraphThreshold = 16 * 1024 * 1024;
+
+extern int ppuDiesNum;
+
+ncclResult_t pcclCeLaunchBatchOpsMultiStream(ncclComm_t comm, struct ncclCeCollArgs* args,
+                                             const struct ncclCeBatchOpsParams* params, hggcStream_t stream);
+ncclResult_t ncclCeLaunchBatchOps(ncclComm_t comm, struct ncclCeCollArgs* args,
+                                  const struct ncclCeBatchOpsParams* params, hggcStream_t stream, int dividenNum);
+ncclResult_t pcclCeLaunchBatchOpsImpl(ncclComm_t comm, struct ncclCeCollArgs* args,
+                                      const struct ncclCeBatchOpsParams* params, hggcStream_t stream);
+int64_t pcclParamCeBroadcastAlgo();
+int64_t pcclParamCeBroadcastScatterAgMinSize();
+
 ncclResult_t ncclLaunchCeColl(ncclComm_t comm, struct ncclKernelPlan* plan);
-
 ncclResult_t ncclCeBroadcast(ncclComm_t comm, struct ncclCeCollArgs* args, hggcStream_t stream);
-
 ncclResult_t ncclCeAllGather(ncclComm_t comm, struct ncclCeCollArgs* args, hggcStream_t stream);
-
+ncclResult_t ncclCeAlltoAll(ncclComm_t comm, struct ncclCeCollArgs* args, hggcStream_t stream);
 ncclResult_t ncclCeScatter(ncclComm_t comm, struct ncclCeCollArgs* args, hggcStream_t stream);
-
 ncclResult_t ncclCeGather(ncclComm_t comm, struct ncclCeCollArgs* args, hggcStream_t stream);
 
-ncclResult_t ncclCeAlltoAll(ncclComm_t comm, struct ncclCeCollArgs* args, hggcStream_t stream);
+// Direct topology backend (src/ce_coll/ce_coll_direct.cc)
+ncclResult_t pcclCeDirectInitConfigs(ncclComm_t comm);
+ncclResult_t pcclCeDirectFreeConfigs(ncclComm_t comm);
+ncclResult_t pcclCeDirectBroadcast(ncclComm_t comm, struct ncclCeCollArgs* args, hggcStream_t stream);
+ncclResult_t pcclCeDirectAllGather(ncclComm_t comm, struct ncclCeCollArgs* args, hggcStream_t stream);
+ncclResult_t pcclCeDirectAlltoAll(ncclComm_t comm, struct ncclCeCollArgs* args, hggcStream_t stream);
+ncclResult_t pcclCeDirectScatter(ncclComm_t comm, struct ncclCeCollArgs* args, hggcStream_t stream);
+ncclResult_t pcclCeDirectGather(ncclComm_t comm, struct ncclCeCollArgs* args, hggcStream_t stream);
 
-ncclResult_t pcclInitCeAllGatherStrategy(struct pcclCeAllGatherStrategy* strategy, ncclComm_t comm, int twoStage);
+// SHM topology backend (src/ce_coll/ce_coll_shm.cc)
+ncclResult_t pcclCeShmInitConfigs(ncclComm_t comm);
+ncclResult_t pcclCeShmFreeConfigs(ncclComm_t comm);
+ncclResult_t pcclCeShmBroadcast(ncclComm_t comm, struct ncclCeCollArgs* args, hggcStream_t stream);
+ncclResult_t pcclCeShmAllGather(ncclComm_t comm, struct ncclCeCollArgs* args, hggcStream_t stream);
+ncclResult_t pcclCeShmAlltoAll(ncclComm_t comm, struct ncclCeCollArgs* args, hggcStream_t stream);
+ncclResult_t pcclCeShmScatter(ncclComm_t comm, struct ncclCeCollArgs* args, hggcStream_t stream);
+ncclResult_t pcclCeShmGather(ncclComm_t comm, struct ncclCeCollArgs* args, hggcStream_t stream);
 #endif /* NCCL_CE_COLL_H_ */

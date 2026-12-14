@@ -240,11 +240,6 @@ ncclResult_t pcclCeOkiAllGather(ncclComm_t comm, struct ncclCeCollArgs* args, hg
   uint8_t* myRecvBuff = (uint8_t*)args->recvBuff + comm->rank * chunkBytes;
   void* peerRecvBuff;
   size_t offset;
-  struct pcclCeAllGatherStrategy* strategy;
-
-  strategy = comm->ceCollConfigs.agOneStageStrategy;
-  int *icnConnectedPeers = strategy->icnConnectedPeers;
-  int peerNumStage1 = strategy->peerNumStage1;
 
   struct ncclCeBatchOpsParams batchOpsParams = {};
   NCCLCHECKGOTO(ncclCeInitBatchOpsParams(&batchOpsParams, comm->nRanks), res, fail);
@@ -268,8 +263,8 @@ ncclResult_t pcclCeOkiAllGather(ncclComm_t comm, struct ncclCeCollArgs* args, hg
 
   offset = myRecvBuff - (uint8_t*)args->recvWin->userPtr;
 
-  for (int r = 0; r < peerNumStage1; r++) {
-    int targetRank = icnConnectedPeers[r];
+  for (int r = 1; r < comm->nRanks; r++) {
+    int targetRank = (comm->rank + r) % comm->nRanks;
     NCCLCHECKGOTO(ncclDevrGetLsaRankPtr(comm, args->recvWin, offset, targetRank, &peerRecvBuff), res, fail);
     batchOpsParams.targets[batchOpsParams.numOps] = targetRank;
     batchOpsParams.srcs[batchOpsParams.numOps] = (void*)mySendBuff;
