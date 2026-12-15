@@ -18,6 +18,7 @@
 #include "ce_coll.h"
 #include "p2p_dma.h"
 #include "graph.h"
+#include "graph/topo.h"
 #include "argcheck.h"
 #include "tuner.h"
 #include "ras.h"
@@ -1270,6 +1271,8 @@ static ncclResult_t initTransportsRank(ncclComm_t comm, ncclComm_t parent, uint6
   int* pxnPeers = NULL;
   int *topParentLocalRanks = NULL;
   int netCount = 0;
+  const bool inheritsProxyState = parent && parent->shareResources && !comm->isGrow;
+  const bool mayShareProxyState = inheritsProxyState || comm->config.splitShare || comm->config.shrinkShare;
   int p2pLevel = -1;
   bool globalGinSupport = false;
   bool globalCrossNicSupport = true;
@@ -1669,7 +1672,7 @@ static ncclResult_t initTransportsRank(ncclComm_t comm, ncclComm_t parent, uint6
   // Must be set before ncclProxyCreate snapshots it into proxyState.
   comm->allocP2pNetLLBuffers = ncclParamAllocP2pNetLLBuffers() == 1;
   // Launch proxy service thread, after this, the proxy calls can be used.
-  if (parent && parent->shareResources && !comm->isGrow) {
+  if (inheritsProxyState) {
     comm->proxyState = parent->sharedRes->proxyState;
     ncclAtomicRefCountIncrement(&parent->sharedRes->proxyState->refCount);
   } else {
@@ -1749,7 +1752,9 @@ static ncclResult_t initTransportsRank(ncclComm_t comm, ncclComm_t parent, uint6
     }
   }
 
-  if (netCount > 0) {
+  // Keep PXN peers connected through teardown and initialize shared proxy state
+  // before related communicators can connect concurrently.
+  if (netCount > 0 && (!comm->runtimeConn || mayShareProxyState || !comm->topo->icnFullyConnected)) {
     // Connect to local net proxy
     struct ncclProxyConnector proxyConn;
     NCCLCHECKGOTO(ncclProxyConnect(comm, TRANSPORT_NET, 1, comm->rank, &proxyConn), res, fail);
