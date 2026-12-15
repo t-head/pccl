@@ -5,6 +5,7 @@ The PCCL Inspector is a plugin for the PPU Collective Communication Library (PCC
 ## Related Documentation
 
 - **[Performance Exporter](exporter/example/README.md)** - Tool for analyzing and visualizing PCCL performance data from inspector logs
+- **[Grafana Dashboard Template](grafana/README.md)** - Grafana dashboard for visualizing PCCL Inspector job performance metrics via Prometheus
 
 ## Folder Location
 
