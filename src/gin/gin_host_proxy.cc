@@ -9,6 +9,7 @@
 #include <assert.h>
 #include <unistd.h>
 #include "pccl_internal.h"
+#include "gin.h"
 #include "gin/gin_host.h"
 #include "gin/gin_host_proxy.h"
 #include "alloc.h"
@@ -18,12 +19,16 @@
 #include "compiler.h"
 
 NCCL_PARAM(GinProxyQueueSize, "GIN_PROXY_QUEUE_SIZE", -1);
+NCCL_PARAM(GinProxyPollBatch, "GIN_PROXY_POLL_BATCH", 32);
 extern int64_t ncclParamIbDataDirect();
 extern int64_t ncclParamDmaBufEnable();
 
 struct ginProxyGfdState {
   ncclGinProxyOp_t op;
-  uint16_t counterId;
+  uint32_t counterId;
+  uint32_t commandIndex;
+  int targetRank;
+  ginProxyGfdState* next;
   int done;
   void *request;
 };
@@ -45,8 +50,10 @@ struct ginProxyHostGpuCtx {
   // Seen Indices one per rank
   uint32_t *sis;
 
-  // same size as queues
+  // Commands own their queue slot until retired in per-peer issue order.
   struct ginProxyGfdState *states;
+  ginProxyGfdState* outstandingHead;
+  ginProxyGfdState* outstandingTail;
   // same size as queues
   uint64_t *inlines;
   // inlines is registered as a memory region with the GIN plugin
@@ -55,6 +62,8 @@ struct ginProxyHostGpuCtx {
 };
 
 struct ginProxyCtx {
+  ncclGin_t* backend;
+  int pollBatch;
   void *collComm;
   int nRanks;
   ncclNetDeviceHandle_t *devHandle;
@@ -77,7 +86,13 @@ struct ginProxyCtx {
   void* ginCtx; // from plugin
 };
 
-static ncclGin_t* ginBackend;
+// Each communicator may select a different host plugin. The wrapper and
+// backend instance live together until the wrapped finalize callback runs.
+struct ginProxyInstance {
+  ncclGin_t api;
+  ncclGin_t* backend;
+  void* instance;
+};
 
 static ncclResult_t getDmaBufFd(void *addr, size_t length, int *fd,
                                 bool forceNonDataDirect = false) {
@@ -103,48 +118,39 @@ static ncclResult_t getDmaBufFd(void *addr, size_t length, int *fd,
 static ncclResult_t proxyGinPollCompletions(void *collComm,
                                             struct ginProxyCtx *ctx,
                                             struct ginProxyHostGpuCtx *hostGpuCtx) {
-  for (int targetRank = 0; targetRank < ctx->nRanks; targetRank++) {
-    // loop on all seen but unconsumed GFDs
-    for (uint32_t i = hostGpuCtx->cisShadow[targetRank]; i < hostGpuCtx->sis[targetRank]; i++) {
-      uint32_t idx = i & (hostGpuCtx->queueSize - 1);
-      struct ginProxyGfdState *state =
-        &hostGpuCtx->states[targetRank * hostGpuCtx->queueSize + idx];
-      // no need to poll if already done
-      if (!state->done) {
-        ncclResult_t res = ginBackend->test(collComm, state->request, &state->done);
-        if (res != ncclSuccess) {
-            ctx->hasError = true;
-            WARN("Error on GFD test %d - stateIdx: %lu, request: %p", res, state - hostGpuCtx->states, state->request);
-            return res;
-        }
-        if (state->done) {
-          TRACE(NCCL_NET, "GFD completed - contextId: %d, stateIdx: %lu, request: %p", hostGpuCtx->contextId, state - hostGpuCtx->states,
-                state->request);
-          // update the counter specified in the GFD
-          if (state->op & ncclGinProxyOpWithCounter) {
-            // Atomic load and atomic store are used here to ensure that they are volatile.
-            // The GPU kernel is not allowed to reset the counter whilst there are outstanding operations.
-            // Thus the add does not need to be atomic.
-            int contextId = hostGpuCtx->contextId;
-            uint64_t* counterPtr = &ctx->counters[contextId * ctx->nCountersPerContext + state->counterId];
-            uint64_t oldValue = COMPILER_ATOMIC_LOAD(counterPtr, std::memory_order_relaxed);
-            COMPILER_ATOMIC_STORE(counterPtr, oldValue + 1,
-                              std::memory_order_relaxed);
-            TRACE(NCCL_NET, "Updated counter %d to %ld for context %d", state->counterId,
-                  *counterPtr, contextId);
-          }
-        }
+  ginProxyGfdState* prev = nullptr;
+  ginProxyGfdState* state = hostGpuCtx->outstandingHead;
+  while (state) {
+    ginProxyGfdState* next = state->next;
+    int targetRank = state->targetRank;
+    if (!state->done) {
+      ncclResult_t res = ctx->backend->test(collComm, state->request, &state->done);
+      if (res != ncclSuccess) {
+        COMPILER_ATOMIC_STORE(&ctx->hasError, true, std::memory_order_release);
+        WARN("Error on GFD test %d, command %u, request %p", res, state->commandIndex, state->request);
+        return res;
       }
-      // allow holes in the CI space to get resolved
-      if (state->done && i == hostGpuCtx->cisShadow[targetRank]) {
-        // tell the GPU that we have consumed the GFD
-        COMPILER_ATOMIC_STORE(&hostGpuCtx->cis[targetRank], ++hostGpuCtx->cisShadow[targetRank],
-                          std::memory_order_relaxed);
-        TRACE(NCCL_NET, "Updated cis[%u] to %u for context %d", targetRank, hostGpuCtx->cisShadow[targetRank], hostGpuCtx->contextId);
+      if (state->done && (state->op & ncclGinProxyOpWithCounter)) {
+        // Only this progress thread updates counters for the context.
+        size_t counterIndex = (size_t)hostGpuCtx->contextId * ctx->nCountersPerContext + state->counterId;
+        uint64_t* counter = ctx->counters + counterIndex;
+        uint64_t oldValue = COMPILER_ATOMIC_LOAD(counter, std::memory_order_relaxed);
+        COMPILER_ATOMIC_STORE(counter, oldValue + 1, std::memory_order_relaxed);
       }
     }
+    // A hole for one peer must not block other peers or release an inline
+    // staging slot before completion. Equality also handles index wraparound.
+    if (state->done && state->commandIndex == hostGpuCtx->cisShadow[targetRank]) {
+      if (prev) prev->next = next;
+      else hostGpuCtx->outstandingHead = next;
+      if (!next) hostGpuCtx->outstandingTail = prev;
+      COMPILER_ATOMIC_STORE(&hostGpuCtx->cis[targetRank], ++hostGpuCtx->cisShadow[targetRank],
+                            std::memory_order_release);
+    } else {
+      prev = state;
+    }
+    state = next;
   }
-
   return ncclSuccess;
 }
 
@@ -159,7 +165,7 @@ static ncclGinProxyOp_t extractOp(ncclGinProxyGfd_t *gfd) {
   return (ncclGinProxyOp_t)gfd->qword[ncclGinProxyGfdHeaderExt].headerExt.op;
 }
 
-static int proxyGinPollGfd(struct ginProxyCtx *ctx, ginProxyHostGpuCtx *hostGpuCtx, int targetRank,
+static int proxyGinPollGfd(ginProxyHostGpuCtx *hostGpuCtx, int targetRank,
                            ncclGinProxyGfd_t *gfd, struct ginProxyGfdState **state) {
   ncclGinProxyGfd_t *q = hostGpuCtx->queues + targetRank * hostGpuCtx->queueSize;
   uint32_t idx = hostGpuCtx->sis[targetRank] & (hostGpuCtx->queueSize - 1);
@@ -169,19 +175,16 @@ static int proxyGinPollGfd(struct ginProxyCtx *ctx, ginProxyHostGpuCtx *hostGpuC
     return 0;
   }
 
-  // We know for sure that the first qword is there, copy it.
-  gfd->qword[ncclGinProxyGfdHeader] = q[idx].qword[ncclGinProxyGfdHeader];
-  // Wait for and copy the other qwords.
-  for (int k = 1; k < ncclGinProxyGfdQwords; k++) {
-    do {
-      COMPILER_ATOMIC_LOAD_DEST(&q[idx].qword[k].raw, &qword.raw, std::memory_order_relaxed);
-    } while (qword.flag.v == 0);
+  gfd->qword[ncclGinProxyGfdHeader] = qword;
+  int nQwords = qword.header.version >= PCCL_GIN_PROXY_GFD_SHORT_VERSION
+                  ? pcclGinProxyGfdShortQwords : pcclGinProxyGfdQwords;
+  // A partially published descriptor must not stall unrelated peers.
+  for (int k = 1; k < nQwords; k++) {
+    COMPILER_ATOMIC_LOAD_DEST(&q[idx].qword[k].raw, &qword.raw, std::memory_order_relaxed);
+    if (!qword.flag.v) return 0;
     gfd->qword[k] = qword;
   }
-  // Now we have the full GFD in the local struct.
-
-  // Reset the GFD in the queue. This ensures that the proxy doesn't try to process the GFD again.
-  for (int k = 0; k < ncclGinProxyGfdQwords; k++) {
+  for (int k = 0; k < nQwords; k++) {
     COMPILER_ATOMIC_STORE(&q[idx].qword[k].raw, 0ULL, std::memory_order_relaxed);
   }
 
@@ -190,6 +193,9 @@ static int proxyGinPollGfd(struct ginProxyCtx *ctx, ginProxyHostGpuCtx *hostGpuC
   *state = &hostGpuCtx->states[stateIdx];
   (*state)->op = extractOp(gfd);
   (*state)->counterId = gfd->qword[ncclGinProxyGfdCompletion].completion.counterId;
+  (*state)->commandIndex = hostGpuCtx->sis[targetRank];
+  (*state)->targetRank = targetRank;
+  (*state)->next = nullptr;
   (*state)->done = 0;
   (*state)->request = NULL;
 
@@ -229,6 +235,7 @@ static int mapGfdOpToSignalOp(ncclGinProxyGfd_t *gfd) {
 static ncclResult_t proxyGinProcessGfd(struct ginProxyCtx *ctx,
                                        struct ginProxyHostGpuCtx *hostGpuCtx, int targetRank,
                                        ncclGinProxyGfd_t *gfd, struct ginProxyGfdState *state) {
+  ncclGin_t* ginBackend = ctx->backend;
   int signalOp;
   uint64_t signalVal;
 
@@ -321,6 +328,7 @@ static ncclResult_t proxyGinProcessGfd(struct ginProxyCtx *ctx,
 struct ncclGinProxyListenComm {
   int dev;
   void* listenComm;
+  ncclGin_t* backend;
 };
 
 static ncclResult_t ncclGinProxyListen(void* ctx, int dev, void* handle, void** listenComm) {
@@ -328,7 +336,9 @@ static ncclResult_t ncclGinProxyListen(void* ctx, int dev, void* handle, void** 
   struct ncclGinProxyListenComm* lComm;
   NCCLCHECK(ncclCalloc(&lComm, 1));
   lComm->dev = dev;
-  NCCLCHECKGOTO(ginBackend->listen(ctx, dev, handle, &lComm->listenComm), ret, end);
+  auto* wrapper = static_cast<ginProxyInstance*>(ctx);
+  lComm->backend = wrapper->backend;
+  NCCLCHECKGOTO(wrapper->backend->listen(wrapper->instance, dev, handle, &lComm->listenComm), ret, end);
 
 end:
   if (ret != ncclSuccess) free(lComm);
@@ -338,26 +348,35 @@ end:
 
 static ncclResult_t ncclGinProxyCloseListen(void* listenComm) {
   struct ncclGinProxyListenComm* lComm = (struct ncclGinProxyListenComm*)listenComm;
-  NCCLCHECK(ginBackend->closeListen(lComm->listenComm));
+  NCCLCHECK(lComm->backend->closeListen(lComm->listenComm));
   free(lComm);
   return ncclSuccess;
 }
 
 struct ncclGinProxyCollComm {
+  ncclGin_t* backend;
   ncclNetProperties_v12_t props;
   int nRanks;
   void* collComm;
 };
 
-static ncclResult_t ncclGinProxyConnect(void* ctx, void* handles[], int nranks, int rank,
-                                 void* listenComm, void** collComm) {
+ncclResult_t ncclGinProxyConnect_v15(void* ctx, void* handles[], int nranks, int rank, void* listenComm,
+                                     void** collComm, volatile uint32_t* abortFlag) {
   ncclResult_t ret = ncclSuccess;
   struct ncclGinProxyCollComm* cComm = NULL;
   struct ncclGinProxyListenComm* lComm = (struct ncclGinProxyListenComm*)listenComm;
   NCCLCHECK(ncclCalloc(&cComm, 1));
+  auto* wrapper = static_cast<ginProxyInstance*>(ctx);
+  ncclGin_t* ginBackend = cComm->backend = wrapper->backend;
   cComm->nRanks = nranks;
   NCCLCHECKGOTO(ginBackend->getProperties(lComm->dev, &cComm->props), ret, end);
-  NCCLCHECKGOTO(ginBackend->connect(ctx, handles, nranks, rank, lComm->listenComm, &cComm->collComm), ret, end);
+  if (ginBackend == &ncclGinIbProxy) {
+    NCCLCHECKGOTO(ncclGinIbProxyConnect_v15(wrapper->instance, handles, nranks, rank, lComm->listenComm,
+                                            &cComm->collComm, abortFlag), ret, end);
+  } else {
+    NCCLCHECKGOTO(ginBackend->connect(wrapper->instance, handles, nranks, rank, lComm->listenComm,
+                                      &cComm->collComm), ret, end);
+  }
 
 end:
   if (ret != ncclSuccess) free(cComm);
@@ -365,9 +384,14 @@ end:
   return ret;
 }
 
+static ncclResult_t ncclGinProxyConnect(void* ctx, void* handles[], int nranks, int rank,
+                                         void* listenComm, void** collComm) {
+  return ncclGinProxyConnect_v15(ctx, handles, nranks, rank, listenComm, collComm, nullptr);
+}
+
 static ncclResult_t ncclGinProxyCloseColl(void* collComm) {
   struct ncclGinProxyCollComm* cComm = (struct ncclGinProxyCollComm*)collComm;
-  NCCLCHECK(ginBackend->closeColl(cComm->collComm));
+  NCCLCHECK(cComm->backend->closeColl(cComm->collComm));
   free(cComm);
   return ncclSuccess;
 }
@@ -377,11 +401,12 @@ static ncclResult_t ncclGinProxyCloseColl(void* collComm) {
 static ncclResult_t ncclGinProxyRegMrSym(void* ginCtx, void* addr, size_t size, int type,
                                          uint64_t mrFlags, void** mhandle, void **ginHandle) {
   struct ncclGinProxyCollComm* cComm = (struct ncclGinProxyCollComm*)ginCtx;
+  ncclGin_t* ginBackend = cComm->backend;
   if (type == NCCL_PTR_HOST) {
     NCCLCHECK(ginBackend->regMrSym(cComm->collComm, addr, size, type, mrFlags, mhandle, ginHandle));
   } else if (type == NCCL_PTR_HGGC) {
     ncclResult_t dmabufResult = ncclInvalidUsage;
-    if (ncclParamDmaBufEnable() && (cComm->props.ptrSupport & NCCL_PTR_DMABUF)) {
+    if (ginBackend->regMrSymDmaBuf && ncclParamDmaBufEnable() && (cComm->props.ptrSupport & NCCL_PTR_DMABUF)) {
       ncclResult_t registrationResult = ncclSuccess;
       int dmabufFd = -1;
       dmabufResult = getDmaBufFd(addr, size, &dmabufFd);
@@ -396,9 +421,10 @@ static ncclResult_t ncclGinProxyRegMrSym(void* ginCtx, void* addr, size_t size, 
         dmabufFd = -1;
         dmabufResult = getDmaBufFd(addr, size, &dmabufFd, true);
         if (dmabufResult == ncclSuccess) {
-          NCCLCHECK(ginBackend->regMrSymDmaBuf(cComm->collComm, addr, size, type, 0, dmabufFd,
-                                            mrFlags, mhandle, ginHandle));
+          registrationResult = ginBackend->regMrSymDmaBuf(cComm->collComm, addr, size, type, 0, dmabufFd,
+                                                         mrFlags, mhandle, ginHandle);
           close(dmabufFd);
+          NCCLCHECK(registrationResult);
         }
       }
     }
@@ -416,7 +442,7 @@ static ncclResult_t ncclGinProxyRegMrSym(void* ginCtx, void* addr, size_t size, 
 static ncclResult_t ncclGinProxyDeregMrSym(void* collComm, void* mhandle) {
   struct ncclGinProxyCollComm* cComm = (struct ncclGinProxyCollComm*)collComm;
   // Deregister the memory region with the GIN plugin
-  NCCLCHECK(ginBackend->deregMrSym(cComm->collComm, mhandle));
+  NCCLCHECK(cComm->backend->deregMrSym(cComm->collComm, mhandle));
   return ncclSuccess;
 }
 
@@ -425,8 +451,8 @@ static uint64_t isPowerOfTwo(uint64_t n) { return (n > 0) && ((n & (n - 1)) == 0
 
 static ncclResult_t ncclGinProxyDestroyContext(void *ginCtx);
 
-static ncclResult_t ncclGinProxyCreateContext(void* collComm, ncclGinConfig_t* config,
-                                       void **outGinCtx, ncclNetDeviceHandle_t **outDevHandle) {
+static ncclResult_t ginProxyCreateContext(void* collComm, ncclGinConfig_v13_t* config, ncclGinConfig_v15_t* native,
+                                          void** outGinCtx, ncclNetDeviceHandle_t** outDevHandle) {
   struct ncclGinProxyCollComm* cComm = (struct ncclGinProxyCollComm*)collComm;
   ncclGinProxyGpuCtx_t *devGpuCtxArray_h = nullptr;
   ncclGinProxyGpuCtx_t *devGpuCtx_d = NULL;
@@ -439,11 +465,21 @@ static ncclResult_t ncclGinProxyCreateContext(void* collComm, ncclGinConfig_t* c
   struct ginProxyCtx *proxyCtx = NULL;
   NCCLCHECK(ncclCalloc(&proxyCtx, 1));
 
+  ncclGin_t* ginBackend = proxyCtx->backend = cComm->backend;
+  int64_t pollBatch = ncclParamGinProxyPollBatch();
+  uint64_t useSignalOffsets = ncclGinIbProxyUsesSignalOffsets(ginBackend, cComm->collComm);
   proxyCtx->collComm = cComm->collComm;
   proxyCtx->nRanks = cComm->nRanks;
   int nContexts = proxyCtx->nContexts = config->nContexts;
 
-  NCCLCHECKGOTO(ginBackend->createContext(cComm->collComm, config, &proxyCtx->ginCtx, NULL), ret, fail);
+  if (native) {
+    // The host proxy sizes queues independently of the device queue-depth hint.
+    ncclGinConfig_v15_t proxyConfig = *native;
+    proxyConfig.queueDepth = 0;
+    NCCLCHECKGOTO(ncclGinIbProxyCreateContext_v15(cComm->collComm, &proxyConfig, &proxyCtx->ginCtx, nullptr), ret, fail);
+  } else {
+    NCCLCHECKGOTO(ginBackend->createContext(cComm->collComm, config, &proxyCtx->ginCtx, nullptr), ret, fail);
+  }
 
   // Sanitize the queue size
   uint64_t queueSize;
@@ -472,10 +508,12 @@ static ncclResult_t ncclGinProxyCreateContext(void* collComm, ncclGinConfig_t* c
     queueSize = maxRequests;
   }
 
+  proxyCtx->pollBatch = pollBatch < 1 ? 1 : (pollBatch > (int64_t)queueSize ? (int)queueSize : (int)pollBatch);
+
   if (config->nCounters) {
     // Allocate the counters on the GPU or CPU depending on GDR
     NCCLCHECKGOTO(allocMemCPUAccessible(&proxyCtx->counters, &proxyCtx->countersDev,
-                                        config->nCounters * nContexts, hggcHostAllocWriteCombined,
+                                        (size_t)config->nCounters * nContexts, hggcHostAllocWriteCombined,
                                         &proxyCtx->countersGdrHandle), ret, fail);
   }
   proxyCtx->nCountersPerContext = config->nCounters;
@@ -483,8 +521,10 @@ static ncclResult_t ncclGinProxyCreateContext(void* collComm, ncclGinConfig_t* c
   // Allocate the signals on the GPU and then register the memory region with the GIN plugin.
   // Enforcing strong ordering on the signals mr is vital to ensure ordering between puts and
   // signals.
-  if (config->nSignals) {
-    size_t signalsBufSize = config->nSignals * nContexts * sizeof(uint64_t);
+  {
+    // A GET flush needs a registered local target even when the application
+    // requested no indexed signals.
+    size_t signalsBufSize = (config->nSignals ? (size_t)config->nSignals * nContexts : 1) * sizeof(uint64_t);
     NCCLCHECKGOTO(ncclHgMemAlloc((void **)&proxyCtx->signalsDev, &proxyCtx->signalsHgHandle,
                                  HG_MEM_HANDLE_TYPE_NONE, signalsBufSize, NULL, NULL), ret, fail);
     if (hggcMemset(proxyCtx->signalsDev, 0, signalsBufSize) != hggcSuccess) {
@@ -514,13 +554,19 @@ static ncclResult_t ncclGinProxyCreateContext(void* collComm, ncclGinConfig_t* c
                                        queuesLength * sizeof(uint64_t), NCCL_PTR_HOST, 0,
                                        &hostGpuCtx->inlinesMhandle, &hostGpuCtx->inlinesGinHandle),
                   ret, fail);
-    NCCLCHECKGOTO(ncclHggcCalloc(&hostGpuCtx->pis, cComm->nRanks, NULL), ret, fail);
+    size_t indexWords = (size_t)pcclGinProxyIndexCount * cComm->nRanks;
+    size_t offsetWords = (1 + (size_t)config->nSignals) * sizeof(uint64_t) / sizeof(uint32_t);
+    NCCLCHECKGOTO(ncclHggcCalloc(&hostGpuCtx->pis, indexWords + offsetWords, NULL), ret, fail);
+    if (useSignalOffsets) {
+      auto* mode = reinterpret_cast<uint64_t*>(hostGpuCtx->pis + indexWords);
+      NCCLCHECKGOTO(ncclHggcMemcpy(mode, &useSignalOffsets, 1), ret, fail);
+    }
 
     ncclGinProxyGpuCtx_t *devGpuCtx_h = devGpuCtxArray_h + contextId;
     devGpuCtx_h->nranks = cComm->nRanks;
     devGpuCtx_h->queueSize = hostGpuCtx->queueSize;
-    devGpuCtx_h->counters = proxyCtx->countersDev + contextId * config->nCounters;
-    devGpuCtx_h->signals = proxyCtx->signalsDev + contextId * config->nSignals;
+    if (config->nCounters) devGpuCtx_h->counters = proxyCtx->countersDev + (size_t)contextId * config->nCounters;
+    devGpuCtx_h->signals = proxyCtx->signalsDev + (size_t)contextId * config->nSignals;
     devGpuCtx_h->pis = hostGpuCtx->pis;
 
     // Allocate the GFD queues, CIs, counters, signals and test/wait variables on the either the CPU
@@ -545,7 +591,8 @@ static ncclResult_t ncclGinProxyCreateContext(void* collComm, ncclGinConfig_t* c
 
   proxyCtx->devHandle = devHandle;
 
-  *outDevHandle = devHandle;
+  // Host-only consumers (e.g. the RMA proxy) pass outDevHandle == NULL.
+  if (outDevHandle) *outDevHandle = devHandle;
   *outGinCtx = proxyCtx;
 
   free(devGpuCtxArray_h);
@@ -564,11 +611,24 @@ fail:
   return ret;
 }
 
+static ncclResult_t ncclGinProxyCreateContext(void* collComm, ncclGinConfig_v13_t* config,
+                                              void** ginCtx, ncclNetDeviceHandle_v11_t** devHandle) {
+  return ginProxyCreateContext(collComm, config, nullptr, ginCtx, devHandle);
+}
+
+ncclResult_t ncclGinProxyCreateContext_v15(void* collComm, ncclGinConfig_v15_t* config, void** ginCtx,
+                                           ncclNetDeviceHandle_v11_t** devHandle) {
+  ncclGinConfig_v13_t base = {config->nSignals, config->nCounters, config->nContexts, config->queueDepth,
+                              config->trafficClass};
+  return ginProxyCreateContext(collComm, &base, config, ginCtx, devHandle);
+}
+
 static ncclResult_t ncclGinProxyDestroyContext(void *ginCtx) {
   if (!ginCtx) return ncclSuccess;
   struct ginProxyCtx *ctx = (struct ginProxyCtx *)ginCtx;
   ncclResult_t ret = ncclSuccess;
 
+  ncclGin_t* ginBackend = ctx->backend;
   if (ctx->ginCtx) {
     ncclResult_t r = ginBackend->destroyContext(ctx->ginCtx);
     if (r != ncclSuccess) { WARN("ginBackend->destroyContext failed: %d", r); ret = r; }
@@ -601,11 +661,11 @@ static ncclResult_t ncclGinProxyDestroyContext(void *ginCtx) {
         if (r != ncclSuccess) { WARN("pcclHggcFree(pis) failed: %d", r); if (ret == ncclSuccess) ret = r; }
       }
       if (hostGpuCtx->states) free(hostGpuCtx->states);
-      if (hostGpuCtx->inlines) free(hostGpuCtx->inlines);
       if (ctx->collComm && hostGpuCtx->inlinesMhandle) {
         ncclResult_t r = ginBackend->deregMrSym(ctx->collComm, hostGpuCtx->inlinesMhandle);
         if (r != ncclSuccess) { WARN("deregMrSym(inlines) failed: %d", r); if (ret == ncclSuccess) ret = r; }
       }
+      free(hostGpuCtx->inlines);
       if (hostGpuCtx->queues) {
         ncclResult_t r = freeMemCPUAccessible(hostGpuCtx->queues, NULL);
         if (r != ncclSuccess) { WARN("freeMemCPUAccessible(queues) failed: %d", r); if (ret == ncclSuccess) ret = r; }
@@ -638,66 +698,59 @@ static ncclResult_t ncclGinProxyProgress(void *ginCtx) {
     struct ginProxyHostGpuCtx *hostGpuCtx = ctx->hostGpuCtx + contextId;
     NCCLCHECK(proxyGinPollCompletions(ctx->collComm, ctx, hostGpuCtx));
     for (int targetRank = 0; targetRank < ctx->nRanks; targetRank++) {
-      // Poll on the GFD queue
-      ncclGinProxyGfd_t gfd;
-      struct ginProxyGfdState *state = NULL;
-      if (proxyGinPollGfd(ctx, hostGpuCtx, targetRank, &gfd, &state)) {
-        ncclResult_t ret =
-          proxyGinProcessGfd(ctx, hostGpuCtx, targetRank, &gfd, state);
-        if (ret) ctx->hasError = ret;
-        NCCLCHECK(ret);
+      for (int p = 0; p < ctx->pollBatch; ++p) {
+        ncclGinProxyGfd_t gfd;
+        ginProxyGfdState* state;
+        if (!proxyGinPollGfd(hostGpuCtx, targetRank, &gfd, &state)) break;
+        ncclResult_t ret = proxyGinProcessGfd(ctx, hostGpuCtx, targetRank, &gfd, state);
+        if (ret != ncclSuccess) {
+          COMPILER_ATOMIC_STORE(&ctx->hasError, true, std::memory_order_release);
+          return ret;
+        }
+        if (hostGpuCtx->outstandingTail) hostGpuCtx->outstandingTail->next = state;
+        else hostGpuCtx->outstandingHead = state;
+        hostGpuCtx->outstandingTail = state;
       }
     }
-    if (ginBackend->ginProgress) ginBackend->ginProgress(ctx->ginCtx);
   }
-
+  if (ctx->backend->ginProgress) NCCLCHECK(ctx->backend->ginProgress(ctx->ginCtx));
   return ncclSuccess;
 }
 
 static ncclResult_t ncclGinProxyQueryLastError(void *ginCtx, bool *hasError) {
   struct ginProxyCtx *ctx = (struct ginProxyCtx *)ginCtx;
-  *hasError = ctx->hasError;
-  if (ctx->hasError == ncclSuccess && ginBackend->queryLastError)
-    NCCLCHECK(ginBackend->queryLastError(ginCtx, hasError));
+  *hasError = COMPILER_ATOMIC_LOAD(&ctx->hasError, std::memory_order_acquire);
+  if (!*hasError && ctx->backend->queryLastError)
+    NCCLCHECK(ctx->backend->queryLastError(ctx->ginCtx, hasError));
   return ncclSuccess;
 }
 
-ncclGin_t ncclGinProxy {
-  NULL, // Will map directly to the plugin: name
-  NULL, // Will map directly to the plugin: init()
-  NULL, // Will map directly to the plugin: devices()
-  NULL, // Will map directly to the plugin: getProperties()
-  ncclGinProxyListen,
-  ncclGinProxyConnect,
-  ncclGinProxyCreateContext,
-  ncclGinProxyRegMrSym,
-  NULL, // regMrSymDmaBuf() is not used by upper layer at the moment, hidden in RegMrSym.
-  ncclGinProxyDeregMrSym,
-  ncclGinProxyDestroyContext,
-  ncclGinProxyCloseColl,
-  ncclGinProxyCloseListen,
-  NULL, // Will map directly to the plugin: iput()
-  NULL, // Will map directly to the plugin: iputSignal()
-  NULL, // Will map directly to the plugin: iget()
-  NULL, // Will map directly to the plugin: iflush()
-  NULL, // Will map directly to the plugin: test()
-  ncclGinProxyProgress,
-  ncclGinProxyQueryLastError,
-  NULL  // Will map directly to the plugin: finalize()
-};
+static ncclResult_t ncclGinProxyFinalize(void* ctx) {
+  auto* wrapper = static_cast<ginProxyInstance*>(ctx);
+  ncclResult_t ret = wrapper->backend->finalize ? wrapper->backend->finalize(wrapper->instance) : ncclSuccess;
+  free(wrapper);
+  return ret;
+}
 
-ncclResult_t ncclGinProxyInit(ncclGin_t** proxyGin) {
-  // Replace the proxy gin plugin by a layer on top, enriching some functionalities with
-  // GPU-host communication queues.
-  ginBackend = *proxyGin;
-  ncclGinProxy.name = ginBackend->name;
-  ncclGinProxy.init = ginBackend->init;
-  ncclGinProxy.devices = ginBackend->devices;
-  ncclGinProxy.getProperties = ginBackend->getProperties;
-  ncclGinProxy.iput = ginBackend->iput;
-  ncclGinProxy.iputSignal = ginBackend->iputSignal;
-  ncclGinProxy.test = ginBackend->test;
-  ncclGinProxy.finalize = ginBackend->finalize;
-  *proxyGin = &ncclGinProxy;
+ncclResult_t ncclGinProxyInit(ncclGin_t** proxyGin, void** ginInstance) {
+  ginProxyInstance* wrapper;
+  NCCLCHECK(ncclCalloc(&wrapper, 1));
+  wrapper->backend = *proxyGin;
+  wrapper->instance = *ginInstance;
+  wrapper->api = **proxyGin;
+  wrapper->api.listen = ncclGinProxyListen;
+  wrapper->api.connect = ncclGinProxyConnect;
+  wrapper->api.createContext = ncclGinProxyCreateContext;
+  wrapper->api.regMrSym = ncclGinProxyRegMrSym;
+  wrapper->api.regMrSymDmaBuf = nullptr; // Handled by ncclGinProxyRegMrSym.
+  wrapper->api.deregMrSym = ncclGinProxyDeregMrSym;
+  wrapper->api.destroyContext = ncclGinProxyDestroyContext;
+  wrapper->api.closeColl = ncclGinProxyCloseColl;
+  wrapper->api.closeListen = ncclGinProxyCloseListen;
+  wrapper->api.ginProgress = ncclGinProxyProgress;
+  wrapper->api.queryLastError = ncclGinProxyQueryLastError;
+  wrapper->api.finalize = ncclGinProxyFinalize;
+  *proxyGin = &wrapper->api;
+  *ginInstance = wrapper;
   return ncclSuccess;
 }

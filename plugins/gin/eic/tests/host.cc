@@ -105,13 +105,14 @@ static void testCapabilities() {
   auto api = pcclGinPlugin_v13;
   assert(api.regMrSymDmaBuf == nullptr);
   api.regMrSym = registerWindow;
-  shared.ginState.ncclGin = &api;
-  shared.ginState.ginCommCount = 1;
+  comm.ginState.numActiveBackends = 1;
+  comm.ginState.backends[0].ncclGin = &api;
+  comm.ginState.backends[0].ginCommCount = 1;
   eicDeviceCount = 1;
   eicDevices[0] = 0;
   for (int flags : {NCCL_PTR_HOST, NCCL_PTR_HOST | NCCL_PTR_HGGC, NCCL_PTR_HOST | NCCL_PTR_HGGC | NCCL_PTR_DMABUF}) {
     physicalFlags = flags;
-    auto& props = shared.ginState.ginProps[0];
+    auto& props = comm.ginState.backends[0].ginProps[0];
     assert(api.getProperties(0, &props) == ncclSuccess);
     assert(props.ptrSupport == (flags & ~NCCL_PTR_DMABUF));
     for (bool multiple : {false, true}) {
@@ -249,10 +250,11 @@ struct Fixture {
       q.qp->state = IBV_QPS_RTS;
     }
     device.ginCtx[0] = &backend;
-    shared.ginState.connected = true;
-    shared.ginState.ginCommCount = 1;
-    shared.ginState.ncclGin = &pcclGinPlugin_v13;
-    shared.ginState.devComms = &device;
+    comm.ginState.connected = true;
+    comm.ginState.numActiveBackends = 1;
+    comm.ginState.backends[0].ginCommCount = 1;
+    comm.ginState.backends[0].ncclGin = &pcclGinPlugin_v13;
+    comm.ginState.devComms = &device;
     comm.sharedRes = &shared;
   }
   ~Fixture() {

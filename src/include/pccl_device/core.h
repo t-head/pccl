@@ -73,7 +73,18 @@ typedef enum {
   PCCL_GIN_CONNECTION_NONE,
   PCCL_GIN_CONNECTION_FULL,
   PCCL_GIN_CONNECTION_RAIL,
+  PCCL_GIN_CONNECTION_CUSTOM_STRIDE,
+  PCCL_GIN_CONNECTION_CUSTOM_ARRAY,
 } pcclGinConnectionType_t;
+
+typedef enum {
+  PCCL_GIN_TYPE_NONE = 0,
+  PCCL_GIN_TYPE_PROXY = 2, // intentially not 1. Must match PCCL_NET_DEVICE_GIN_PROXY for backward compatibility
+  PCCL_GIN_TYPE_GDAKI = 3, // intentially not 2. Must match PCCL_NET_DEVICE_GIN_GDAKI for backward compatibility
+  // Values 16-31 are reserved for PCCL extension backends.
+  PCCLX_GIN_TYPE_TROCE = 16,
+  PCCLX_GIN_TYPE_EIC = 17,
+} pcclGinType_t;
 
 struct pcclDevCommRequirements {
   /* attributes that users should never touch. */
@@ -104,6 +115,12 @@ struct pcclDevCommRequirements {
   int ginTrafficClass;
 
   int worldGinBarrierCount;
+  bool ginStrongSignalsRequired;
+  bool ginVaSignalsRequired;
+  int ginCustomStride;
+  pcclGinType_t ginType; // NONE selects the communicator default.
+  int* ginCustomArray; // World ranks. Each pair must request each other.
+  int ginCustomArrayCount;
 };
 
 #define PCCL_DEV_COMM_REQUIREMENTS_INITIALIZER {                               \
@@ -127,6 +144,12 @@ struct pcclDevCommRequirements {
     0,                                           /* ginQueueDepth */           \
     PCCL_CONFIG_UNDEF_INT,                       /* ginTrafficClass */         \
     0,                                           /* worldGinBarrierCount */    \
+    true,                                        /* ginStrongSignalsRequired */ \
+    true,                                        /* ginVaSignalsRequired */     \
+    1,                                           /* ginCustomStride */         \
+    PCCL_GIN_TYPE_NONE,                          /* ginType */                 \
+    NULL,                                        /* ginCustomArray */          \
+    0,                                           /* ginCustomArrayCount */     \
 }
 
 struct pcclDevResourceRequirements {
@@ -152,15 +175,6 @@ struct pcclTeamRequirements {
   PCCL_VERSION_CODE,                             /* version */       \
 }
 
-typedef enum {
-  PCCL_GIN_TYPE_NONE = 0,
-  PCCL_GIN_TYPE_PROXY = 2, // intentially not 1. Must match PCCL_NET_DEVICE_GIN_PROXY for backward compatibility
-  PCCL_GIN_TYPE_GDAKI = 3, // intentially not 2. Must match PCCL_NET_DEVICE_GIN_GDAKI for backward compatibility
-  // Values 16-31 are reserved for PCCL extension backends.
-  PCCLX_GIN_TYPE_TROCE = 16,
-  PCCLX_GIN_TYPE_EIC = 17,
-} pcclGinType_t;
-
 struct pcclCommProperties {
   /* internal use only */
   size_t size;
@@ -178,6 +192,9 @@ struct pcclCommProperties {
   int nLsaTeams;
   bool hostRmaSupport;
   pcclGinType_t railedGinType;
+  int ginMinStride;
+  pcclGinConnectionType_t ginConnectionType;
+  bool ginSupport[64];
 };
 
 PCCL_EXTERN_C __host__ pcclResult_t pcclCommQueryProperties(pcclComm_t comm, pcclCommProperties_t* props);

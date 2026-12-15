@@ -147,8 +147,6 @@ struct ncclSharedResources {
 
   uint64_t devMemUsed;
   uint64_t pinnedMemUsed;
-
-  struct pcclGinState ginState;
 };
 
 struct ncclBuffRegInfo {
@@ -674,8 +672,7 @@ struct pcclComm {
   struct pcclP2pDmaState p2pDmaState;
   pcclGinConnectionType_t globalGinSupport; // negotiated across all ranks; NONE if no GIN hw
 
-  void* ginContext;       // per-comm GIN plugin instance context
-  int ginPluginIndex;     // index into ginPluginLibs[] in plugin/gin.cc
+  struct pcclGinState ginState;
 
   KernelInfoMonitor* kernelInfoMonitorPtr = NULL;
   uint64_t kernelNum = 0;

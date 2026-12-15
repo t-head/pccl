@@ -994,6 +994,7 @@ ncclResult_t ncclTopoGetLocalGinDevs(ncclComm_t comm, int* localGinDevs, int* lo
       return ncclSuccess;
     }
   }
+  *localGinCount = NCCL_TOPO_MAX_NODES;
   return ncclSuccess;
 }
 

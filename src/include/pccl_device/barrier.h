@@ -37,14 +37,43 @@ struct pcclBarrierSession: pcclBarrierSession_internal<Coop> {
     Coop, pcclTeamTagRail, pcclGin, uint32_t index
   );
 
+  PCCL_DEVICE_INLINE pcclBarrierSession(
+    Coop, pcclTeamTagWorld, pcclGinAllContexts, uint32_t index, bool multimem=false
+  );
+  PCCL_DEVICE_INLINE pcclBarrierSession(
+    Coop, pcclTeamTagRail, pcclGinAllContexts, uint32_t index
+  );
+
   pcclBarrierSession(pcclBarrierSession const&) = delete; // Sessions are not copyable
 
   PCCL_DEVICE_INLINE pcclLsaBarrierSession<Coop>& lsaBarrier();
   PCCL_DEVICE_INLINE pcclGinBarrierSession<Coop>& ginBarrier();
 
-  PCCL_DEVICE_INLINE void sync(Coop, hggc::memory_order, pcclGinFenceLevel);
+  PCCL_DEVICE_INLINE void sync(Coop, hggc::memory_order,
+                               pcclGinFenceLevel = pcclGinFenceLevel::Put | pcclGinFenceLevel::Get);
   PCCL_DEVICE_INLINE pcclResult_t sync(Coop, hggc::memory_order, pcclGinFenceLevel, uint64_t timeoutCycles);
 };
+
+// Free-function hybrid barrier. Wraps session construct + sync + destruct.
+
+template <typename Coop>
+PCCL_DEVICE_INLINE void pcclBarrier(Coop, pcclTeamTagWorld, pcclGin, uint32_t index,
+                                    hggc::memory_order = hggc::memory_order_acq_rel,
+                                    pcclGinFenceLevel = pcclGinFenceLevel::Put | pcclGinFenceLevel::Get,
+                                    bool multimem = false);
+template <typename Coop>
+PCCL_DEVICE_INLINE void pcclBarrier(Coop, pcclTeamTagRail, pcclGin, uint32_t index,
+                                    hggc::memory_order = hggc::memory_order_acq_rel,
+                                    pcclGinFenceLevel = pcclGinFenceLevel::Put | pcclGinFenceLevel::Get);
+template <typename Coop>
+PCCL_DEVICE_INLINE void pcclBarrier(Coop, pcclTeamTagWorld, pcclGinAllContexts, uint32_t index,
+                                    hggc::memory_order = hggc::memory_order_acq_rel,
+                                    pcclGinFenceLevel = pcclGinFenceLevel::Put | pcclGinFenceLevel::Get,
+                                    bool multimem = false);
+template <typename Coop>
+PCCL_DEVICE_INLINE void pcclBarrier(Coop, pcclTeamTagRail, pcclGinAllContexts, uint32_t index,
+                                    hggc::memory_order = hggc::memory_order_acq_rel,
+                                    pcclGinFenceLevel = pcclGinFenceLevel::Put | pcclGinFenceLevel::Get);
 #endif // PCCL_CHECK_HGGCCC
 
 #endif // _PCCL_DEVICE_BARRIER_H_

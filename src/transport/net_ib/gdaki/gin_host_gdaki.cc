@@ -7,6 +7,7 @@
  *************************************************************************/
 
 #include <assert.h>
+#include <limits.h>
 #include "pccl_compat.h"
 #include <stdbool.h>
 #include <stddef.h>
@@ -190,11 +191,12 @@ class GdakiHostGPUMemHandle {
   T *host_buf;
   T *gpu_buf;
 
-  ncclResult_t allocate(unsigned int num_elements) {
+  ncclResult_t allocate(unsigned int num_elements, size_t extraBytes = 0) {
     this->host_buf = (T *)calloc(num_elements, sizeof(T));
     EQCHECK(this->host_buf, nullptr);
 
-    HGGCCHECK(hggcMalloc((void **)&this->gpu_buf, (size_t)num_elements * sizeof(T)));
+    HGGCCHECK(hggcMalloc((void **)&this->gpu_buf, (size_t)num_elements * sizeof(T) + extraBytes));
+    if (extraBytes) HGGCCHECK(hggcMemset(this->gpu_buf + num_elements, 0, extraBytes));
 
     this->num_elements = num_elements;
 
@@ -335,26 +337,20 @@ struct gdaki_exch_info {
   enum ibv_mtu mtu;
 };
 
-static unsigned ibvMtuToBytes(enum ibv_mtu mtu) {
-  switch (mtu) {
-    case IBV_MTU_256:  return 256;
-    case IBV_MTU_512:  return 512;
-    case IBV_MTU_1024: return 1024;
-    case IBV_MTU_2048: return 2048;
-    case IBV_MTU_4096: return 4096;
-    default:           return 0;
+static ncclResult_t gdakiGetPathMtu(enum ibv_mtu local, enum ibv_mtu remote, enum doca_verbs_mtu_size* mtu) {
+  if (local < IBV_MTU_256 || local > IBV_MTU_4096 || remote < IBV_MTU_256 || remote > IBV_MTU_4096) {
+    WARN("Unexpected active MTU value (local %d, remote %d)", local, remote);
+    return ncclInternalError;
   }
-}
-
-static enum doca_verbs_mtu_size ibvMtuToDocaMtu(enum ibv_mtu mtu) {
-  switch (mtu) {
-    case IBV_MTU_256:  return DOCA_VERBS_MTU_SIZE_256_BYTES;
-    case IBV_MTU_512:  return DOCA_VERBS_MTU_SIZE_512_BYTES;
-    case IBV_MTU_1024: return DOCA_VERBS_MTU_SIZE_1K_BYTES;
-    case IBV_MTU_2048: return DOCA_VERBS_MTU_SIZE_2K_BYTES;
-    case IBV_MTU_4096: return DOCA_VERBS_MTU_SIZE_4K_BYTES;
-    default:           return DOCA_VERBS_MTU_SIZE_4K_BYTES;
+  switch (local < remote ? local : remote) {
+    case IBV_MTU_256:  *mtu = DOCA_VERBS_MTU_SIZE_256_BYTES; break;
+    case IBV_MTU_512:  *mtu = DOCA_VERBS_MTU_SIZE_512_BYTES; break;
+    case IBV_MTU_1024: *mtu = DOCA_VERBS_MTU_SIZE_1K_BYTES; break;
+    case IBV_MTU_2048: *mtu = DOCA_VERBS_MTU_SIZE_2K_BYTES; break;
+    case IBV_MTU_4096: *mtu = DOCA_VERBS_MTU_SIZE_4K_BYTES; break;
+    default: return ncclInternalError;
   }
+  return ncclSuccess;
 }
 
 struct gdaki_context {
@@ -369,7 +365,6 @@ struct gdaki_context {
   struct ibv_port_attr port_attr;
   uint8_t port_num;
   int gid_index;
-  enum doca_verbs_mtu_size path_mtu;
 
   uint32_t qp_rq_size;
   uint32_t qp_sq_size;
@@ -446,6 +441,8 @@ static ncclResult_t gdakiConnectQp(struct gdaki_context *ctx, struct doca_gpu_ve
   int max_dest_rd_atomic = ncclParamGinGdakiMaxDestRdAtomic() > 0 ? ncclParamGinGdakiMaxDestRdAtomic() : ctx->ib_dev_attr.max_qp_rd_atom;
   int max_qp_rd_atomic = ncclParamGinGdakiMaxQpRdAtomic() > 0 ? ncclParamGinGdakiMaxQpRdAtomic() : ctx->ib_dev_attr.max_qp_rd_atom;
 
+  enum doca_verbs_mtu_size pathMtu;
+  NCCLCHECK(gdakiGetPathMtu(ctx->port_attr.active_mtu, exch_info->mtu, &pathMtu));
   DOCACHECK(doca_verbs_ah_attr_set_gid(ctx->ah, exch_info->vgid));
   DOCACHECK(doca_verbs_ah_attr_set_dlid(ctx->ah, exch_info->lid));
   DOCACHECK(doca_verbs_qp_attr_create(&verbs_qp_attr));
@@ -454,7 +451,7 @@ static ncclResult_t gdakiConnectQp(struct gdaki_context *ctx, struct doca_gpu_ve
     DOCACHECKGOTO(doca_verbs_qp_attr_set_multi_path(verbs_qp_attr, 1), status,
                   destroy_verbs_qp_attr);
   DOCACHECKGOTO(
-    doca_verbs_qp_attr_set_path_mtu(verbs_qp_attr, ctx->path_mtu),
+    doca_verbs_qp_attr_set_path_mtu(verbs_qp_attr, pathMtu),
     status, destroy_verbs_qp_attr);
   DOCACHECKGOTO(doca_verbs_qp_attr_set_rq_psn(verbs_qp_attr, 0), status, destroy_verbs_qp_attr);
 
@@ -535,17 +532,37 @@ destroy_verbs_qp_attr:
 
 NCCL_PARAM(GinGdakiUseReliableDB, "GDAKI_USE_RELIABLE_DB", 0);
 
-ncclResult_t ncclGinGdakiCreateContext(void *collComm, int nSignals, int nCounters, int nContexts, int queueDepth,
-                                       int trafficClass, void **outGinCtx, ncclNetDeviceHandle_t **outDevHandle) {
+// Keep the device QP array indexed by the original rank, including holes.
+static bool gdakiCollectQps(doca_gpu_verbs_qp_hl** qps, int nranks, doca_gpu_verbs_qp** out) {
+  bool needsProxy = false;
+  for (int i = 0; i < nranks; ++i) {
+    out[i] = qps[i] ? qps[i]->qp_gverbs : nullptr;
+    needsProxy |= out[i] && out[i]->cpu_proxy;
+  }
+  return needsProxy;
+}
+
+ncclResult_t ncclGinGdakiCreateContext(void* collComm, const ncclGinConfig_v15_t* config,
+                                       void** outGinCtx, ncclNetDeviceHandle_t** outDevHandle) {
   ncclResult_t status = ncclSuccess;
-
-  struct ncclGinIbCollComm *cComm = (struct ncclGinIbCollComm *)collComm;
-
+  auto* cComm = static_cast<ncclGinIbCollComm*>(collComm);
   char pciBusId[MAX_PCI_ADDRESS_LEN];
 
   const int rank = cComm->rank;
   const int nranks = cComm->nranks;
-  const int ncontexts = nContexts;
+  const int ncontexts = config->nContexts;
+  const int nCounters = config->nCounters;
+  const int nSignals = config->nSignals;
+  const int queueDepth = config->queueDepth;
+  const int trafficClass = config->trafficClass;
+  const int* peers = config->peerArray;
+  const int peerCount = config->peerArrayCount;
+  if (nranks <= 0 || ncontexts <= 0 || ncontexts > INT_MAX / 2 / nranks ||
+      nSignals < 0 || nSignals > INT_MAX / ncontexts || nCounters < 0 || nCounters > INT_MAX / ncontexts)
+    return ncclInvalidArgument;
+  const bool needCompanion = nCounters > 0;
+  const int connectedQps = ncontexts * peerCount;
+  auto qpIndex = [=](int i) { return peers[i % peerCount] + (i / peerCount) * nranks; };
   const int nqps_per_rank = ncontexts;
   const int nqps_for_comm = nqps_per_rank * nranks;  // Number of QPs for communication
   const int ncompanion_qps = nqps_for_comm * 2;      // Number of companion QPs for communication
@@ -582,9 +599,14 @@ ncclResult_t ncclGinGdakiCreateContext(void *collComm, int nSignals, int nCounte
   const int ib_tc = (ncclParamIbTc() != -1) ? ncclParamIbTc() : (trafficClass != NCCL_NET_TRAFFIC_CLASS_UNDEF) ? trafficClass : 0;
   int ib_gid_index = 0;
 
+  const size_t contextsSize = sizeof(ncclGinGdakiGPUContext) * ncontexts;
+  const size_t getStateSize = sizeof(pcclGinGdakiGetState) * nranks;
   NCCLCHECKGOTO(cComm->getProperties(cComm->dev, &props), status, out);
-
-  NCCLCHECKGOTO(gin_gdaki_gpu_ctx_hd_mhandle->allocate(ncontexts), status, out);
+  if (contextsSize + getStateSize * ncontexts > UINT32_MAX) {
+    status = ncclInvalidArgument;
+    goto out;
+  }
+  NCCLCHECKGOTO(gin_gdaki_gpu_ctx_hd_mhandle->allocate(ncontexts, getStateSize * ncontexts), status, out);
   NCCLCHECKGOTO(counters_table->allocate(num_counters * ncontexts, nranks), status, out);
   NCCLCHECKGOTO(signals_table->allocate(num_signals * ncontexts, nranks), status, out);
 
@@ -594,18 +616,21 @@ ncclResult_t ncclGinGdakiCreateContext(void *collComm, int nSignals, int nCounte
   devHandle = (ncclNetDeviceHandle_t *)calloc(1, sizeof(*devHandle));
   EQCHECKGOTO(devHandle, nullptr, status, out);
 
-  gdaki_ctx->gqp_groups = (struct doca_gpu_verbs_qp_group_hl **)calloc(
-    nqps_for_comm, sizeof(*gdaki_ctx->gqp_groups));
-  EQCHECKGOTO(gdaki_ctx->gqp_groups, nullptr, status, out);
+  if (needCompanion) {
+    gdaki_ctx->gqp_groups = (struct doca_gpu_verbs_qp_group_hl **)calloc(
+      nqps_for_comm, sizeof(*gdaki_ctx->gqp_groups));
+    EQCHECKGOTO(gdaki_ctx->gqp_groups, nullptr, status, out);
+  }
 
   // Main QP
   gdaki_ctx->gqps = (struct doca_gpu_verbs_qp_hl **)calloc(nqps, sizeof(*gdaki_ctx->gqps));
   EQCHECKGOTO(gdaki_ctx->gqps, nullptr, status, out);
 
-  // Companion QP
-  gdaki_ctx->companion_gqps =
-    (struct doca_gpu_verbs_qp_hl **)calloc(ncompanion_qps, sizeof(*gdaki_ctx->companion_gqps));
-  EQCHECKGOTO(gdaki_ctx->companion_gqps, nullptr, status, out);
+  if (needCompanion) {
+    gdaki_ctx->companion_gqps =
+      (struct doca_gpu_verbs_qp_hl **)calloc(ncompanion_qps, sizeof(*gdaki_ctx->companion_gqps));
+    EQCHECKGOTO(gdaki_ctx->companion_gqps, nullptr, status, out);
+  }
 
   local_exch_info = (struct gdaki_exch_info *)calloc(nranks, sizeof(*local_exch_info));
   EQCHECKGOTO(local_exch_info, nullptr, status, out);
@@ -671,9 +696,12 @@ ncclResult_t ncclGinGdakiCreateContext(void *collComm, int nSignals, int nCounte
   else
     qp_init_attr.send_dbr_mode_ext = DOCA_GPUNETIO_VERBS_SEND_DBR_MODE_EXT_VALID_DBR;
 
-  for (int qp_idx = 0; qp_idx < nqps_for_comm; qp_idx++) {
+  for (int i = 0; i < connectedQps; ++i) {
+    const int qp_idx = qpIndex(i);
 retry_create_qp_group_hl:
-    doca_error_t docaStatus = doca_gpu_verbs_create_qp_group_hl(&qp_init_attr, &gdaki_ctx->gqp_groups[qp_idx]);
+    doca_error_t docaStatus = needCompanion
+      ? doca_gpu_verbs_create_qp_group_hl(&qp_init_attr, &gdaki_ctx->gqp_groups[qp_idx])
+      : doca_gpu_verbs_create_qp_hl(&qp_init_attr, &gdaki_ctx->gqps[qp_idx]);
     if (docaStatus != DOCA_SUCCESS) {
       if (qp_init_attr.send_dbr_mode_ext == DOCA_GPUNETIO_VERBS_SEND_DBR_MODE_EXT_NO_DBR_HW) {
         qp_init_attr.send_dbr_mode_ext = DOCA_GPUNETIO_VERBS_SEND_DBR_MODE_EXT_NO_DBR_SW_EMULATED;
@@ -691,6 +719,7 @@ retry_create_qp_group_hl:
       goto out;
     }
 
+    if (!needCompanion) continue;
     gdaki_ctx->gqps[qp_idx] = &gdaki_ctx->gqp_groups[qp_idx]->qp_main;
     gdaki_ctx->companion_gqps[qp_idx] = &gdaki_ctx->gqp_groups[qp_idx]->qp_companion;
 
@@ -707,13 +736,15 @@ retry_create_qp_group_hl:
 
   qp_init_attr.send_dbr_mode_ext = DOCA_GPUNETIO_VERBS_SEND_DBR_MODE_EXT_VALID_DBR;
   for (int qp_idx = nqps_for_comm; qp_idx < nqps; qp_idx++) {
+    if (!gdaki_ctx->gqps[rank]) break;
     DOCACHECKGOTO(doca_gpu_verbs_create_qp_hl(&qp_init_attr, &gdaki_ctx->gqps[qp_idx]),
                   status, out);
     INFO(NCCL_NET, "[%d] Created a self-loop peer QP: qp_idx=%d, qpn=%#x", rank, qp_idx,
          doca_verbs_qp_get_qpn(gdaki_ctx->gqps[qp_idx]->qp));
   }
 
-  for (int qp_idx = nqps_for_comm; qp_idx < ncompanion_qps; qp_idx++) {
+  for (int i = 0; needCompanion && i < connectedQps; ++i) {
+    const int qp_idx = nqps_for_comm + qpIndex(i);
     DOCACHECKGOTO(
       doca_gpu_verbs_create_qp_hl(&qp_init_attr, &gdaki_ctx->companion_gqps[qp_idx]),
       status, out);
@@ -723,7 +754,8 @@ retry_create_qp_group_hl:
 
   for (int ctx_idx = 0; ctx_idx < ncontexts; ctx_idx++) {
     // Prepare information for exchange with peers
-    for (int rank_idx = 0; rank_idx < nranks; rank_idx++) {
+    for (int i = 0; i < peerCount; ++i) {
+      int rank_idx = peers[i];
       int qp_idx = rank_idx + ctx_idx * nranks;
       gdakiFillExchInfo(&local_exch_info[rank_idx], gdaki_ctx, gdaki_ctx->gqps[qp_idx]);
     }
@@ -732,21 +764,10 @@ retry_create_qp_group_hl:
     NCCLCHECKGOTO(
       cComm->allToAll(cComm, local_exch_info, &remote_exch_info[ctx_idx * nranks], sizeof(struct gdaki_exch_info)),
       status, out);
-
-    // On the first context exchange, compute the global minimum MTU across all ranks.
-    if (ctx_idx == 0) {
-      enum ibv_mtu min_mtu = gdaki_ctx->port_attr.active_mtu;
-      for (int i = 0; i < nranks; i++) {
-        if (remote_exch_info[i].mtu < min_mtu)
-          min_mtu = remote_exch_info[i].mtu;
-      }
-      gdaki_ctx->path_mtu = ibvMtuToDocaMtu(min_mtu);
-      INFO(NCCL_INIT, "GDAKI path MTU: rank=%d local=%u bytes, global_min=%u bytes",
-           rank, ibvMtuToBytes(gdaki_ctx->port_attr.active_mtu), ibvMtuToBytes(min_mtu));
-    }
   }
 
-  for (int rank_idx = 0; rank_idx < nranks; rank_idx++) {
+  for (int i = 0; i < peerCount; ++i) {
+    const int rank_idx = peers[i];
     if (rank_idx == rank) continue;
     for (int ctx_idx = 0; ctx_idx < ncontexts; ctx_idx++) {
       int qp_idx = rank_idx + ctx_idx * nranks;
@@ -764,6 +785,7 @@ retry_create_qp_group_hl:
 
   for (int ctx_idx = 0; ctx_idx < ncontexts; ctx_idx++) {
     int qp_idx = rank + ctx_idx * nranks;
+    if (!gdaki_ctx->gqps[qp_idx]) continue;
     struct gdaki_exch_info exch_info;
     gdakiFillExchInfo(&exch_info, gdaki_ctx, gdaki_ctx->gqps[nqps_for_comm + ctx_idx]);
     NCCLCHECKGOTO(gdakiConnectQp(gdaki_ctx, gdaki_ctx->gqps[qp_idx], &exch_info, false), status, out);
@@ -773,6 +795,7 @@ retry_create_qp_group_hl:
 
   for (int qp_idx = 0; qp_idx < nqps_per_rank; qp_idx++) {
     int peer_qp_idx = nqps_for_comm + qp_idx;
+    if (!gdaki_ctx->gqps[peer_qp_idx]) continue;
     struct gdaki_exch_info exch_info;
     gdakiFillExchInfo(&exch_info, gdaki_ctx, gdaki_ctx->gqps[qp_idx * nranks + rank]);
     NCCLCHECKGOTO(gdakiConnectQp(gdaki_ctx, gdaki_ctx->gqps[peer_qp_idx], &exch_info, false),
@@ -781,7 +804,8 @@ retry_create_qp_group_hl:
          peer_qp_idx, doca_verbs_qp_get_qpn(gdaki_ctx->gqps[peer_qp_idx]->qp), exch_info.qpn);
   }
 
-  for (int qp_idx = 0; qp_idx < nqps_for_comm; qp_idx++) {
+  for (int i = 0; needCompanion && i < connectedQps; ++i) {
+    const int qp_idx = qpIndex(i);
     int peer_qp_idx = nqps_for_comm + qp_idx;
     struct gdaki_exch_info exch_info;
     gdakiFillExchInfo(&exch_info, gdaki_ctx, gdaki_ctx->companion_gqps[peer_qp_idx]);
@@ -816,21 +840,17 @@ retry_create_qp_group_hl:
       &gin_gdaki_gpu_ctx_hd_mhandle->host_buf[ctx_idx];
 
     unsigned int buffer_start = 0;
-    for (int qp_idx = 0; qp_idx < nranks; qp_idx++) {
-      gverbs_qps[qp_idx] = gdaki_ctx->gqps[(ctx_idx * nranks) + qp_idx]->qp_gverbs;
-      need_cpu_proxy |= (gverbs_qps[qp_idx]->cpu_proxy);
-    }
+    need_cpu_proxy |= gdakiCollectQps(gdaki_ctx->gqps + ctx_idx * nranks, nranks, gverbs_qps);
     DOCACHECKGOTO(doca_gpu_verbs_export_multi_qps_dev(gdaki_ctx->gdev, gverbs_qps, nranks,
                                                       &gin_gdaki_gpu_ctx->gdqp),
                   status, out);
 
-    for (int qp_idx = 0; qp_idx < nranks; qp_idx++) {
-      gverbs_qps[qp_idx] = gdaki_ctx->companion_gqps[(ctx_idx * nranks) + qp_idx]->qp_gverbs;
-      need_cpu_proxy |= (gverbs_qps[qp_idx]->cpu_proxy);
+    if (needCompanion) {
+      need_cpu_proxy |= gdakiCollectQps(gdaki_ctx->companion_gqps + ctx_idx * nranks, nranks, gverbs_qps);
+      DOCACHECKGOTO(doca_gpu_verbs_export_multi_qps_dev(gdaki_ctx->gdev, gverbs_qps, nranks,
+                                                        &gin_gdaki_gpu_ctx->companion_gdqp),
+                    status, out);
     }
-    DOCACHECKGOTO(doca_gpu_verbs_export_multi_qps_dev(gdaki_ctx->gdev, gverbs_qps, nranks,
-                                                      &gin_gdaki_gpu_ctx->companion_gdqp),
-                  status, out);
 
     if (nCounters) {
       NCCLCHECKGOTO(counters_table->allocate_elements(num_counters, &buffer_start), status, out);
@@ -847,6 +867,7 @@ retry_create_qp_group_hl:
       gin_gdaki_gpu_ctx->signals_table.offset = buffer_start;
     }
     gin_gdaki_gpu_ctx->sink_buffer_lkey = htobe32(sink_buffer_mr->lkey);
+    gin_gdaki_gpu_ctx->getStateOffset = contextsSize + ctx_idx * getStateSize;
   }
 
   NCCLCHECKGOTO(gin_gdaki_gpu_ctx_hd_mhandle->copy_h_to_d(), status, out);
@@ -874,21 +895,17 @@ out:
     if (gdaki_ctx) {
       // Clean up any allocated GPU memory. gverbs_qps may be NULL on cleanup
       // paths that fail before its calloc; guard the array accesses.
-      if (gdaki_ctx->gin_gdaki_gpu_ctx_hd_mhandle && gverbs_qps) {
+      if (gin_gdaki_gpu_ctx_hd_mhandle->host_buf && gverbs_qps) {
         for (int ctx_idx = 0; ctx_idx < ncontexts; ctx_idx++) {
           struct ncclGinGdakiGPUContext *gin_gdaki_gpu_ctx =
-            &gdaki_ctx->gin_gdaki_gpu_ctx_hd_mhandle->host_buf[ctx_idx];
+            &gin_gdaki_gpu_ctx_hd_mhandle->host_buf[ctx_idx];
           if (gin_gdaki_gpu_ctx->gdqp) {
-            for (int qp_idx = 0; qp_idx < nranks; qp_idx++) {
-              gverbs_qps[qp_idx] = gdaki_ctx->gqps[(ctx_idx * nranks) + qp_idx]->qp_gverbs;
-            }
+            gdakiCollectQps(gdaki_ctx->gqps + ctx_idx * nranks, nranks, gverbs_qps);
             doca_gpu_verbs_unexport_multi_qps_dev(gdaki_ctx->gdev, gverbs_qps, nranks, gin_gdaki_gpu_ctx->gdqp);
             gin_gdaki_gpu_ctx->gdqp = nullptr;
           }
           if (gin_gdaki_gpu_ctx->companion_gdqp) {
-            for (int qp_idx = 0; qp_idx < nranks; qp_idx++) {
-              gverbs_qps[qp_idx] = gdaki_ctx->companion_gqps[(ctx_idx * nranks) + qp_idx]->qp_gverbs;
-            }
+            gdakiCollectQps(gdaki_ctx->companion_gqps + ctx_idx * nranks, nranks, gverbs_qps);
             doca_gpu_verbs_unexport_multi_qps_dev(gdaki_ctx->gdev, gverbs_qps, nranks, gin_gdaki_gpu_ctx->companion_gdqp);
             gin_gdaki_gpu_ctx->companion_gdqp = nullptr;
           }
@@ -904,7 +921,7 @@ out:
         }
       }
       if (gdaki_ctx->gqps) {
-        for (int qp_idx = nqps_for_comm; qp_idx < nqps; qp_idx++) {
+        for (int qp_idx = needCompanion ? nqps_for_comm : 0; qp_idx < nqps; qp_idx++) {
           if (gdaki_ctx->gqps[qp_idx]) {
             doca_gpu_verbs_destroy_qp_hl(gdaki_ctx->gqps[qp_idx]);
             gdaki_ctx->gqps[qp_idx] = nullptr;
@@ -978,9 +995,7 @@ ncclResult_t ncclGinGdakiDestroyContext(void *ginCtx) {
         struct ncclGinGdakiGPUContext *gin_gdaki_gpu_ctx =
           &gdaki_ctx->gin_gdaki_gpu_ctx_hd_mhandle->host_buf[ctx_idx];
         if (gin_gdaki_gpu_ctx->gdqp) {
-          for (int qp_idx = 0; qp_idx < nranks; qp_idx++) {
-            gverbs_qps[qp_idx] = gdaki_ctx->gqps[(ctx_idx * nranks) + qp_idx]->qp_gverbs;
-          }
+          gdakiCollectQps(gdaki_ctx->gqps + ctx_idx * nranks, nranks, gverbs_qps);
           doca_error_t docaStatus = doca_gpu_verbs_unexport_multi_qps_dev(
             gdaki_ctx->gdev, gverbs_qps, nranks, gin_gdaki_gpu_ctx->gdqp);
           if (docaStatus != DOCA_SUCCESS) {
@@ -991,9 +1006,7 @@ ncclResult_t ncclGinGdakiDestroyContext(void *ginCtx) {
           }
         }
         if (gin_gdaki_gpu_ctx->companion_gdqp) {
-          for (int qp_idx = 0; qp_idx < nranks; qp_idx++) {
-            gverbs_qps[qp_idx] = gdaki_ctx->companion_gqps[(ctx_idx * nranks) + qp_idx]->qp_gverbs;
-          }
+          gdakiCollectQps(gdaki_ctx->companion_gqps + ctx_idx * nranks, nranks, gverbs_qps);
           doca_error_t docaStatus = doca_gpu_verbs_unexport_multi_qps_dev(
             gdaki_ctx->gdev, gverbs_qps, nranks, gin_gdaki_gpu_ctx->companion_gdqp);
           if (docaStatus != DOCA_SUCCESS) {
@@ -1013,17 +1026,18 @@ ncclResult_t ncclGinGdakiDestroyContext(void *ginCtx) {
     delete gdaki_ctx->gin_gdaki_gpu_ctx_hd_mhandle;
   }
 
-  for (int qp_idx = 0; qp_idx < nqps_for_comm; qp_idx++) {
-    DOCACHECK(doca_gpu_verbs_destroy_qp_group_hl(gdaki_ctx->gqp_groups[qp_idx]));
-    gdaki_ctx->gqp_groups[qp_idx] = nullptr;
+  if (gdaki_ctx->gqp_groups) {
+    for (int i = 0; i < nqps_for_comm; ++i) {
+      if (gdaki_ctx->gqp_groups[i]) DOCACHECK(doca_gpu_verbs_destroy_qp_group_hl(gdaki_ctx->gqp_groups[i]));
+    }
   }
-  for (int qp_idx = nqps_for_comm; qp_idx < nqps; qp_idx++) {
-    DOCACHECK(doca_gpu_verbs_destroy_qp_hl(gdaki_ctx->gqps[qp_idx]));
-    gdaki_ctx->gqps[qp_idx] = nullptr;
+  for (int i = gdaki_ctx->gqp_groups ? nqps_for_comm : 0; i < nqps; ++i) {
+    if (gdaki_ctx->gqps[i]) DOCACHECK(doca_gpu_verbs_destroy_qp_hl(gdaki_ctx->gqps[i]));
   }
-  for (int qp_idx = nqps_for_comm; qp_idx < ncompanion_qps; qp_idx++) {
-    DOCACHECK(doca_gpu_verbs_destroy_qp_hl(gdaki_ctx->companion_gqps[qp_idx]));
-    gdaki_ctx->companion_gqps[qp_idx] = nullptr;
+  if (gdaki_ctx->companion_gqps) {
+    for (int i = nqps_for_comm; i < ncompanion_qps; ++i) {
+      if (gdaki_ctx->companion_gqps[i]) DOCACHECK(doca_gpu_verbs_destroy_qp_hl(gdaki_ctx->companion_gqps[i]));
+    }
   }
 
   if (gdaki_ctx->gqp_groups) free(gdaki_ctx->gqp_groups);
@@ -1154,12 +1168,14 @@ ncclResult_t ncclGinGdakiProgress(void *ctx) {
   while (has_progressed) {
     has_progressed = false;
     for (int qpIdx = 0; qpIdx < nqpsForComm; qpIdx++) {
+      if (!gdakiCtx->gqps[qpIdx]) continue;
       struct doca_gpu_verbs_qp *qp = gdakiCtx->gqps[qpIdx]->qp_gverbs;
       if (qp->cpu_proxy) {
         DOCACHECK(doca_gpu_verbs_cpu_proxy_progress(qp, &progressed));
         has_progressed |= progressed;
       }
 
+      if (!gdakiCtx->companion_gqps) continue;
       qp = gdakiCtx->companion_gqps[qpIdx]->qp_gverbs;
       if (qp->cpu_proxy) {
         DOCACHECK(doca_gpu_verbs_cpu_proxy_progress(qp, &progressed));
@@ -1187,12 +1203,14 @@ ncclResult_t ncclGinGdakiQueryLastError(void *ginCtx, bool *hasError) {
   gdakiCtx->last_error_query_time = now;
 
   for (int qpIdx = 0; qpIdx < nqpsForComm; qpIdx++) {
+    if (!gdakiCtx->gqps[qpIdx]) continue;
     struct doca_gpu_verbs_qp *qp = gdakiCtx->gqps[qpIdx]->qp_gverbs;
     struct doca_gpu_verbs_qp_error_info errorInfo;
     DOCACHECK(doca_gpu_verbs_query_last_error(qp, &errorInfo));
     hasError_ |= errorInfo.has_error;
     if (hasError_) break;
 
+    if (!gdakiCtx->companion_gqps) continue;
     qp = gdakiCtx->companion_gqps[qpIdx]->qp_gverbs;
     DOCACHECK(doca_gpu_verbs_query_last_error(qp, &errorInfo));
     hasError_ |= errorInfo.has_error;

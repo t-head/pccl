@@ -17,6 +17,7 @@
 #if !defined(PCCL_OS_WINDOWS)
 #include "pccl_device/impl/gin__funcs.h"
 #include "pccl_device/impl/gin_barrier__funcs.h"
+#include "pccl_device/impl/gin_flow__funcs.h"
 #endif
 #include "pccl_device/impl/ptr__funcs.h"
 #include "pccl_device/impl/reduce_copy__funcs.h"
@@ -34,6 +35,9 @@
 #include "pccl_device/impl/core__types.h"
 #include "pccl_device/impl/ll_a2a__types.h"
 #include "pccl_device/impl/barrier__types.h"
+#if !defined(PCCL_OS_WINDOWS)
+#include "pccl_device/impl/gin_flow__types.h"
+#endif
 #include "pccl_device/impl/ptr__types.h"
 #include "pccl_device/impl/reduce_copy__types.h"
 #include "pccl_device/kernel_dispatch.h"

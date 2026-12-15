@@ -35,7 +35,7 @@
 
 struct pcclGinGdakiRequest {
   int peer;
-  doca_gpu_dev_verbs_ticket_t docaTicket;
+  uint64_t sqReserved;
 };
 static_assert(sizeof(pcclGinGdakiRequest) <= sizeof(pcclGinRequest_t),
               "pcclGinGdakiRequest must fit in pcclGinRequest_t");
@@ -77,6 +77,10 @@ PCCL_DEVICE_INLINE static void putGroupThreadBeginMode(
 PCCL_DEVICE_INLINE static void putGroupThreadBegin(
     pcclGinCtx ctx, int peer, uint32_t count, PutGroupThread* group) {
   switch ((pcclGinResourceSharingMode)ctx.resourceSharingMode) {
+    case PCCL_GIN_RESOURCE_SHARING_THREAD:
+      putGroupThreadBeginMode<DOCA_GPUNETIO_VERBS_RESOURCE_SHARING_MODE_EXCLUSIVE>(
+        ctx, peer, count, group);
+      break;
     case PCCL_GIN_RESOURCE_SHARING_CTA:
       putGroupThreadBeginMode<DOCA_GPUNETIO_VERBS_RESOURCE_SHARING_MODE_CTA>(
         ctx, peer, count, group);
@@ -125,6 +129,10 @@ PCCL_DEVICE_INLINE static void putGroupThreadCommit(
     doca_gpu_dev_verbs_fence_release<DOCA_GPUNETIO_VERBS_SYNC_SCOPE_SYS>();
 
   switch ((pcclGinResourceSharingMode)ctx.resourceSharingMode) {
+    case PCCL_GIN_RESOURCE_SHARING_THREAD:
+      putGroupThreadCommitMode<DOCA_GPUNETIO_VERBS_RESOURCE_SHARING_MODE_EXCLUSIVE>(
+        group, outTicket);
+      break;
     case PCCL_GIN_RESOURCE_SHARING_CTA:
       putGroupThreadCommitMode<DOCA_GPUNETIO_VERBS_RESOURCE_SHARING_MODE_CTA>(
         group, outTicket);
@@ -237,6 +245,13 @@ PCCL_DEVICE_INLINE static void putImpl(pcclGinCtx ctx, Coop coop, int peer, bool
                                               hggc::thread_scope required, hggc::thread_scope given,
                                               uint32_t optFlags) {
   switch ((pcclGinResourceSharingMode)ctx.resourceSharingMode) {
+    case PCCL_GIN_RESOURCE_SHARING_THREAD:
+      putImplMode<DOCA_GPUNETIO_VERBS_RESOURCE_SHARING_MODE_EXCLUSIVE>(
+        ctx, coop, peer, hasWins, dstWin, dstOff, srcWin, srcOff, bytes,
+        hasSignal, signalOffset, signalKey, signalOp, signalOpArg,
+        hasCounter, counterId, hasDescriptor, descriptor,
+        required, given, optFlags);
+      break;
     case PCCL_GIN_RESOURCE_SHARING_CTA:
       putImplMode<DOCA_GPUNETIO_VERBS_RESOURCE_SHARING_MODE_CTA>(
         ctx, coop, peer, hasWins, dstWin, dstOff, srcWin, srcOff, bytes,
@@ -317,6 +332,12 @@ PCCL_DEVICE_INLINE static void putValueImpl(pcclGinCtx ctx, Coop coop, int peer,
                                       hggc::thread_scope required, hggc::thread_scope given,
                                       uint32_t optFlags) {
   switch ((pcclGinResourceSharingMode)ctx.resourceSharingMode) {
+    case PCCL_GIN_RESOURCE_SHARING_THREAD:
+      putValueImplMode<DOCA_GPUNETIO_VERBS_RESOURCE_SHARING_MODE_EXCLUSIVE>(
+        ctx, coop, peer, dstWin, dstOff, srcData,
+        hasSignal, signalOffset, signalKey, signalOp, signalOpArg,
+        hasDescriptor, descriptor, required, given, optFlags);
+      break;
     case PCCL_GIN_RESOURCE_SHARING_CTA:
       putValueImplMode<DOCA_GPUNETIO_VERBS_RESOURCE_SHARING_MODE_CTA>(
         ctx, coop, peer, dstWin, dstOff, srcData,
@@ -332,12 +353,28 @@ PCCL_DEVICE_INLINE static void putValueImpl(pcclGinCtx ctx, Coop coop, int peer,
   }
 }
 
+PCCL_DEVICE_INLINE pcclGinGdakiGetState* getState(pcclGinCtx ctx, const pcclGinGdakiGPUContext* gdaki, int peer) {
+  if (!ctx.ginExtendedContext) return nullptr;
+  uint32_t offset = pccl::utility::loadConst(&gdaki->getStateOffset);
+  if (!offset) return nullptr;
+  return reinterpret_cast<pcclGinGdakiGetState*>(static_cast<char*>(ctx.handle) + offset) + peer;
+}
+
 } // namespace gdaki
 } // namespace gin
 } // namespace pccl
 
 template <>
 struct pcclGinApi_Get<PCCL_NET_DEVICE_GIN_GDAKI> {
+  template <doca_gpu_dev_verbs_resource_sharing_mode mode>
+  PCCL_DEVICE_INLINE static void get(doca_gpu_dev_verbs_qp* qp, doca_gpu_dev_verbs_addr remote,
+                                     doca_gpu_dev_verbs_addr local, size_t bytes, uint32_t optFlags,
+                                     pcclGinGdakiGetState* state) {
+    doca_gpu_dev_verbs_ticket_t ticket;
+    doca_gpu_dev_verbs_get<mode>(qp, remote, local, bytes, {}, &ticket, optFlags);
+    if (state) doca_gpu_dev_verbs_atomic_max<uint64_t, mode>(&state->issued, ticket + 1);
+  }
+
   template <typename Coop>
   PCCL_DEVICE_INLINE static void call(pcclGinCtx ctx, Coop coop, int peer, pcclGinWindow_t remoteWin, size_t remoteOff,
                                       pcclGinWindow_t localWin, size_t localOff, size_t bytes,
@@ -355,11 +392,19 @@ struct pcclGinApi_Get<PCCL_NET_DEVICE_GIN_GDAKI> {
       raddr.key = loadConst(loadConst(&remoteMh->rkeys) + peer);
       laddr.addr = localOff;
       laddr.key = loadConst(&localMh->lkey);
-      doca_gpu_dev_verbs_addr uninitialized_daddr{};
-      doca_gpu_dev_verbs_ticket_t unused_out_ticket;
       uint32_t codeOpt = pccl::gin::gdaki::docaOptFlagsFromGinOptFlags(optFlags);
-      doca_gpu_dev_verbs_get(
-          qp, raddr, laddr, bytes, uninitialized_daddr, &unused_out_ticket, codeOpt);
+      auto* state = pccl::gin::gdaki::getState(ctx, gdaki, peer);
+      switch (ctx.resourceSharingMode) {
+        case PCCL_GIN_RESOURCE_SHARING_THREAD:
+          get<DOCA_GPUNETIO_VERBS_RESOURCE_SHARING_MODE_EXCLUSIVE>(qp, raddr, laddr, bytes, codeOpt, state);
+          break;
+        case PCCL_GIN_RESOURCE_SHARING_CTA:
+          get<DOCA_GPUNETIO_VERBS_RESOURCE_SHARING_MODE_CTA>(qp, raddr, laddr, bytes, codeOpt, state);
+          break;
+        default:
+          get<DOCA_GPUNETIO_VERBS_RESOURCE_SHARING_MODE_GPU>(qp, raddr, laddr, bytes, codeOpt, state);
+          break;
+      }
     }
     coop.sync();
   }
@@ -367,41 +412,91 @@ struct pcclGinApi_Get<PCCL_NET_DEVICE_GIN_GDAKI> {
 
 template <>
 struct pcclGinApi_FlushAsync<PCCL_NET_DEVICE_GIN_GDAKI> {
-  PCCL_DEVICE_INLINE static void call(pcclGinCtx ctx, int peer, pcclGinRequest_t* outRequest, uint32_t optFlags) {
+  template <doca_gpu_dev_verbs_resource_sharing_mode mode>
+  PCCL_DEVICE_INLINE static void flushAsync(pcclGinCtx ctx, int peer, pcclGinRequest_t* outRequest) {
     using pccl::utility::loadConst;
     pcclGinGdakiRequest* req = reinterpret_cast<pcclGinGdakiRequest*>(outRequest);
     req->peer = peer;
     pcclGinGdakiGPUContext* gdaki = &((struct pcclGinGdakiGPUContext*)ctx.handle)[ctx.contextId];
     doca_gpu_dev_verbs_qp* qp = loadConst(&gdaki->gdqp) + peer;
-    doca_gpu_dev_verbs_addr daddr;
-    daddr.addr = 0;
-    daddr.key = loadConst(&gdaki->sink_buffer_lkey);
-    doca_gpu_dev_verbs_mcst<
-        DOCA_GPUNETIO_VERBS_RESOURCE_SHARING_MODE_GPU,
-        DOCA_GPUNETIO_VERBS_NIC_HANDLER_AUTO>(
-        qp, daddr, &req->docaTicket);
+    auto* state = pccl::gin::gdaki::getState(ctx, gdaki, peer);
+    // A completion alone does not guarantee visibility of prior GET payloads.
+    // A legacy context has no per-peer state and always needs the dump.
+    if (!state || doca_gpu_dev_verbs_atomic_read<uint64_t, mode>(&state->issued) >
+                  doca_gpu_dev_verbs_atomic_read<uint64_t, mode>(&state->visible)) {
+      doca_gpu_dev_verbs_addr daddr;
+      daddr.addr = 0;
+      daddr.key = loadConst(&gdaki->sink_buffer_lkey);
+      doca_gpu_dev_verbs_ticket_t ticket;
+      doca_gpu_dev_verbs_mcst<mode, DOCA_GPUNETIO_VERBS_NIC_HANDLER_AUTO>(qp, daddr, &ticket);
+      req->sqReserved = ticket + 1;
+      if (state) doca_gpu_dev_verbs_atomic_max<uint64_t, mode>(&state->visible, ticket + 1);
+    } else {
+      req->sqReserved = doca_gpu_dev_verbs_atomic_read<uint64_t, mode>(&qp->sq_rsvd_index);
+    }
+  }
+
+  PCCL_DEVICE_INLINE static void call(pcclGinCtx ctx, int peer, pcclGinRequest_t* outRequest, uint32_t optFlags) {
+    switch (ctx.resourceSharingMode) {
+      case PCCL_GIN_RESOURCE_SHARING_THREAD:
+        return flushAsync<DOCA_GPUNETIO_VERBS_RESOURCE_SHARING_MODE_EXCLUSIVE>(ctx, peer, outRequest);
+      case PCCL_GIN_RESOURCE_SHARING_CTA:
+        return flushAsync<DOCA_GPUNETIO_VERBS_RESOURCE_SHARING_MODE_CTA>(ctx, peer, outRequest);
+      default:
+        return flushAsync<DOCA_GPUNETIO_VERBS_RESOURCE_SHARING_MODE_GPU>(ctx, peer, outRequest);
+    }
   }
 };
 
 template <>
 struct pcclGinApi_Wait<PCCL_NET_DEVICE_GIN_GDAKI> {
-  PCCL_DEVICE_INLINE static void call(pcclGinCtx ctx, pcclGinRequest_t& request, bool hasDescriptor,
-                                      pcclGinDescriptorSmem* descriptor, hggc::memory_order ord, uint32_t* abortFlag) {
-    (void)ord; // Ignore. DOCA already guarantees memory_order_acquire
-    using pccl::utility::loadConst;
-    using pccl::utility::testAbort;
-    pcclGinGdakiRequest& req = reinterpret_cast<pcclGinGdakiRequest&>(request);
-    pcclGinGdakiGPUContext* gdaki = &((struct pcclGinGdakiGPUContext*)ctx.handle)[ctx.contextId];
-    doca_gpu_dev_verbs_qp* qp = loadConst(&gdaki->gdqp) + req.peer;
-    if (abortFlag) {
-      uint32_t steps = 0;
-      int status = EBUSY;
-      while (status != 0 && !testAbort(abortFlag, steps)) {
-        status = doca_gpu_dev_verbs_poll_one_cq_at(&qp->cq_sq, req.docaTicket);
-      }
+  template <bool Timed, doca_gpu_dev_verbs_resource_sharing_mode mode>
+  PCCL_DEVICE_INLINE static pcclResult_t waitMode(pcclGinCtx ctx, pcclGinRequest_t& request, hggc::memory_order ord,
+                                              uint32_t* abortFlag, uint64_t start, uint64_t timeoutCycles) {
+    auto& req = reinterpret_cast<pcclGinGdakiRequest&>(request);
+    if (!req.sqReserved) return pcclSuccess;
+    auto* gdaki = &static_cast<pcclGinGdakiGPUContext*>(ctx.handle)[ctx.contextId];
+    doca_gpu_dev_verbs_qp* qp = pccl::utility::loadConst(&gdaki->gdqp) + req.peer;
+    uint64_t ticket = req.sqReserved - 1;
+    if (!Timed && !abortFlag) {
+      doca_gpu_dev_verbs_wait<mode>(qp, ticket);
     } else {
-      doca_gpu_dev_verbs_wait(qp, req.docaTicket);
+      uint32_t steps = 0;
+#pragma unroll 1
+      while (doca_gpu_dev_verbs_poll_one_cq_at<mode>(&qp->cq_sq, ticket) != 0) {
+        if (Timed && clock64() - start >= timeoutCycles) return pcclTimeout;
+        if (pccl::utility::testAbort(abortFlag, steps)) break;
+      }
     }
+    hggc::atomic_thread_fence(ord, hggc::thread_scope_system);
+    return pcclSuccess;
+  }
+
+  template <bool Timed>
+  PCCL_DEVICE_INLINE static pcclResult_t wait(pcclGinCtx ctx, pcclGinRequest_t& request, hggc::memory_order ord,
+                                              uint32_t* abortFlag, uint64_t start, uint64_t timeoutCycles) {
+    switch (ctx.resourceSharingMode) {
+      case PCCL_GIN_RESOURCE_SHARING_THREAD:
+        return waitMode<Timed, DOCA_GPUNETIO_VERBS_RESOURCE_SHARING_MODE_EXCLUSIVE>(
+            ctx, request, ord, abortFlag, start, timeoutCycles);
+      case PCCL_GIN_RESOURCE_SHARING_CTA:
+        return waitMode<Timed, DOCA_GPUNETIO_VERBS_RESOURCE_SHARING_MODE_CTA>(
+            ctx, request, ord, abortFlag, start, timeoutCycles);
+      default:
+        return waitMode<Timed, DOCA_GPUNETIO_VERBS_RESOURCE_SHARING_MODE_GPU>(
+            ctx, request, ord, abortFlag, start, timeoutCycles);
+    }
+  }
+
+  PCCL_DEVICE_INLINE static void call(pcclGinCtx ctx, pcclGinRequest_t& request, bool,
+                                      pcclGinDescriptorSmem*, hggc::memory_order ord, uint32_t* abortFlag) {
+    (void)wait<false>(ctx, request, ord, abortFlag, 0, 0);
+  }
+
+  PCCL_DEVICE_INLINE static pcclResult_t call(pcclGinCtx ctx, pcclGinRequest_t& request, bool,
+                                              pcclGinDescriptorSmem*, hggc::memory_order ord,
+                                              uint32_t* abortFlag, uint64_t timeoutCycles) {
+    return wait<true>(ctx, request, ord, abortFlag, clock64(), timeoutCycles);
   }
 };
 
@@ -484,7 +579,9 @@ struct pcclGinApi_ResetSignal<PCCL_NET_DEVICE_GIN_GDAKI> {
   PCCL_DEVICE_INLINE static void call(pcclGinCtx ctx, pcclGinSignalDescriptor signal) {
     using pccl::utility::loadConst;
     if (signal.type == PCCL_GIN_SIGNAL_TYPE_VA) {
-      uint64_t* signalPtr = (uint64_t*)pcclGetLocalPointer(signal.vaSignal.pcclWindow, signal.vaSignal.signalOffset);
+      auto window = signal.vaSignal.pcclWindow;
+      size_t offset = signal.vaSignal.signalOffset - 4096 * size_t(loadConst(&window->ginOffset4K));
+      uint64_t* signalPtr = (uint64_t*)pcclGetLocalPointer(window, offset);
       *signalPtr = 0;
     } else {
       pcclGinGdakiGPUContext* gdaki = &((struct pcclGinGdakiGPUContext*)ctx.handle)[ctx.contextId];
@@ -504,43 +601,41 @@ struct pcclGinApi_GetCounterPtr<PCCL_NET_DEVICE_GIN_GDAKI> {
 
 template <>
 struct pcclGinApi_GetSignalPtr<PCCL_NET_DEVICE_GIN_GDAKI> {
-  PCCL_DEVICE_INLINE static uint64_t* call(pcclGinCtx ctx, pcclGinSignal_t signalId) {
+  PCCL_DEVICE_INLINE static pcclGinOffsetPtr call(pcclGinCtx ctx, pcclGinSignal_t signalId) {
     using pccl::utility::loadConst;
     pcclGinGdakiGPUContext* gdaki = &((struct pcclGinGdakiGPUContext*)ctx.handle)[ctx.contextId];
-    return loadConst(&gdaki->signals_table.buffer) + signalId;
+    return {loadConst(&gdaki->signals_table.buffer) + signalId, 0};
   }
 };
 
 template <>
 struct pcclGinApi_Flush<PCCL_NET_DEVICE_GIN_GDAKI> {
+  template <bool Timed, typename Coop>
+  PCCL_DEVICE_INLINE static pcclResult_t flush(pcclGinCtx ctx, Coop coop, hggc::memory_order ord,
+                                               uint32_t* abortFlag, uint64_t timeoutCycles) {
+    uint64_t start = Timed ? clock64() : 0;
+#pragma unroll 1
+    for (int i = coop.thread_rank(); i < ctx.peerCount(); i += coop.size()) {
+      int peer = ctx.peerAt(i);
+      pcclGinRequest_t request;
+      pcclGinApi_FlushAsync<PCCL_NET_DEVICE_GIN_GDAKI>::call(ctx, peer, &request, pcclGinOptFlagsDefault);
+      pcclResult_t ret = pcclGinApi_Wait<PCCL_NET_DEVICE_GIN_GDAKI>::wait<Timed>(
+          ctx, request, hggc::memory_order_relaxed, abortFlag, start, timeoutCycles);
+      if (ret != pcclSuccess) return ret;
+    }
+    hggc::atomic_thread_fence(ord, hggc::thread_scope_system);
+    return pcclSuccess;
+  }
+
   template <typename Coop>
   PCCL_DEVICE_INLINE static void call(pcclGinCtx ctx, Coop coop, hggc::memory_order ord, uint32_t* abortFlag) {
-    (void)ord; // Ignore. DOCA already guarantees memory_order_acquire
-    using pccl::utility::loadConst;
-    using pccl::utility::testAbort;
+    (void)flush<false>(ctx, coop, ord, abortFlag, 0);
+  }
 
-    pcclGinGdakiGPUContext* gdaki = &((struct pcclGinGdakiGPUContext*)ctx.handle)[ctx.contextId];
-    doca_gpu_dev_verbs_qp* qps = loadConst(&gdaki->gdqp);
-
-    if (abortFlag) {
-      uint32_t steps = 0;
-      #pragma unroll 1
-      for (int peer = coop.thread_rank(); peer < ctx.nRanks; peer += coop.size()) {
-        int status = EBUSY;
-        uint64_t ticket = doca_gpu_dev_verbs_atomic_read<uint64_t, DOCA_GPUNETIO_VERBS_RESOURCE_SHARING_MODE_GPU>(&qps[peer].sq_rsvd_index);
-        if (ticket == 0)
-          return;
-        --ticket;
-        while (status != 0 && !testAbort(abortFlag, steps)) {
-          status = doca_gpu_dev_verbs_poll_one_cq_at(&qps[peer].cq_sq, ticket);
-        }
-      }
-    } else {
-      #pragma unroll 1
-      for (int peer = coop.thread_rank(); peer < ctx.nRanks; peer += coop.size()) {
-        doca_gpu_dev_verbs_wait(qps + peer);
-      }
-    }
+  template <typename Coop>
+  PCCL_DEVICE_INLINE static pcclResult_t call(pcclGinCtx ctx, Coop coop, hggc::memory_order ord,
+                                              uint32_t* abortFlag, uint64_t timeoutCycles) {
+    return flush<true>(ctx, coop, ord, abortFlag, timeoutCycles);
   }
 };
 
