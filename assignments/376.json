@@ -1,0 +1,21 @@
+{
+  "classification": {
+    "base_ref": "main",
+    "head_sha": "bfc00d005200c289815199b8a8fdc5b098c13f2d",
+    "input_fingerprint": "13a8816c2cd44ee16d861ee3a0a21af5613dc81321084a0748f6e1a50ad63a2a",
+    "omitted_patches": [],
+    "pr_number": 376,
+    "proposal": {
+      "additional_modules": [],
+      "modules": [
+        "enqueue"
+      ],
+      "reason": "src/enqueue.cc adds supportsVariableKernelArgs() using ncclHggcDriverVersion and changes finishPlan() to force plan->kernelArgsSize to kMaxKernelArgsBytes when HGGC<7.1/unknown, which is a runtime kernel-plan/launch-argument sizing behavior change owned by enqueue (not an independent change to kernels/dispatch contracts)."
+    },
+    "run_number": 639
+  },
+  "pending_run_id": 49507018326,
+  "reviewers": {
+    "enqueue": 341355176
+  }
+}
