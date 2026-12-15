@@ -126,6 +126,20 @@ Type `./build/sendRecvPcclUnitTest --help` to query all help information.
 - starting device ID
   - `start_dev_id=<INT>` (default 0)
 
+### GIN-only Window Test
+
+Build with `--use_mpi` and run two ranks. Each rank uses its node-local MPI rank as the device index.
+The test skips communicators without full GIN connectivity. It checks failed-group cleanup, deferred
+GIN activation, same-address window lookup and lifetime, host access restrictions, partial cache
+hits and a bidirectional device transfer. On systems with host memory import, elastic registration
+and DMA-BUF support, use `--host` to check segment layout validation and a transfer from a mixed
+subwindow into an imported host subwindow.
+
+```shell
+mpirun -np 2 ./build/pcclGinWindowTest
+PCCL_DMABUF_ENABLE=1 PCCL_ELASTIC_BUFFER_REGISTER=1 mpirun -np 2 ./build/pcclGinWindowTest --host
+```
+
 ### PCCL Group Simulation Test
 
 Estimate the time a group of collectives would take by `pcclGroupSimulateEnd()`

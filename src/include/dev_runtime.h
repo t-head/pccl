@@ -86,6 +86,7 @@ struct ncclDevrState {
   void* lsaFlatBase;         // base ptr for all lsa ranks big VA's concatenated together: size = lsaRanks*bigSize
   struct ncclShadowPool shadows;
   struct ncclDevCommWindowTable* windowTable;
+  struct ncclDevCommWindowTable* ginOnlyTable; // First page reserved for GIN-only windows.
 
   struct ncclIntruQueue<struct ncclDevrRegTask, &ncclDevrRegTask::next> regTaskQueue;
   struct ncclIntruQueue<struct ncclDevrCommCreateTask, &ncclDevrCommCreateTask::next> commCreateTaskQueue;
@@ -109,12 +110,13 @@ int64_t ncclParamWinStride();
 ncclResult_t ncclDevrFindWindow(struct pcclComm* comm, void const* userPtr, struct ncclDevrWindow** outWin);
 
 ncclResult_t ncclDevrWindowRegisterInGroup(
-  struct pcclComm* comm, void* ptr, size_t size, int winFlags, ncclWindow_t* outWinDev
+  struct pcclComm* comm, void* ptr, size_t size, int winFlags, ncclWindow_t* outWinDev,
+  ncclResult_t* collectiveError = nullptr
 );
 
 ncclResult_t ncclDevrCommCreateInternal(
   struct pcclComm* comm, struct ncclDevCommRequirements* reqs, struct ncclDevComm* outDevComm,
-  bool isInternal = false
+  bool isInternal = false, ncclResult_t* collectiveError = nullptr
 );
 
 void freeDevCommRequirements(struct ncclDevCommRequirements* reqs);
