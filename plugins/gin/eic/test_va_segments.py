@@ -543,6 +543,8 @@ struct pcclxGinEicQp {
   uint32_t qpn = 0x123;
   uint32_t cqn = 0x456;
 };
+uint64_t pollCycle = 0;
+uint64_t clock64() { return pollCycle++; }
 uint32_t __activemask() { return 1; }
 uint32_t __match_any_sync(uint32_t mask, unsigned long long) { return mask; }
 int __ffs(uint32_t value) { return value ? 1 : 0; }
@@ -701,6 +703,13 @@ int main() {
   assert(eicPollCqAt(&qp, 0, nullptr, true) == 0 && refreshes == 0);
   assert(systemFences == 1 && pollLock == 0);
   completed = 0;
+  // While another poller holds the lock, a timeout must not release it or
+  // report completion. The ordinary abort and retry paths must still work.
+  uint32_t noAbort = 0;
+  pollLock = 1;
+  assert(eicPollCqAt(&qp, 0, &noAbort, false, 0, 2) == -2);
+  assert(pollCycle == 3 && pollLock == 1 && completed == 0 && systemFences == 1);
+  pollLock = 0;
   uint32_t abort = 1;
   assert(eicPollCqAt(&qp, 0, &abort) == -1);
   assert(systemFences == 1 && completed == 0 && pollLock == 0);
