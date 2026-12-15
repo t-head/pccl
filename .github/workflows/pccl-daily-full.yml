@@ -101,7 +101,7 @@ jobs:
       image: ghcr.io/actions/actions-runner:latest
     timeout-minutes: 40
     env:
-      CANDIDATE_REVISION: 0e2a878113e07b0fe2af22fb6e83b450b61a382f
+      CANDIDATE_REVISION: bbecf0db500ed71e4eb5e02c52beb2517c948fd7
     steps:
       - uses: actions/checkout@v4
         with:
