@@ -62,22 +62,35 @@ PCCL_DEVICE_INLINE void lockRelease(int *lock) {
 // Reserve each same-QP subgroup as one contiguous batch. The SQ floor exceeds
 // the largest batch (32 lanes, two WQEs each), so credit waits target a prior
 // batch whose issuer can still publish independently.
-PCCL_DEVICE_INLINE uint64_t eicReserveWqeSlots(pcclxGinEicQp* qp, uint32_t n) {
+struct EicBatch {
+  uint64_t first;
+  uint32_t group, total, notify;
+};
+PCCL_DEVICE_INLINE uint64_t eicReserveWqeSlots(pcclxGinEicQp* qp, uint32_t n,
+                                               bool ring = false, EicBatch* batch = nullptr) {
   uint32_t mask = __activemask();
   uint32_t group = __match_any_sync(mask, (unsigned long long)(uintptr_t)qp->resvHead);
-  if ((group & (group - 1)) == 0) return atomicAdd((unsigned long long*)qp->resvHead, (unsigned long long)n);
+  if ((group & (group - 1)) == 0) {
+    uint64_t base = atomicAdd((unsigned long long*)qp->resvHead, (unsigned long long)n);
+    if (batch) *batch = {base, group, n, ring ? n : 0u};
+    return base;
+  }
   int lane = pccl::utility::lane();
   int leader = __ffs(group) - 1;
-  uint32_t total = 0, prefix = 0;
+  uint32_t total = 0, prefix = 0, notify = 0;
   for (uint32_t remaining = group; remaining; remaining &= remaining - 1) {
     int source = __ffs(remaining) - 1;
-    uint32_t count = __shfl_sync(group, n, source);
+    // Each lane requests at most two slots. Carry the submit flag in the high bit.
+    uint32_t item = __shfl_sync(group, n | (uint32_t(ring) << 31), source);
+    uint32_t count = item & 0x7fffffffu;
     total += count;
+    if (item >> 31) notify = total;
     if (source < lane) prefix += count;
   }
   unsigned long long base = 0;
   if (lane == leader) base = atomicAdd((unsigned long long*)qp->resvHead, (unsigned long long)total);
   base = __shfl_sync(group, base, leader);
+  if (batch) *batch = {base, group, total, notify};
   return base + prefix;
 }
 
@@ -179,17 +192,19 @@ PCCL_DEVICE_INLINE uint64_t eicReadSqFrontier(unsigned long long& word) {
       .load(hggc::memory_order_relaxed);
 }
 
-// MMIO writes from different issuing lanes are emitted one at a time. Keep all
-// participants in the vote until completion, including under --no-simt. The
-// cursor lets other QPs progress when one QP's lock or completion is pending.
-PCCL_DEVICE_INLINE int eicNextWarpIssuer(uint32_t mask, bool candidate,
-                                         unsigned& cursor) {
-  if ((mask & (mask - 1)) == 0) return candidate ? __ffs(mask) - 1 : -1;
-  uint32_t candidates = __ballot_sync(mask, candidate);
-  uint32_t preferred = candidates & (0xffffffffu << cursor);
-  int issuer = __ffs(preferred ? preferred : candidates) - 1;
-  cursor = unsigned(issuer + 1) & 31;
-  return issuer;
+// Compare absolute positions within one QP, before the ring index wraps.
+PCCL_DEVICE_INLINE uint64_t eicGroupMax(uint32_t group, uint64_t value) {
+  if ((group & (group - 1)) == 0) return value;
+  uint64_t target = value;
+  for (uint32_t lanes = group; lanes; lanes &= lanes - 1) {
+    const uint64_t other = __shfl_sync(group, value, __ffs(lanes) - 1);
+    if (other > target) target = other;
+  }
+  return target;
+}
+
+PCCL_DEVICE_INLINE uint32_t eicSqGroup(pcclxGinEicQp* qp) {
+  return __match_any_sync(__activemask(), (unsigned long long)(uintptr_t)qp->postLock);
 }
 
 template <bool ctaShared = false>
@@ -202,84 +217,40 @@ PCCL_DEVICE_INLINE void eicAdvanceSqDoorbell(pcclxGinEicQp* qp, uint64_t next) {
   }
 }
 
-// Locks protect each QP's producer/MMIO ordering across warps. Release inside
-// the retry loop so no successful lane holds a lock across another warp vote.
+// One issuer per QP. Other warps can advertise a newer explicit target even
+// when the posting lock is busy. A ready but aggregated suffix stays deferred.
 template <bool ctaShared = false>
-PCCL_DEVICE_INLINE void eicRingSqDbSerialized(pcclxGinEicQp* qp,
-                                             uint64_t next) {
-  uint32_t mask = __activemask();
-  int lane = pccl::utility::lane();
-  unsigned cursor = 0;
-  bool pending = true;
-  while (__any_sync(mask, pending)) {
-    int issuer = eicNextWarpIssuer(mask, pending, cursor);
-    if (pending && lane == issuer && atomicCAS(qp->postLock, 0, 1) == 0) {
-      eicAdvanceSqDoorbell<ctaShared>(qp, next);
-      // Order MMIO from this issuer before another can ring the doorbell.
-      lockRelease(qp->postLock);
-      pending = false;
-    }
-  }
-}
-
-// Shared submitters advertise only explicit targets. A flush can still use
-// the ordinary serialized path and leave this confirmed prefix conservative.
-PCCL_DEVICE_INLINE void eicRingSharedSqDb(pcclxGinEicQp* qp, uint64_t next) {
-  const uint32_t mask = __activemask();
-  const int lane = pccl::utility::lane();
-  unsigned cursor = 0;
-  bool pending = true;
-  bool advertised = false;
-  auto* sink = reinterpret_cast<pcclxGinEicQpSink*>(qp->sinkAddr);
-  while (__any_sync(mask, pending)) {
-    int issuer = eicNextWarpIssuer(mask, pending, cursor);
-    if (pending && lane == issuer) {
+PCCL_DEVICE_INLINE void eicRingSqDb(pcclxGinEicQp* qp, uint64_t next, uint32_t group) {
+  next = eicGroupMax(group, next);
+  if (pccl::utility::lane() == __ffs(group) - 1) {
+    auto* sink = reinterpret_cast<pcclxGinEicQpSink*>(qp->sinkAddr);
+    atomicMax(&sink->requested, (unsigned long long)next);
+    bool pending = true;
+    while (pending) {
       if (atomicCAS(qp->postLock, 0, 1) == 0) {
-        uint64_t target = next;
-        uint64_t requested = eicReadSqFrontier(sink->requested);
-        // eicAdvanceSqDoorbell acquires at device scope before it publishes
-        // the producer, including when taking another submitter's target.
-        if (requested > next && requested <= atomicRead(qp->readyHead)) target = requested;
-        eicAdvanceSqDoorbell(qp, target);
-        // Order MMIO before confirming the prefix or releasing postLock. Lock
-        // acquisition order may differ from ticket order, so use a monotonic ack.
+        const uint64_t requested = eicReadSqFrontier(sink->requested);
+        if (requested > next && requested <= atomicRead(qp->readyHead)) next = requested;
+        eicAdvanceSqDoorbell<ctaShared>(qp, next);
+        // prodIdx advances before MMIO. Only acknowledge after the store.
         membar();
-        atomicMax(&sink->acknowledged, (unsigned long long)target);
+        atomicMax(&sink->acknowledged, (unsigned long long)next);
         atomicExch(qp->postLock, 0);
         pending = false;
       } else if (eicReadSqFrontier(sink->acknowledged) >= next) {
         membar();
         pending = false;
-      } else if (!advertised) {
-        membar();
-        atomicMax(&sink->requested, (unsigned long long)next);
-        advertised = true;
       }
     }
   }
-}
-
-PCCL_DEVICE_INLINE void eicRingCqDbSerialized(pcclxGinEicQp* qp,
-                                             uint64_t tail) {
-  uint32_t mask = __activemask();
-  int lane = pccl::utility::lane();
-  unsigned cursor = 0;
-  bool pending = true;
-  while (__any_sync(mask, pending)) {
-    int issuer = eicNextWarpIssuer(mask, pending, cursor);
-    if (pending && lane == issuer && atomicCAS(qp->postLock, 0, 1) == 0) {
-      qpStateFence<>();
-      eicUpdateCqDb(qp, tail);
-      lockRelease(qp->postLock);
-      pending = false;
-    }
-  }
+  if (group & (group - 1)) __syncwarp(group);
 }
 
 template <bool ctaShared = false>
 PCCL_DEVICE_INLINE void eicSubmit(pcclxGinEicQp* qp, uint64_t base,
                                   uint64_t end, bool ringDb) {
   uint64_t next = end + 1;
+  // Capture submitters before readyHead retries can split a same-QP batch.
+  const uint32_t group = ringDb ? eicSqGroup(qp) : 0;
   // Another CTA may publish/ring this range, so make the WQE globally visible
   // before advancing readyHead.
   membar();
@@ -292,15 +263,15 @@ PCCL_DEVICE_INLINE void eicSubmit(pcclxGinEicQp* qp, uint64_t base,
   // Only a ringing publisher must acquire earlier batches before the doorbell.
   qpStateFence<ctaShared>();
 
-  if (ctaShared) eicRingSqDbSerialized<true>(qp, next);
-  else eicRingSharedSqDb(qp, next);
+  eicRingSqDb<ctaShared>(qp, next, group);
 }
 
 template <bool ctaShared = false>
 PCCL_DEVICE_INLINE void eicRingPendingDb(pcclxGinEicQp* qp) {
   uint64_t ready = atomicRead(qp->readyHead);
   if (ready == atomicRead(qp->prodIdx)) return;
-  eicRingSqDbSerialized<ctaShared>(qp, ready);
+  qpStateFence<ctaShared>();
+  eicRingSqDb<ctaShared>(qp, ready, eicSqGroup(qp));
 }
 
 // Avoid nested warp votes while siblings participate in the CQ polling protocol.
@@ -312,13 +283,6 @@ PCCL_DEVICE_INLINE void eicTryRingPendingDb(pcclxGinEicQp* qp) {
   ready = atomicRead(qp->readyHead);
   eicAdvanceSqDoorbell<ctaShared>(qp, ready);
   lockRelease(qp->postLock);
-}
-
-PCCL_DEVICE_INLINE bool eicCqeSingleEp(uint8_t opcode) {
-  return opcode == FIC2_SOE_WC_SEND ||
-         opcode == FIC2_SOE_WC_SEND_WITH_IMM ||
-         opcode == FIC2_SOE_WC_WRITE ||
-         opcode == FIC2_SOE_WC_WRITE_WITH_IMM;
 }
 
 PCCL_DEVICE_INLINE uint8_t eicCqeStatus(fic2_soe_hw_cqe* cqe) {
@@ -373,32 +337,164 @@ PCCL_DEVICE_INLINE const char* eicCqeErrorReason(uint8_t status) {
   __builtin_unreachable();
 }
 
-PCCL_DEVICE_INLINE bool eicCqeReady(pcclxGinEicQp* qp,
-                                    uint64_t cqeIndex,
-                                    fic2_soe_hw_cqe** result) {
-  fic2_soe_hw_cqe* cqe = (fic2_soe_hw_cqe*)qp->cqCqe +
-                         (cqeIndex % qp->ncqes);
-  uint8_t owner = atomicRead(&cqe->own);
-  if (owner == 0xff) return false;
-  uint8_t phase = (uint8_t)((cqeIndex / qp->ncqes) & 1);
-  if (owner != (uint8_t)!phase) return false;
-  if (!eicCqeSingleEp(atomicRead(&cqe->opcode))) {
-    fic2_soe_hw_cqe* second = (fic2_soe_hw_cqe*)qp->cqCqe +
-      ((cqeIndex + 1) % qp->ncqes);
-    uint8_t secondPhase = (uint8_t)(((cqeIndex + 1) / qp->ncqes) & 1);
-    if (atomicRead(&second->own) != (uint8_t)!secondPhase) return false;
-  }
-  // Both the target scan and credit lookahead must stop at the actual failed entry.
+// An error is terminal as soon as that EP publishes its slot. Only successful
+// retirement needs both completions.
+PCCL_DEVICE_INLINE bool eicCheckCqe(pcclxGinEicQp* qp, fic2_soe_hw_cqe* cqe,
+                                    uint64_t slot, uint8_t owner) {
+  if (atomicRead(&cqe->own) != owner) return false;
   const uint8_t status = eicCqeStatus(cqe);
-  if (__builtin_expect(status != EIC_SOE_CQE_SUCCESS, false)) eicFatalCqe(qp, cqe, cqeIndex, status);
-  *result = cqe;
+  if (__builtin_expect(status != EIC_SOE_CQE_SUCCESS, false)) eicFatalCqe(qp, cqe, slot, status);
   return true;
 }
 
-// EIC reserves two CQ slots for every WQE. Hardware is allowed to complete
-// different QPs independently, so each QP serialises its own CQ scan while SQ
-// issue remains concurrent. This follows lib_rpm's backward scan and advances
-// the hardware consumer to the newest ready pair found in the scan window.
+// Fast path for two consecutive CQEs matching the next SQ ticket.
+PCCL_DEVICE_INLINE bool eicCqeReady(pcclxGinEicQp* qp, uint64_t ticket, bool& misplaced) {
+  const uint64_t slot = ticket * PCCLX_EIC_EP_NUM;
+  auto* pair = static_cast<fic2_soe_hw_cqe*>(qp->cqCqe) + (slot & (qp->ncqes - 1));
+  const uint8_t owner = (slot & qp->ncqes) == 0;
+  const uint8_t own0 = atomicRead(&pair[0].own);
+  const uint8_t own1 = atomicRead(&pair[1].own);
+  const uint16_t id = static_cast<uint16_t>(ticket);
+  if (__builtin_expect(own0 == owner && own1 == owner, true)) {
+    // Both slots are published. Read the independent fields together
+    // before branching so the second EP does not wait on the first.
+    const uint8_t first = eicCqeStatus(pair);
+    const uint8_t second = eicCqeStatus(pair + 1);
+    const uint16_t id0 = eicCqeReqId(pair);
+    const uint16_t id1 = eicCqeReqId(pair + 1);
+    if (__builtin_expect(first != EIC_SOE_CQE_SUCCESS || second != EIC_SOE_CQE_SUCCESS, false)) {
+      const unsigned ep = first == EIC_SOE_CQE_SUCCESS;
+      eicFatalCqe(qp, pair + ep, slot + ep, ep ? second : first);
+    }
+    misplaced = id0 != id || id1 != id;
+    return !misplaced;
+  }
+  misplaced = false;
+  if (own0 == owner || own1 == owner) {
+    const unsigned ep = own0 != owner;
+    const uint8_t status = eicCqeStatus(pair + ep);
+    if (status != EIC_SOE_CQE_SUCCESS) eicFatalCqe(qp, pair + ep, slot + ep, status);
+    misplaced = eicCqeReqId(pair + ep) != id;
+  }
+  return false;
+}
+
+PCCL_DEVICE_INLINE pcclxGinEicReadback* eicReadbackState(pcclxGinEicQpSink* sink) {
+  if (__builtin_expect(sink->version != PCCLX_GIN_EIC_VERSION || !sink->readback, false)) {
+    printf("GIN/EIC: completion tracking requires a matching EIC plugin (device ABI %d)\n", PCCLX_GIN_EIC_VERSION);
+    __trap();
+  }
+  return sink->readback;
+}
+
+// Only pollLock touches the masks. A complete physical pair frees CQ space
+// independently of the two EP bits needed to complete a particular SQ ticket.
+// The SQ window is < 32768, so the 16-bit distance from begin is unambiguous.
+static __device__ __noinline__ void eicScanCq(pcclxGinEicQp* qp, pcclxGinEicQpSink* sink,
+                                            uint64_t begin, uint64_t posted, uint64_t limit,
+                                            uint64_t& sqEnd, uint64_t& cqEnd) {
+  auto* slots = eicReadbackState(sink)->slots;
+  const uint32_t mask = qp->nwqes - 1;
+  const uint32_t cqMask = qp->ncqes - 1;
+  uint64_t tracked = sink->trackedEnd;
+  for (uint64_t pos = cqEnd; pos < posted; ++pos) {
+    const uint64_t slot = pos * PCCLX_EIC_EP_NUM;
+    auto* pair = static_cast<fic2_soe_hw_cqe*>(qp->cqCqe) + (slot & cqMask);
+    const uint8_t owner = (slot & qp->ncqes) == 0;
+    auto& seen = slots[pos & mask].seenMask;
+    #pragma unroll
+    for (unsigned ep = 0; ep < PCCLX_EIC_EP_NUM; ++ep) {
+      const uint8_t bit = 1u << ep;
+      if ((seen & bit) || !eicCheckCqe(qp, pair + ep, slot + ep, owner)) continue;
+      const uint16_t delta = static_cast<uint16_t>(eicCqeReqId(pair + ep) - static_cast<uint16_t>(begin));
+      if (delta >= posted - begin) continue;
+      const uint64_t ticket = begin + delta;
+      slots[ticket & mask].doneMask |= bit;
+      seen |= bit;
+      if (tracked <= ticket) tracked = ticket + 1;
+      if (tracked <= pos) tracked = pos + 1;
+    }
+    if (pos == cqEnd && seen == 3) ++cqEnd;
+    while (sqEnd < limit && slots[sqEnd & mask].doneMask == 3) ++sqEnd;
+    if (sqEnd == limit && cqEnd >= limit) break;
+  }
+  // The matching CQEs may have already been returned to the NIC by a prior poll.
+  while (sqEnd < limit && slots[sqEnd & mask].doneMask == 3) ++sqEnd;
+  sink->trackedEnd = tracked;
+}
+
+PCCL_DEVICE_INLINE void eicRememberTarget(pcclxGinEicQp* qp, pcclxGinEicReadback* rb,
+                                         uint64_t first, uint64_t last, uint16_t target) {
+  uint32_t i = 0;
+  while (i < rb->count && rb->pending[i].target != target) ++i;
+  if (i == rb->count) {
+    if (i >= rb->capacity) __trap();
+    rb->pending[i].first = first;
+    rb->pending[i].target = target;
+    ++rb->count;
+  }
+  const auto* sqe = static_cast<volatile fic2_soe_hw_sqe*>(eicGetWqePtr(qp, last - 1));
+  rb->pending[i].address = sqe->sge[0].addr;
+  rb->pending[i].rkey = rb->slots[(last - 1) & (qp->nwqes - 1)].rkey;
+  rb->last = last;
+}
+
+static __device__ __noinline__ void eicRememberGets(pcclxGinEicQp* qp, pcclxGinEicReadback* rb,
+                                                    uint64_t begin, uint64_t end) {
+  // Copy the last destination for each target before returning SQ credits.
+  // Consecutive GETs into one device need only one lookup and one SQE load.
+  membar();
+  // The usual local-PPU batch only needs its first and last GET.
+  if (eicReadSqFrontier(rb->otherGetEnd) <= begin) {
+    const uint32_t mask = qp->nwqes - 1;
+    while (begin < end && atomicRead(&rb->slots[(end - 1) & mask].end) != end) --end;
+    if (begin == end) return;
+    while (begin + 1 < end && atomicRead(&rb->slots[begin & mask].end) != begin + 1) ++begin;
+    eicRememberTarget(qp, rb, begin + 1, end, rb->home);
+    return;
+  }
+  uint64_t first = 0, last = 0;
+  uint16_t target = 0;
+  for (uint64_t i = begin; i < end; ++i) {
+    auto& slot = rb->slots[i & (qp->nwqes - 1)];
+    if (atomicRead(&slot.end) != i + 1) continue;
+    if (first && slot.target != target) {
+      eicRememberTarget(qp, rb, first, last, target);
+      first = 0;
+    }
+    if (!first) first = i + 1;
+    target = slot.target;
+    last = i + 1;
+  }
+  if (first) eicRememberTarget(qp, rb, first, last, target);
+}
+
+PCCL_DEVICE_INLINE void eicRetireGets(pcclxGinEicQp* qp, uint64_t end) {
+  auto* sink = reinterpret_cast<pcclxGinEicQpSink*>(qp->sinkAddr);
+  const uint64_t posted = eicReadSqFrontier(sink->postedGetEnd);
+  if (posted) {
+    const uint64_t begin = atomicRead(qp->consIdx);
+    if (posted > begin) eicRememberGets(qp, sink->readback, begin, posted < end ? posted : end);
+  }
+}
+
+template <bool getWait = false>
+PCCL_DEVICE_INLINE void eicFinishGets(pcclxGinEicQp* qp, uint64_t end, uint32_t* abortFlag);
+
+// Caller holds postLock. Order this MMIO before any other lane can ring the QP.
+PCCL_DEVICE_INLINE void eicCommitCqTail(pcclxGinEicQp* qp, uint64_t tail) {
+  eicUpdateCqDb(qp, tail);
+  atomicMax((unsigned long long*)qp->cqTail, (unsigned long long)tail);
+  lockRelease(qp->postLock);
+}
+
+// A public wait only needs its SQ prefix. A credit waiter needs both rings.
+PCCL_DEVICE_INLINE bool eicPollDone(pcclxGinEicQp* qp, uint64_t index, bool credit) {
+  return atomicRead(qp->consIdx) > index &&
+         (!credit || atomicRead(qp->cqTail) / PCCLX_EIC_EP_NUM > index);
+}
+
+// pollLock protects the independent SQ and CQ prefixes and any saved EP bits.
 template <bool ctaShared = false>
 PCCL_DEVICE_INLINE int eicPollCqAt(pcclxGinEicQp* qp, uint64_t index,
                                    uint32_t* abortFlag, bool refreshPending = false) {
@@ -408,29 +504,22 @@ PCCL_DEVICE_INLINE int eicPollCqAt(pcclxGinEicQp* qp, uint64_t index,
   uint32_t group = __match_any_sync(mask, (unsigned long long)(uintptr_t)qp->pollLock);
   int leader = __ffs(group) - 1;
   bool pollingLane = pccl::utility::lane() == leader;
-  // One lane polls the furthest target for each same-QP subgroup. Other lanes
-  // participate in the warp vote and receive its result, rather than competing
-  // for the same lock with different completion targets.
-  uint64_t target = index;
-  for (uint32_t remaining = group; remaining; remaining &= remaining - 1) {
-    uint64_t other = __shfl_sync(group, index, __ffs(remaining) - 1);
-    if (other > target) target = other;
-  }
-  index = target;
+  // Coalesce waits on this QP, while other QP leaders poll independently.
+  index = eicGroupMax(group, index);
+  const bool multi = (group & (group - 1)) != 0;
   bool pending = true;
   int result = 0;
   uint64_t acquiredEnd = 0;
-  const uint64_t targetEnd = (index + 1) * PCCLX_EIC_EP_NUM;
-  const uint16_t targetReq = (uint16_t)index;
-  unsigned pollCursor = 0;
+  uint64_t probe = 0;
   #pragma unroll 1
-  while (__any_sync(mask, pending)) {
-    int pollIssuer = eicNextWarpIssuer(mask, pending && pollingLane, pollCursor);
-    bool aborted = pending && abortFlag && testAbort(abortFlag, steps);
-    uint32_t aborts = __ballot_sync(mask, aborted);
-    const bool groupAborted = (group & aborts) != 0;
-    const bool completed = !groupAborted && pending && pollingLane && atomicRead(qp->consIdx) > index;
-    const bool issuePoll = !groupAborted && !completed && pccl::utility::lane() == pollIssuer;
+  while (pending) {
+    uint64_t begin = 0, head = 0, retireEnd = 0, cqEnd = 0;
+    bool commit = false, tracked = false;
+    auto* sink = reinterpret_cast<pcclxGinEicQpSink*>(qp->sinkAddr);
+    const bool aborted = abortFlag && testAbort(abortFlag, steps);
+    const bool groupAborted = multi ? (__ballot_sync(group, aborted) & group) != 0 : aborted;
+    const bool completed = !groupAborted && pollingLane && eicPollDone(qp, index, refreshPending);
+    const bool issuePoll = !groupAborted && !completed && pollingLane;
     // prodIdx is exclusive. A doorbell already covering the target can still
     // be in flight under postLock. Only an uncovered target needs a refresh.
     if (refreshPending && issuePoll && atomicRead(qp->prodIdx) <= index)
@@ -445,90 +534,72 @@ PCCL_DEVICE_INLINE int eicPollCqAt(pcclxGinEicQp* qp, uint64_t index,
       pending = false;
     } else if (issuePoll && atomicCAS(qp->pollLock, 0, 1) == 0) {
       qpStateFence<ctaShared>();
-      if (atomicRead(qp->consIdx) > index) {
+      begin = atomicRead(qp->consIdx);
+      head = atomicRead(qp->cqTail) / PCCLX_EIC_EP_NUM;
+      if (begin > index && (!refreshPending || head > index)) {
         pending = false;
       } else {
-        uint64_t oldTail = atomicRead(qp->cqTail);
-        uint64_t scanBegin = targetEnd > qp->ncqes ? targetEnd - qp->ncqes : 0;
-        if (scanBegin < oldTail) scanBegin = oldTail;
-        scanBegin = (scanBegin + PCCLX_EIC_EP_NUM - 1) & ~(uint64_t)(PCCLX_EIC_EP_NUM - 1);
-        bool sawReady = false;
-        bool found = false;
-        uint64_t newestTail = oldTail;
-        uint64_t completedEnd = index + 1;
-
-        for (uint64_t scan = targetEnd; scan > scanBegin;) {
-          scan -= PCCLX_EIC_EP_NUM;
-          fic2_soe_hw_cqe* cqe = nullptr;
-          if (!eicCqeReady(qp, scan, &cqe)) continue;
-          if (!sawReady) {
-            newestTail = scan + PCCLX_EIC_EP_NUM;
-            sawReady = true;
+        const uint64_t posted = atomicRead(qp->prodIdx);
+        constexpr int maxCreditBatch = ctaShared ? 8 : 64;
+        uint64_t limit = index + (refreshPending ? maxCreditBatch : 1);
+        if (limit > posted) limit = posted;
+        retireEnd = begin;
+        cqEnd = head;
+        tracked = begin != head || sink->trackedEnd > begin;
+        if (!tracked) {
+          #pragma unroll 1
+          while (retireEnd < limit && eicCqeReady(qp, retireEnd, tracked)) ++retireEnd;
+          cqEnd = retireEnd;
+          // A delayed owner alone is common. Probe one more pair per retry
+          // so a gap cannot hide a displaced completion or a later error.
+          if (!tracked && retireEnd == begin && posted > begin + 1) {
+            if (probe <= begin || probe >= posted) probe = begin + 1;
+            (void)eicCqeReady(qp, probe++, tracked);
           }
-          if (eicCqeReqId(cqe) == targetReq) {
-            found = true;
-            // Under credit pressure adjacent submitted WQEs may already be
-            // complete. Reclaim only a consecutive prefix at its expected CQ
-            // positions, stopping before any gap or unexpected ID.
-            if (refreshPending && scan + PCCLX_EIC_EP_NUM == targetEnd) {
-              constexpr int maxCreditBatch = ctaShared ? 8 : 16;
-              const uint64_t posted = atomicRead(qp->prodIdx);
-              #pragma unroll 1
-              for (int count = 1; count < maxCreditBatch && completedEnd < posted; ++count) {
-                fic2_soe_hw_cqe* next = nullptr;
-                if (!eicCqeReady(qp, newestTail, &next) ||
-                    eicCqeReqId(next) != (uint16_t)completedEnd) break;
-                ++completedEnd;
-                newestTail += PCCLX_EIC_EP_NUM;
-              }
-            }
-            break;
-          }
+          // Commit the ordered prefix before interpreting any displaced IDs.
+          if (retireEnd != begin) tracked = false;
         }
-
-        if (found) {
-          // A retry may observe additional completions. Acquire each extension
-          // before exposing its CQ tail or software completion frontier.
-          if (acquiredEnd < completedEnd) {
+        if (tracked)
+          eicScanCq(qp, sink, begin, posted, limit, retireEnd, cqEnd);
+        if (retireEnd > begin || cqEnd > head) {
+          if (acquiredEnd < retireEnd || tracked) {
             __threadfence_system();
-            acquiredEnd = completedEnd;
+            acquiredEnd = retireEnd;
           }
-          // A scan now releases pollLock even while its target is pending.
-          // Do not consume older CQEs without retiring their WQEs: another
-          // waiter may still need them before this target completes.
-          // Only the winning poll lane executes this branch. Never enter a
-          // second warp-vote lock protocol here: its mask can include lanes
-          // still in the outer poll round under --no-simt. Try this QP's posting
-          // lock once, and release pollLock before retrying if it is busy.
-          bool retired = true;
-          if (newestTail > oldTail) {
-            if (atomicCAS(qp->postLock, 0, 1) != 0) {
-              retired = false;
-            } else {
-              qpStateFence<ctaShared>();
-              eicUpdateCqDb(qp, newestTail);
-              atomicMax((unsigned long long*)qp->cqTail, (unsigned long long)newestTail);
-              lockRelease(qp->postLock);
-            }
-          }
-          if (retired) {
-            membar();
-            atomicMax((unsigned long long*)qp->consIdx, (unsigned long long)completedEnd);
-            pending = false;
+          if (cqEnd == head) {
+            commit = true;
+          } else if (atomicCAS(qp->postLock, 0, 1) == 0) {
+            qpStateFence<ctaShared>();
+            commit = true;
           }
         }
       }
-      lockRelease<ctaShared>(qp->pollLock);
+      if (!commit) lockRelease<ctaShared>(qp->pollLock);
     }
-    // Positive means pending, zero success, negative means aborted.
-    int state = __shfl_sync(group, pending ? 1 : result, leader);
-    pending = state > 0;
-    result = pending ? 0 : state;
-    // Keep every participant in the warp vote until all targets finish. In
-    // particular, a completed lane must not enter another same-warp protocol
-    // while a sibling is still acquiring this QP's polling lock.
+    if (commit && cqEnd > head) eicCommitCqTail(qp, cqEnd * PCCLX_EIC_EP_NUM);
+    if (commit) {
+      if (tracked) {
+        auto* slots = sink->readback->slots;
+        const uint32_t slotMask = qp->nwqes - 1;
+        for (uint64_t i = head; i < cqEnd; ++i) slots[i & slotMask].seenMask = 0;
+        for (uint64_t i = begin; i < retireEnd; ++i) slots[i & slotMask].doneMask = 0;
+      }
+      if (retireEnd > begin) {
+        eicRetireGets(qp, retireEnd);
+        membar();
+        atomicMax((unsigned long long*)qp->consIdx, (unsigned long long)retireEnd);
+      }
+      lockRelease<ctaShared>(qp->pollLock);
+      pending = retireEnd <= index || (refreshPending && cqEnd <= index);
+    }
+    // Broadcast only after both locks have been released.
+    if (multi) {
+      int state = __shfl_sync(group, pending ? 1 : result, leader);
+      pending = state > 0;
+      result = pending ? 0 : state;
+    }
   }
-  if (result == 0 && acquiredEnd == 0) __threadfence_system();
+  if (result == 0 && acquiredEnd <= index) __threadfence_system();
   return result;
 }
 
@@ -537,8 +608,13 @@ PCCL_DEVICE_INLINE void eicQuiet(pcclxGinEicQp* qp,
   uint64_t ready = atomicRead(qp->readyHead);
   if (ready != 0) {
     eicRingPendingDb(qp);
-    (void)eicPollCqAt(qp, ready - 1, abortFlag);
+    if (eicPollCqAt(qp, ready - 1, abortFlag) == 0) eicFinishGets(qp, ready, abortFlag);
   }
+}
+
+template <bool ctaShared>
+static __device__ __noinline__ bool eicPollCredits(pcclxGinEicQp* qp, uint64_t index) {
+  return eicPollCqAt<ctaShared>(qp, index, nullptr, true) == 0;
 }
 
 template <bool ctaShared = false>
@@ -552,12 +628,147 @@ PCCL_DEVICE_INLINE bool eicEnsureSlots(
   if (cqCapacity < capacity) capacity = cqCapacity;
   if (capacity > 1) capacity--;
   uint64_t completed = atomicRead(qp->consIdx);
+  const uint64_t cqCompleted = atomicRead(qp->cqTail) / PCCLX_EIC_EP_NUM;
+  if (cqCompleted < completed) completed = cqCompleted;
   // The credit poll submits pending prefixes, including ones published after
   // this reservation. Cached credits need no CQ or doorbell access.
   if (endExclusive > completed && endExclusive - completed > capacity) {
-    return eicPollCqAt<ctaShared>(qp, endExclusive - capacity - 1, nullptr, true) == 0;
+    return eicPollCredits<ctaShared>(qp, endExclusive - capacity - 1);
   }
   return true;
+}
+
+// Give each data QP its own READ and ticket. Lanes sharing a self SQ can
+// publish their contiguous WQEs together after every writer's device fence.
+PCCL_DEVICE_INLINE uint64_t eicPostReadback(pcclxGinEicReadback* rb, uint64_t address, uint32_t key) {
+  auto* self = rb->self;
+  const uint32_t group = __match_any_sync(__activemask(), (unsigned long long)(uintptr_t)self->resvHead);
+  const int lane = pccl::utility::lane();
+  const int leader = __ffs(group) - 1;
+  const uint32_t count = __popc(group);
+  uint64_t base = 0;
+  if (lane == leader) {
+    base = atomicAdd((unsigned long long*)self->resvHead, (unsigned long long)count);
+    if (!eicEnsureSlots(self, base + count)) __trap();
+  }
+  base = __shfl_sync(group, base, leader);
+  const uint64_t ticket = base + __popc(group & ((1u << lane) - 1));
+  eicWriteRdmaWqe(self, rb->hostByte, rb->hostLkey, address, key, 1, ticket, false);
+  if (count != 1) {
+    membar();
+    __syncwarp(group);
+  }
+  if (lane == leader) eicSubmit<false>(self, base, base + count - 1, true);
+  __syncwarp(group);
+  return ticket;
+}
+
+// Issue one self READ for the completed GET batch. The separate lock keeps the
+// sampled MR in use until the READ finishes. SQ posting and credit polling
+// never take this lock, including when the application's peer is self.
+template <bool getWait>
+static __device__ __noinline__ void eicDrainGets(pcclxGinEicQp* qp, pcclxGinEicQpSink* sink,
+                                                uint64_t end, uint32_t* abortFlag) {
+  auto* rb = sink->readback;
+  hggc::atomic_ref<uint64_t, hggc::thread_scope_device> inFlightFirst(rb->inFlightFirst);
+  const uint32_t mask = __activemask();
+  const uint32_t group = __match_any_sync(mask, (unsigned long long)(uintptr_t)qp);
+  const int leader = __ffs(group) - 1;
+  const uint64_t target = eicGroupMax(group, end);
+  // Independent data QPs can finish polling at different times. Join only
+  // the waiters whose readback is handled by this leader.
+  bool pending = pccl::utility::lane() == leader;
+  uint32_t steps = 0;
+  while (pending) {
+    if (abortFlag && pccl::utility::testAbort(abortFlag, steps)) break;
+    if (atomicCAS(&rb->lock, 0, 1) == 0) {
+      qpStateFence<>();
+      bool claimed = false;
+      uint64_t address = 0;
+      uint32_t key = 0;
+      uint64_t first = inFlightFirst.load(hggc::memory_order_relaxed);
+      if (!first && atomicCAS(qp->pollLock, 0, 1) == 0) {
+        qpStateFence<>();
+        // Always claim the oldest destination. For A,B,A a READ from A
+        // covers both A requests, but cannot publish visibility past B.
+        if (rb->count && rb->pending[0].first <= target) {
+          const auto entry = rb->pending[0];
+          first = entry.first;
+          inFlightFirst.store(first, hggc::memory_order_release);
+          address = entry.address;
+          key = entry.rkey;
+          --rb->count;
+          for (uint32_t i = 0; i < rb->count; ++i) rb->pending[i] = rb->pending[i + 1];
+          rb->inFlightLast = rb->count ? rb->pending[0].first - 1 : rb->last;
+          claimed = true;
+        } else {
+          pending = false;
+        }
+        lockRelease(qp->pollLock);
+      }
+      if (claimed) {
+        if (getWait) {
+          rb->ticket = eicPostReadback(rb, address, key);
+        } else {
+          const uint64_t ticket = eicReserveWqeSlots(rb->self, 1);
+          if (!eicEnsureSlots(rb->self, ticket + 1)) __trap();
+          eicWriteRdmaWqe(rb->self, rb->hostByte, rb->hostLkey, address, key, 1, ticket, false);
+          eicSubmit<false>(rb->self, ticket, ticket, true);
+          rb->ticket = ticket;
+        }
+      }
+      if (first) {
+        if (first > target || eicPollCqAt(rb->self, rb->ticket, abortFlag) != 0) {
+          pending = false;
+        } else {
+          membar();
+          atomicExch(&sink->visibleGetEnd, (unsigned long long)rb->inFlightLast);
+          inFlightFirst.store(0, hggc::memory_order_relaxed);
+          // Another target or a resumed READ may cover only a prefix.
+          pending = rb->inFlightLast < target;
+        }
+      }
+      lockRelease(&rb->lock);
+    } else if (inFlightFirst.load(hggc::memory_order_acquire) > target) {
+      // The owner claims batches in ticket order. Every GET through this
+      // target was already visible before it claimed the later batch.
+      pending = false;
+    }
+  }
+  if (group & (group - 1)) __syncwarp(group);
+  __threadfence_system();
+}
+
+template <bool getWait>
+PCCL_DEVICE_INLINE void eicFinishGets(pcclxGinEicQp* qp, uint64_t end, uint32_t* abortFlag) {
+  auto* sink = reinterpret_cast<pcclxGinEicQpSink*>(qp->sinkAddr);
+  const uint64_t posted = eicReadSqFrontier(sink->postedGetEnd);
+  if (posted) {
+    if (eicReadSqFrontier(sink->visibleGetEnd) < (posted < end ? posted : end))
+      eicDrainGets<getWait>(qp, sink, end, abortFlag);
+    else
+      __threadfence_system();  // Acquire a READ completed by another waiter.
+  }
+}
+
+template <bool ctaShared>
+PCCL_DEVICE_INLINE void eicSubmitBatch(pcclxGinEicQp* qp, const EicBatch& batch) {
+  const uint32_t group = batch.group;
+  const int leader = __ffs(group) - 1;
+  const bool multi = (group & (group - 1)) != 0;
+  membar();
+  if (multi) __syncwarp(group);
+  if (pccl::utility::lane() == leader) {
+    const uint64_t base = batch.first;
+    while (atomicCAS((unsigned long long*)qp->readyHead,
+                     (unsigned long long)base, (unsigned long long)(base + batch.total)) != base)
+      continue;
+    if (batch.notify) {
+      qpStateFence<ctaShared>();
+      eicRingSqDb<ctaShared>(qp, base + batch.notify, 1u << leader);
+    }
+  }
+  if (multi) __syncwarp(group);
 }
 
 struct Segment {
@@ -619,9 +830,11 @@ PCCL_DEVICE_INLINE uint64_t postTransfer(pcclxGinEicQp* qp, const pcclxGinEicMem
     int peer, bool write, bool hasSignal, Segment signal, uint64_t signalValue, bool submit) {
   // Follow both MR boundaries. Keep the signal on the same QP and publish it
   // with the last data WQE so the peer sees a single notification.
+  auto* sink = reinterpret_cast<pcclxGinEicQpSink*>(qp->sinkAddr);
   if (bytes != 0) {
     checkRange(localWin, localOff, bytes);
     checkRange(remoteWin, remoteOff, bytes);
+    if (!write) (void)eicReadbackState(sink);
   }
   uint64_t ticket = UINT64_MAX;
   do {
@@ -638,14 +851,27 @@ PCCL_DEVICE_INLINE uint64_t postTransfer(pcclxGinEicQp* qp, const pcclxGinEicMem
     const bool sendSignal = last && hasSignal;
     const uint32_t count = (chunk != 0 ? 1u : 0u) + (sendSignal ? 1u : 0u);
     if (count == 0) return ticket;
-    const uint64_t base = eicReserveWqeSlots(qp, count);
+    EicBatch batch;
+    const uint64_t base = write ? eicReserveWqeSlots(qp, count, last && submit, &batch)
+                                : eicReserveWqeSlots(qp, count);
     if (!eicEnsureSlots<ctaShared>(qp, base + count)) return UINT64_MAX;
     if (chunk != 0)
       eicWriteRdmaWqe(qp, local.address, local.key, remote.address, remote.key,
                       static_cast<uint32_t>(chunk), base, write);
+    if (!write && chunk != 0) {
+      auto& slot = sink->readback->slots[base % qp->nwqes];
+      auto* segments = pccl::utility::loadConst(&localWin->local);
+      slot.rkey = pccl::utility::loadConst(&segments[localOff / pcclxGinEicMrSegmentBytes].localRkey);
+      slot.target = pccl::utility::loadConst(&localWin->target);
+      slot.end = base + 1;
+      if (slot.target != sink->readback->home)
+        atomicMax(&sink->readback->otherGetEnd, (unsigned long long)(base + 1));
+      atomicMax(&sink->postedGetEnd, (unsigned long long)(base + 1));
+    }
     if (sendSignal) eicWriteAtomicAddWqe(qp, signalValue, signal.address, signal.key, base + count - 1);
     ticket = base + count - 1;
-    eicSubmit<ctaShared>(qp, base, ticket, last && submit);
+    if (write) eicSubmitBatch<ctaShared>(qp, batch);
+    else eicSubmit<ctaShared>(qp, base, ticket, last && submit);
     bytes -= chunk;
     localOff += chunk;
     remoteOff += chunk;
@@ -667,6 +893,7 @@ PCCL_DEVICE_INLINE uint64_t postTransfer(pcclGinCtx ctx, pcclxGinEicQp* qp,
 struct Request {
   uint64_t ticket;
   int peer;
+  uint32_t valid;  // A first completion for peer zero must differ from an unused all-zero slot.
 };
 static_assert(sizeof(Request) <= sizeof(pcclGinRequest_t), "EIC request size");
 
@@ -699,14 +926,15 @@ PCCL_DEVICE_INLINE void postPutValue(pcclGinCtx ctx, Coop coop, int peer,
       const size_t chunk = remaining < segment.remaining ? remaining : segment.remaining;
       const bool last = remaining == chunk;
       const uint32_t count = last && hasSignal ? 2 : 1;
-      const uint64_t base = eicReserveWqeSlots(qp, count);
+      EicBatch batch;
+      const uint64_t base = eicReserveWqeSlots(qp, count, last && !(flags & pcclGinOptFlagsAggregateRequests), &batch);
       if (!eicEnsureSlots<ctaShared>(qp, base + count)) break;
       eicWriteInlineWqe(qp, reinterpret_cast<const char*>(&data) + sent,
                         static_cast<uint32_t>(chunk), segment.address, segment.key, base);
       if (count == 2)
         eicWriteAtomicAddWqe(qp, op == pcclGinSignalInc ? 1 : value,
                             remoteSignal.address, remoteSignal.key, base + 1);
-      eicSubmit<ctaShared>(qp, base, base + count - 1, last && !(flags & pcclGinOptFlagsAggregateRequests));
+      eicSubmitBatch<ctaShared>(qp, batch);
       sent += chunk;
     }
   }
@@ -808,7 +1036,7 @@ struct pcclGinApi_FlushAsync<PCCLX_NET_DEVICE_GIN_EIC> {
   PCCL_DEVICE_INLINE static void call(pcclGinCtx ctx, uint32_t peer, pcclGinRequest_t* request, uint32_t) {
     using namespace pcclx::gin::eic;
     auto* qp = pccl::utility::loadConst(&getContext(ctx)->mainQps) + peer;
-    *reinterpret_cast<Request*>(request) = {flushAsync(qp), static_cast<int>(peer)};
+    *reinterpret_cast<Request*>(request) = {flushAsync(qp), static_cast<int>(peer), 1u};
   }
 };
 
@@ -819,8 +1047,20 @@ struct pcclGinApi_Wait<PCCLX_NET_DEVICE_GIN_EIC> {
     using namespace pcclx::gin::eic;
     const auto& req = reinterpret_cast<const Request&>(request);
     if (req.ticket != UINT64_MAX) {
-      auto* qp = pccl::utility::loadConst(&getContext(ctx)->mainQps) + req.peer;
-      (void)eicPollCqAt(qp, req.ticket, abortFlag);
+      auto* qps = pccl::utility::loadConst(&getContext(ctx)->mainQps);
+      auto* qp = qps + req.peer;
+      // Capture the shared self SQ before polling can split the warp. Only
+      // batch requests that cover a pending GET in this context.
+      const uint32_t mask = __activemask();
+      auto* state = reinterpret_cast<pcclxGinEicQpSink*>(qp->sinkAddr);
+      const uint64_t posted = eicReadSqFrontier(state->postedGetEnd);
+      const bool batch = posted && posted <= req.ticket + 1 && eicReadSqFrontier(state->visibleGetEnd) < posted;
+      const uint32_t group = __match_any_sync(mask, (unsigned long long)(uintptr_t)(batch ? qps : nullptr));
+      const int result = eicPollCqAt(qp, req.ticket, abortFlag);
+      // Join once outside the locks, including aborted lanes. The reader
+      // rechecks visibility and can skip work completed by another waiter.
+      if (batch && (group & (group - 1))) __syncwarp(group);
+      if (result == 0) eicFinishGets<true>(qp, req.ticket + 1, abortFlag);
     }
   }
 };
