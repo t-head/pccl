@@ -7,6 +7,7 @@
  *************************************************************************/
 
 #include "group.h"
+#include "bootstrap.h"
 #include "debug.h"
 #include "enqueue.h"
 #include "transport.h"
@@ -207,7 +208,50 @@ fail:
 struct ncclGroupSymmetricJob {
   struct ncclAsyncJob base;
   ncclComm_t comm;
+  // Report only unanimous validation errors after joining the workers.
+  // Transport failures still go through the normal abort path.
+  ncclResult_t collectiveError;
 };
+
+// Symmetric kernel initialization itself uses collectives. Agree on the
+// entire registration order before any rank can take that path. Fixed-size
+// batches also let ranks with different queue lengths reject the same batch.
+static ncclResult_t checkWindowRegistrationFlags(ncclComm_t comm, ncclResult_t* collectiveError) {
+  auto* task = ncclIntruQueueHead(&comm->devrState.regTaskQueue);
+  auto* create = ncclIntruQueueHead(&comm->devrState.commCreateTaskQueue);
+  if ((!task && !create) || comm->nRanks == 1) return ncclSuccess;
+
+  struct FlagBatch {
+    uint32_t ginOnly, symmetric;
+    int count, more, creates;
+  };
+  FlagBatch* batches = nullptr;
+  ncclResult_t ret = ncclSuccess;
+  NCCLCHECK(ncclCalloc(&batches, comm->nRanks));
+  do {
+    FlagBatch local = {};
+    for (auto* p = create; p; p = p->next) local.creates++;
+    for (; task && local.count < 32; task = task->next, local.count++) {
+      if (task->winFlags & NCCL_WIN_GIN_ONLY) local.ginOnly |= 1u << local.count;
+      if (task->winFlags & NCCL_WIN_COLL_SYMMETRIC) local.symmetric |= 1u << local.count;
+    }
+    local.more = task != nullptr;
+    batches[comm->rank] = local;
+    NCCLCHECKGOTO(bootstrapAllGather(comm->bootstrap, batches, sizeof(FlagBatch)), ret, exit);
+    for (int r = 0; r < comm->nRanks; r++) {
+      const FlagBatch& peer = batches[r];
+      if (peer.count != local.count || peer.more != local.more || peer.creates != local.creates ||
+          peer.ginOnly != local.ginOnly || peer.symmetric != local.symmetric) {
+        WARN("Window registration counts or flags disagree between ranks %d and %d", comm->rank, r);
+        *collectiveError = ncclInvalidUsage;
+        goto exit;
+      }
+    }
+  } while (task);
+exit:
+  ncclFree(batches);
+  return ret;
+}
 
 ncclResult_t ncclCommGroupRegisterSymmetric(struct ncclAsyncJob* job_) {
   struct ncclGroupSymmetricJob* job = (struct ncclGroupSymmetricJob*)job_;
@@ -219,20 +263,16 @@ ncclResult_t ncclCommGroupRegisterSymmetric(struct ncclAsyncJob* job_) {
   HGGCCHECK(hggcGetDevice(&savedDev));
   HGGCCHECKGOTO(hggcSetDevice(comm->hggcDev), ret, fail);
 
+  NCCLCHECKGOTO(checkWindowRegistrationFlags(comm, &job->collectiveError), ret, fail);
+  if (job->collectiveError != ncclSuccess) goto exit;
+
   while (!ncclIntruQueueEmpty(&comm->devrState.regTaskQueue)) {
     struct ncclDevrRegTask* task = ncclIntruQueueDequeue(&comm->devrState.regTaskQueue);
     needsP2pDma |= ncclDevrWinRegEnabled(task->winFlags, ncclDevrRegisterLsa);
-    ret = ncclDevrWindowRegisterInGroup(comm, task->userPtr, task->userSize, task->winFlags, task->outWinDev);
+    ret = ncclDevrWindowRegisterInGroup(comm, task->userPtr, task->userSize, task->winFlags, task->outWinDev,
+                                         &job->collectiveError);
     ncclFree(task);
-    if (ret != ncclSuccess) {
-      // A rejected collective registration can have queued CE init on only
-      // the ranks requesting RMA. Do not run that collective on a later retry.
-      while (!ncclIntruQueueEmpty(&comm->rmaCeInitTaskQueue)) {
-        auto* ceTask = ncclIntruQueueDequeue(&comm->rmaCeInitTaskQueue);
-        ncclFree(ceTask);
-      }
-      goto fail;
-    }
+    if (ret != ncclSuccess) goto fail;
   }
 
   // Lazily allocate the p2p-DMA mailbox window the first time this comm
@@ -246,15 +286,18 @@ ncclResult_t ncclCommGroupRegisterSymmetric(struct ncclAsyncJob* job_) {
 
   while (!ncclIntruQueueEmpty(&comm->devrState.commCreateTaskQueue)) {
     struct ncclDevrCommCreateTask* task = ncclIntruQueueDequeue(&comm->devrState.commCreateTaskQueue);
-    NCCLCHECKGOTO(ncclDevrCommCreateInternal(comm, task->reqs, task->outDevComm, /*isInternal=*/false), ret, fail);
+    ret = ncclDevrCommCreateInternal(comm, task->reqs, task->outDevComm, /*isInternal=*/false,
+                                     &job->collectiveError);
     freeDevCommRequirements(task->reqs);
     ncclFree(task);
+    if (ret != ncclSuccess) goto fail;
   }
 
   while (!ncclIntruQueueEmpty(&comm->rmaCeInitTaskQueue)) {
     struct ncclRmaCeInitTask* task = ncclIntruQueueDequeue(&comm->rmaCeInitTaskQueue);
-    NCCLCHECKGOTO(ncclRmaCeInit(task->comm), ret, fail);
+    ret = ncclRmaCeInit(task->comm);
     ncclFree(task);
+    if (ret != ncclSuccess) goto fail;
   }
 
   while (!ncclIntruQueueEmpty(&comm->suspendTaskQueue)) {
@@ -272,7 +315,7 @@ ncclResult_t ncclCommGroupRegisterSymmetric(struct ncclAsyncJob* job_) {
 
 exit:
   HGGCCHECK(hggcSetDevice(savedDev));
-  return ret;
+  return ret == job->collectiveError ? ncclSuccess : ret;
 fail:
   goto exit;
 }
@@ -406,6 +449,21 @@ static void groupCleanup(ncclComm_t* groupCommHeadPtr, struct ncclIntruQueue<str
       }
 
       if (type == ncclGroupTaskTypeSymRegister) {
+        // The failed group owns the remaining tasks. Replaying them could
+        // write stale user outputs or run CE initialization on only some ranks.
+        while (!ncclIntruQueueEmpty(&comm->devrState.regTaskQueue)) {
+          auto* task = ncclIntruQueueDequeue(&comm->devrState.regTaskQueue);
+          ncclFree(task);
+        }
+        while (!ncclIntruQueueEmpty(&comm->devrState.commCreateTaskQueue)) {
+          auto* task = ncclIntruQueueDequeue(&comm->devrState.commCreateTaskQueue);
+          freeDevCommRequirements(task->reqs);
+          ncclFree(task);
+        }
+        while (!ncclIntruQueueEmpty(&comm->rmaCeInitTaskQueue)) {
+          auto* task = ncclIntruQueueDequeue(&comm->rmaCeInitTaskQueue);
+          ncclFree(task);
+        }
         while (!ncclIntruQueueEmpty(&comm->suspendTaskQueue)) {
           struct ncclMemManagerTask* task = ncclIntruQueueDequeue(&comm->suspendTaskQueue);
           ncclFree(task);
@@ -593,7 +651,8 @@ static ncclResult_t groupLaunch(struct ncclAsyncJob *job_, ncclSimInfo_t* simInf
         comm = cliqueHead;
         do {
           struct ncclGroupSymmetricJob* job;
-          NCCLCHECKGOTO(ncclCalloc(&job, 1), ret, fail);
+          ret = ncclCalloc(&job, 1);
+          if (ret != ncclSuccess) break;
           job->base.func = ncclCommGroupRegisterSymmetric;
           job->base.undo = nullptr;
           job->base.destructor = free;
@@ -604,11 +663,13 @@ static ncclResult_t groupLaunch(struct ncclAsyncJob *job_, ncclSimInfo_t* simInf
           ncclIntruQueueEnqueue(&asyncSymJobs, (struct ncclAsyncJob*)job);
           comm = comm->groupNext[type];
         } while (comm != nullptr && comm->intraComm0 == cliqueHead->intraComm0);
-        NCCLCHECKGOTO(asyncJobLaunch(&asyncSymJobs, groupAbortFlag), ret, fail);
+        if (ret == ncclSuccess) ret = asyncJobLaunch(&asyncSymJobs, groupAbortFlag);
         while (!ncclIntruQueueEmpty(&asyncSymJobs)) {
           struct ncclAsyncJob* job = ncclIntruQueueDequeue(&asyncSymJobs);
+          if (ret == ncclSuccess) ret = ((struct ncclGroupSymmetricJob*)job)->collectiveError;
           if (job->destructor) job->destructor((void*)job);
         }
+        if (ret != ncclSuccess) goto fail;
         cliqueHead = comm;
       } while (cliqueHead != nullptr);
     }

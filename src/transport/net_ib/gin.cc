@@ -351,6 +351,10 @@ ncclResult_t ncclGinIbGdakiGetProperties(int dev, ncclNetProperties_v12_t* props
   ncclNetProperties_v6_t physProps = {};
   NCCLCHECK(ncclIbGetPhysProperties(ncclGinIbGdakiDevIndexes[dev], &physProps));
   ncclGinIbFillV12Properties(physProps, props);
+  // The v6 NET properties only report peer memory. GDAKI also registers
+  // DMA-BUFs directly, which is required for multi-segment GIN windows.
+  if (ncclParamDmaBufEnable() && ncclIbDmaBufSupport(ncclGinIbGdakiDevIndexes[dev]) == ncclSuccess)
+    props->ptrSupport |= NCCL_PTR_DMABUF;
   props->netDeviceType = NCCL_NET_DEVICE_GIN_GDAKI;
   props->vProps.ndevs = 1;
   props->vProps.devs[0] = dev;

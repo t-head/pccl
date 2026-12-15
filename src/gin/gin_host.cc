@@ -403,22 +403,33 @@ ncclResult_t ncclGinRegister(struct pcclComm* comm, void* address, size_t size,
   }
   int mrFlags = (winFlags & NCCL_WIN_STRICT_ORDERING) ? NCCL_NET_MR_FLAG_FORCE_SO : 0;
   for (int n = 0; n < ginState->ginCommCount; n++) {
-    NCCLCHECK(ginState->ncclGin->regMrSym(ginState->ginComms[n], address, size, memType, mrFlags,
-                                          &ginHostWins[n], &ginDevWins[n]));
-    if (ginHostWins[n] == NULL) {
-      WARN("rank %d - GIN Symmetric register failed: buff %p, size %ld", comm->rank, address, size);
-      return ncclSystemError;
+    void* handle = nullptr;
+    ncclResult_t ret = ginState->ncclGin->regMrSym(ginState->ginComms[n], address, size, memType, mrFlags,
+                                                    &handle, &ginDevWins[n]);
+    if (ret != ncclSuccess || !handle) {
+      WARN("rank %d - GIN symmetric registration failed: buff %p, size %zu", comm->rank, address, size);
+      if (ret == ncclSuccess) ret = ncclSystemError;
+      // Only preceding connections own handles for this registration.
+      for (int i = 0; i < n; i++) {
+        NCCLCHECKIGNORE(ginState->ncclGin->deregMrSym(ginState->ginComms[i], ginHostWins[i]), ret);
+        ginHostWins[i] = nullptr;
+        ginDevWins[i] = nullptr;
+      }
+      return ret;
     }
+    ginHostWins[n] = handle;
   }
   return ncclSuccess;
 }
 
 ncclResult_t ncclGinDeregister(struct pcclComm* comm, void* ginHostWins[NCCL_GIN_MAX_CONNECTIONS]) {
   struct pcclGinState* ginState = &comm->sharedRes->ginState;
+  ncclResult_t ret = ncclSuccess;
   for (int n = 0; n < ginState->ginCommCount; n++) {
-    NCCLCHECK(ginState->ncclGin->deregMrSym(ginState->ginComms[n], ginHostWins[n]));
+    if (ginHostWins[n]) NCCLCHECKIGNORE(ginState->ncclGin->deregMrSym(ginState->ginComms[n], ginHostWins[n]), ret);
+    ginHostWins[n] = nullptr;
   }
-  return ncclSuccess;
+  return ret;
 }
 
 ncclResult_t ncclGinQueryLastError(struct pcclGinState* ginState, bool* hasError) {
