@@ -58,17 +58,19 @@ static int getNthreads(const char* name, int env, int min, int max, int def) {
 //     NCCL_PROTO="^LL128;allreduce:LL128"
 // Enable everything but LL128, but only LL128 for allreduce.
 ncclResult_t ncclParseList(const char* str, const char* prefixElems[], int nprefixes, const char* elems[],
-    int nelems, int* list, bool* hasOverride) {
+    int nelems, int* list, int* forced) {
   ncclResult_t ret = ncclSuccess;
-  bool hasPositiveSelect = false;
-  if (hasOverride != nullptr) *hasOverride = false;
   int* defaultList = nullptr;
+  int* prefixPositiveSelect = nullptr;
   char* fullStr = nullptr;
   char* tmpFullStr = nullptr;
   char* fullToken = nullptr;
   char* subToken = nullptr;
   size_t listCount = (size_t)nprefixes * nelems;
   NCCLCHECKGOTO(ncclCalloc(&defaultList, listCount), ret, exit);
+  if (forced != nullptr && nprefixes > 0) {
+    NCCLCHECKGOTO(ncclCalloc(&prefixPositiveSelect, nprefixes), ret, exit);
+  }
   memcpy(defaultList, list, listCount * sizeof(int));
   fullStr = strdup(str);
   fullToken = strtok_r(fullStr, ";", &tmpFullStr);
@@ -95,13 +97,15 @@ ncclResult_t ncclParseList(const char* str, const char* prefixElems[], int npref
       unset = 1; set = 0; elemList++;
     } else {
       unset = 0; set = 1;
-      hasPositiveSelect = true;
     }
 
     bool foundPrefix = false;
     for (int p=0; p<nprefixes; p++) {
       if (prefix && strcasecmp(prefix, prefixElems[p]) != 0) continue;
       foundPrefix = true;
+      if (prefixPositiveSelect != nullptr) {
+        prefixPositiveSelect[p] = set;
+      }
       for (int e=0; e<nelems; e++) {
         list[p*nelems+e] = unset ? defaultList[p*nelems+e] : 0;
       }
@@ -139,13 +143,19 @@ ncclResult_t ncclParseList(const char* str, const char* prefixElems[], int npref
     fullToken = strtok_r(NULL, ";", &tmpFullStr);
   }
 
-  if (hasOverride != nullptr) {
-    *hasOverride = hasPositiveSelect || memcmp(list, defaultList, listCount * sizeof(int)) != 0;
+  if (forced != nullptr && nprefixes > 0) {
+    for (int p = 0; p < nprefixes; p++) {
+      if (prefixPositiveSelect[p] ||
+          memcmp(&list[p*nelems], &defaultList[p*nelems], (size_t)nelems * sizeof(int)) != 0) {
+        forced[p] |= 1;
+      }
+    }
   }
 
 exit:
   ncclFree(subToken);
   ncclFree(fullStr);
+  ncclFree(prefixPositiveSelect);
   ncclFree(defaultList);
   return ret;
 }
@@ -415,12 +425,11 @@ ncclResult_t ncclTopoTuneModel(ncclComm_t comm, int minCompCap, int maxCompCap, 
   }
   int* algoEnable = comm->algoEnable;
 
-  comm->protoUserOverride = false;
   const char *protoStr = pcclGetEnvWithDualPrefix("PCCL_PROTO");
   if (protoStr) {
     INFO(NCCL_ENV, "PCCL_PROTO set by environment to %s", protoStr);
     NCCLCHECK(ncclParseList(protoStr, ncclFuncStr, NCCL_NUM_FUNCTIONS_WITH_P2P, ncclProtoStr, NCCL_NUM_PROTOCOLS,
-        protoEnable, &comm->protoUserOverride));
+        protoEnable, comm->tuningContext.forced));
   }
 
   const char *algoStr = pcclGetEnvWithDualPrefix("PCCL_ALGO");
