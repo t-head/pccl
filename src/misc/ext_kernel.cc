@@ -97,7 +97,12 @@ ncclResult_t pcclExtKernelPluginLoad(ncclComm_t comm) {
   // Initialize to NULL by default if plugin extKernel cannot be loaded.
   comm->extKernel = NULL;
   if (pcclParamEnableExtKernel() == 0) return ncclSuccess;
-  if (comm->algoUserOverride || comm->protoUserOverride) {
+  // Skip plugin initialization (and device workspace allocation) when every
+  // collective supported by the ext-kernel plugin has an effective PCCL_ALGO
+  // or PCCL_PROTO override. Per-collective overrides are enforced at enqueue.
+  if (comm->tuningContext.forced[ncclFuncAllReduce] &&
+      comm->tuningContext.forced[ncclFuncAllGather] &&
+      comm->tuningContext.forced[ncclFuncReduceScatter]) {
     INFO(NCCL_EXT, "Skip ext kernel init due to effective PCCL_ALGO or PCCL_PROTO override");
     return ncclSuccess;
   }
