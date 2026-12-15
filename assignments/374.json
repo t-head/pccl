@@ -1,0 +1,23 @@
+{
+  "classification": {
+    "base_ref": "main",
+    "head_sha": "f44250c6b341d37ddddddf3e330bde1b1e93de7c",
+    "input_fingerprint": "aa40317f8b34bcfb1179dbd595c24286a681502c449ad31671dbc96b84329383",
+    "omitted_patches": [],
+    "pr_number": 374,
+    "proposal": {
+      "additional_modules": [],
+      "modules": [
+        "gin",
+        "device-api"
+      ],
+      "reason": "- gin: `src/gin/gin_host.cc` and `src/plugin/gin.cc` implement the core behavior change\u2014per-communicator multi-backend GIN state, backend/capability negotiation, peer-set validation, context creation/selection, and v13/v14/v15 plugin migration\u2014so GIN owns the main functional risk and correctness.\n- device-api: `src/include/pccl_device/core.h` and `src/include/pccl_device/gin*.h` change public device-comm contracts (new connection types, custom peer arrays/stride, signal-strength semantics, timeout-capable waits/flush/barriers, added ABI fields), requiring device-API review separate from host GIN internals."
+    },
+    "run_number": 619
+  },
+  "pending_run_id": 49455573825,
+  "reviewers": {
+    "device-api": 335834228,
+    "gin": 333277982
+  }
+}
