@@ -138,7 +138,9 @@ defaults so their transport options match the internal suite commands.
   The result retains cleanup errors as well as any launcher-stop/reap errors.
 - Cancellation during Case-result or final-summary publication is reflected in
   the persisted Case, the summary and the run outcome, even for the last Case.
-- Multi-node commands run only on the master. Each Case has a unique ID.
+- Multi-node commands run only on the master. Before launching, the executor
+  requires one distinct hostfile worker per requested node and snapshots the
+  same allocation for launch and recovery. Each Case has a unique ID.
   On each worker, checking admission and enrolling a process in its Case
   cgroup share a lock with sealing admission. On every Case outcome, the
   runner seals admission on all workers, then drains the cgroups before

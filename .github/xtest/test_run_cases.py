@@ -858,6 +858,36 @@ class CsvRunnerTests(unittest.TestCase):
         self.assertTrue(marker.exists())
         self.assertEqual(recovery.call_count, 2)
 
+    def test_invalid_multinode_hostfile_is_rejected_before_launch(self):
+        hostfile = self.root / 'hosts.cfg'
+        inputs = self.inputs([{'cmd': 'true'}], nodes=2)
+        for contents in ('worker-a slots=2\nworker-a slots=2\n', '# no workers\n',
+                         'worker-a\n', 'worker-a\nworker-b\nworker-c\n'):
+            with self.subTest(contents=contents), mock.patch.object(run_cases, 'run_case') as launch:
+                hostfile.write_text(contents)
+                with self.assertRaisesRegex(ValueError, 'one distinct worker per requested node'):
+                    self.execute(inputs, hostfile)
+                launch.assert_not_called()
+                self.assertFalse((self.root / f'output-{self.output_number}').exists())
+
+    def test_multinode_launch_and_recovery_share_validated_hostfile_snapshot(self):
+        hostfile = self.root / 'hosts.cfg'
+        contents = '# allocated workers\nworker-a slots=4\nworker-b slots=4\n'
+        hostfile.write_text(contents)
+        original_run = run_cases.run_case
+
+        def launch(case, runtime, interrupted):
+            hostfile.write_text('wrong-worker\n')
+            self.assertEqual(runtime['hostfile'].read_text(), contents)
+            return original_run(case, runtime, interrupted)
+
+        inputs = self.inputs([{'cmd': 'cmp {hostfile} hosts.cfg && grep -q "worker-b slots=4" hosts.cfg'}], nodes=2)
+        with mock.patch.object(run_cases, 'run_case', side_effect=launch), \
+                mock.patch.object(run_cases, '_remote_recovery', return_value={'safe': True}) as recover:
+            rows = self.execute(inputs, hostfile)
+        self.assertEqual(rows[0]['status'], 'PASSED')
+        self.assertCountEqual([call.args[0] for call in recover.call_args_list], ['worker-a', 'worker-b'] * 2)
+
     def test_late_multinode_cancel_recovers_each_worker_exactly_once(self):
         hostfile = self.root / 'hosts.cfg'
         hostfile.write_text('worker-a\nworker-b\n')
@@ -1072,7 +1102,8 @@ class CsvRunnerTests(unittest.TestCase):
         output = self.root / 'recovery-output'
         directory = output / case['plan'] / case['suite'] / case['name']
         directory.mkdir(parents=True)
-        runtime = {'hostfile': hostfile, 'test_root': self.test_root, 'output': output,
+        runtime = {'hostfile': hostfile, 'workers': ('worker-a', 'worker-b'),
+                   'test_root': self.test_root, 'output': output,
                    'recovery_id': 'a' * 32}
         with mock.patch.object(run_cases, '_remote_recovery', return_value={'safe': True}) as recover:
             safe = run_cases._recover_multinode(case, runtime)

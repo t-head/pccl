@@ -3,6 +3,7 @@
 
 import errno
 import json
+import multiprocessing
 import os
 from pathlib import Path
 import signal
@@ -16,6 +17,70 @@ import remote_recovery
 
 CASE_ID = 'a' * 32
 WRAPPER = Path(__file__).resolve().parent / 'cluster-bin' / 'cluster_case_ssh.sh'
+
+
+def run_admission_race(root, role, first, locked, contended, proceed, executed):
+    """Use real inter-process locks, with regular files standing in for cgroups."""
+    state = root / 'admission'
+    flock = remote_recovery.fcntl.flock
+    real_open = os.open
+    pread, pwrite = os.pread, os.pwrite
+
+    def observe_flock(fd, operation):
+        try:
+            return flock(fd, operation)
+        except BlockingIOError:
+            contended.set()
+            raise
+
+    def pause_with_lock():
+        if role == first:
+            locked.set()
+            if not proceed.wait(5):
+                raise TimeoutError('test did not release lock holder')
+
+    def read_admission(*args):
+        result = pread(*args)
+        pause_with_lock()
+        return result
+
+    def write_seal(*args):
+        pause_with_lock()
+        return pwrite(*args)
+
+    def open_control_file(path, flags, *args):
+        if Path(path).name == 'cgroup.procs':
+            return real_open(path, flags | os.O_CREAT, 0o600)
+        return real_open(path, flags, *args)
+
+    def exec_case(*args):
+        (root / 'command-ran').touch()
+        executed.set()
+
+    def drain_fixture(_):
+        if not executed.wait(5):
+            raise TimeoutError('test launcher did not run')
+        return False
+
+    def remove_fixture(path):
+        (path / 'cgroup.procs').unlink()
+        os.rmdir(path)
+
+    with mock.patch.object(remote_recovery.fcntl, 'flock', side_effect=observe_flock):
+        if role == 'launch':
+            with mock.patch.object(os, 'pread', side_effect=read_admission), \
+                    mock.patch.object(os, 'open', side_effect=open_control_file), \
+                    mock.patch.object(os, 'execv', side_effect=exec_case):
+                try:
+                    remote_recovery.launch(CASE_ID, 'true', root, state)
+                except ValueError as error:
+                    (root / 'launch-rejected').write_text(str(error))
+        else:
+            with mock.patch.object(os, 'pwrite', side_effect=write_seal), \
+                    mock.patch.object(remote_recovery, '_populated', side_effect=drain_fixture), \
+                    mock.patch.object(Path, 'rmdir', remove_fixture):
+                report = remote_recovery.recover(CASE_ID, root, state_root=state)
+            (root / 'recovery.json').write_text(json.dumps(report))
 
 
 class RemoteRecoveryTests(unittest.TestCase):
@@ -58,6 +123,43 @@ class RemoteRecoveryTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'admission is sealed'):
             remote_recovery.launch(CASE_ID, 'true', self.root, self.state)
         self.assertFalse(self.cgroup.exists())
+
+    def test_launch_and_recovery_contend_for_admission_in_both_orders(self):
+        context = multiprocessing.get_context('spawn')
+        for first, second in (('launch', 'recover'), ('recover', 'launch')):
+            with self.subTest(first=first):
+                root = self.root / first
+                root.mkdir()
+                locked, contended, proceed, executed = (context.Event() for _ in range(4))
+                processes = [context.Process(target=run_admission_race,
+                                             args=(root, role, first, locked, contended, proceed, executed))
+                             for role in (first, second)]
+                try:
+                    processes[0].start()
+                    self.assertTrue(locked.wait(5), 'first process did not hold the admission lock')
+                    processes[1].start()
+                    self.assertTrue(contended.wait(1.5), 'second process did not contend for the lock')
+                    proceed.set()
+                    for process in processes:
+                        process.join(6)
+                        self.assertEqual(process.exitcode, 0)
+                finally:
+                    proceed.set()
+                    for process in processes:
+                        if process.is_alive():
+                            process.terminate()
+                            process.join(2)
+
+                report = json.loads((root / 'recovery.json').read_text())
+                self.assertTrue(report['safe'], report)
+                self.assertEqual((root / 'command-ran').exists(), first == 'launch')
+                if first == 'recover':
+                    self.assertEqual((root / 'launch-rejected').read_text(), 'Case admission is sealed')
+                else:
+                    self.assertEqual(len(report['before']), 1)
+                with self.assertRaisesRegex(ValueError, 'admission is sealed'):
+                    remote_recovery.launch(CASE_ID, 'false', root, root / 'admission')
+                self.assertFalse((root / f'pccl-recovery-{CASE_ID}').exists())
 
     def test_live_cgroup_is_killed_and_removed(self):
         self.create_cgroup('123\n', '1')

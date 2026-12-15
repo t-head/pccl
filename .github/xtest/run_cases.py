@@ -801,17 +801,18 @@ def _remote_recovery(host, script, case_id, *, seal_only=False):
     return report
 
 
+def _hostfile_workers(contents):
+    return tuple(fields[0] for line in contents.splitlines()
+                 if (fields := line.split()) and not fields[0].startswith("#"))
+
+
 def _recover_multinode(case, runtime):
     """Seal admission everywhere before draining the Case; never relaunch MPI."""
-    hosts = []
-    for line in Path(runtime["hostfile"]).read_text().splitlines():
-        fields = line.split()
-        if fields and not fields[0].startswith("#"):
-            hosts.append(fields[0])
+    hosts = runtime["workers"]
     script = runtime["test_root"] / "pccl" / ".github" / "xtest" / "remote_recovery.py"
     report = {"safe": False, "case_id": runtime["recovery_id"], "workers": {}}
-    if len(hosts) != len(set(hosts)) or len(hosts) != case["suite_spec"]["nodes"] or not script.is_file():
-        report["error"] = "Invalid allocated worker list or missing remote recovery helper"
+    if not script.is_file():
+        report["error"] = "Missing remote recovery helper"
     else:
         case_id = runtime["recovery_id"]
         with ThreadPoolExecutor(max_workers=len(hosts)) as executor:
@@ -840,8 +841,8 @@ def _capture_dmesg(case, runtime):
         if suite["nodes"] == 1:
             captures = [("dmesg.log", ["dmesg"])]
         else:
-            hosts = [line.split()[0] for line in Path(runtime["hostfile"]).read_text().splitlines()
-                     if line.split() and not line.split()[0].startswith("#")]
+            hosts = (runtime["workers"] if "workers" in runtime
+                     else _hostfile_workers(Path(runtime["hostfile"]).read_text()))
             captures = [(f"dmesg-worker-{index}.log", ["cluster-ssh", host, "dmesg"])
                         for index, host in enumerate(hosts)]
 
@@ -894,12 +895,17 @@ def run_all(inputs, test_root, binary_dir, output, hostfile=None, base_environme
         raise ValueError("test_root and binary_dir must be existing directories")
     if output.exists():
         raise ValueError("Output directory already exists")
-    multiple = any(case["suite_spec"]["nodes"] > 1 for case in inputs["cases"])
-    if multiple and os.environ.get("NODE_RANK", "0") != "0":
+    node_counts = {case["suite_spec"]["nodes"] for case in inputs["cases"] if case["suite_spec"]["nodes"] > 1}
+    workers = ()
+    if node_counts and os.environ.get("NODE_RANK", "0") != "0":
         raise ValueError("Multi-node commands may run only on the master/controller")
-    if any(case["suite_spec"]["nodes"] > 1 for case in inputs["cases"]):
+    if node_counts:
         if hostfile is None or not hostfile.is_file():
             raise ValueError("Multi-node Cases require an allocated hostfile")
+        hostfile_contents = hostfile.read_text()
+        workers = _hostfile_workers(hostfile_contents)
+        if len(workers) != len(set(workers)) or node_counts != {len(workers)}:
+            raise ValueError("Allocated hostfile must list one distinct worker per requested node")
         for relative in ("cluster-bin/cluster-ssh", "cluster-bin/cluster-exec",
                          "cluster-bin/cluster_case_ssh.sh", "remote_recovery.py"):
             if not (test_root / "pccl" / ".github" / "xtest" / relative).is_file():
@@ -907,9 +913,14 @@ def run_all(inputs, test_root, binary_dir, output, hostfile=None, base_environme
         if any("/run/cluster/bin/" in case["cmd"] for case in inputs["cases"]):
             raise ValueError("Absolute cluster-ssh paths bypass per-Case cgroup ownership")
     output.mkdir(parents=True, exist_ok=False)
+    if workers:
+        # Launch against the same allocation snapshot used by recovery, even
+        # if the original hostfile is replaced after validation.
+        hostfile = output / "allocated-hosts.cfg"
+        hostfile.write_text(hostfile_contents, encoding="utf-8")
     _write_json(output / "build.json", build_identity)
     runtime = {"test_root": test_root, "binary_dir": binary_dir, "runner_root": _runner_root(test_root),
-               "output": output, "hostfile": hostfile, "input": inputs["directory"],
+               "output": output, "hostfile": hostfile, "workers": workers, "input": inputs["directory"],
                "python_bin": _stage_interpreter(output), "mpi_interface": mpi_interface,
                "base_environment": dict(os.environ if base_environment is None else base_environment),
                "map_nvidia_devices": map_nvidia_devices}
