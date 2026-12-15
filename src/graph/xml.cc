@@ -680,7 +680,7 @@ ncclResult_t ncclTopoGetXmlFromGpu(struct ncclXmlNode* pciNode, hgmlDevice_t hgm
     if (hgmlDev == NULL) {
       const char* busId;
       NCCLCHECK(xmlGetAttr(pciNode, "busid", &busId));
-      if (busId == NULL || hggcDeviceGetByPCIBusId(&dev, busId) != hggcSuccess) dev = -1;
+      if (busId == NULL || !HGGCSUCCESS(hggcDeviceGetByPCIBusId(&dev, busId))) dev = -1;
     } else {
       NCCLCHECK(pcclHgmlDeviceGetIndex(hgmlDev, (unsigned int*)&dev));
     }

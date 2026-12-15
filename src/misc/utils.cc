@@ -23,10 +23,10 @@
 // Get current Compute Capability
 int ncclHggcCompCap() {
   int hggcDev;
-  if (hggcGetDevice(&hggcDev) != hggcSuccess) return 0;
+  if (!HGGCSUCCESS(hggcGetDevice(&hggcDev))) return 0;
   int ccMajor, ccMinor;
-  if (hggcDeviceGetAttribute(&ccMajor, hggcDevAttrComputeCapabilityMajor, hggcDev) != hggcSuccess) return 0;
-  if (hggcDeviceGetAttribute(&ccMinor, hggcDevAttrComputeCapabilityMinor, hggcDev) != hggcSuccess) return 0;
+  if (!HGGCSUCCESS(hggcDeviceGetAttribute(&ccMajor, hggcDevAttrComputeCapabilityMajor, hggcDev))) return 0;
+  if (!HGGCSUCCESS(hggcDeviceGetAttribute(&ccMinor, hggcDevAttrComputeCapabilityMinor, hggcDev))) return 0;
   return ccMajor*10+ccMinor;
 }
 

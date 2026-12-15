@@ -70,8 +70,13 @@
     }                                                        \
 } while(false)
 
-// Returns true when a hggcXxx call succeeded; usable inside if() conditions.
-#define HGGCSUCCESS(cmd) ((cmd) == hggcSuccess)
+// Clear non-fatal HGGC errors when the caller can continue after a failed call.
+static inline hggcError_t hggc_clear(hggcError_t err) {
+  if (err != hggcSuccess) (void)hggcGetLastError();
+  return err;
+}
+
+#define HGGCSUCCESS(cmd) (hggc_clear(cmd) == hggcSuccess)
 
 #include <errno.h>
 // Check system calls
