@@ -1,0 +1,21 @@
+{
+  "classification": {
+    "base_ref": "release/v2.3.0",
+    "head_sha": "0bb3d79204c91a86be3fc21e94ee74192c02dfd3",
+    "input_fingerprint": "18671592ad8fe0832f2911fa90aef8be4ca3a7191ff91b3f45cb262bdeeb60e5",
+    "omitted_patches": [],
+    "pr_number": 377,
+    "proposal": {
+      "additional_modules": [],
+      "modules": [
+        "enqueue"
+      ],
+      "reason": "src/enqueue.cc adds supportsVariableKernelArgs() and updates finishPlan() to gate plan->kernelArgsSize by HGGC driver version, forcing kMaxKernelArgsBytes on unsupported/unknown versions. This is a host runtime planning/launch-argument sizing behavior change in enqueue logic, with no independent change to another module\u2019s contract."
+    },
+    "run_number": 655
+  },
+  "pending_run_id": 49537038129,
+  "reviewers": {
+    "enqueue": 341349555
+  }
+}
