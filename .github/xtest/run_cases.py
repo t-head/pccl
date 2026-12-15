@@ -747,6 +747,11 @@ def run_case(case, runtime, interrupted):
     # An unexpected exception propagates past this point: never publish a
     # placeholder result or hide the original failure with a write error.
     row["raw_log"] = "raw.log" if log_path.is_file() else ""
+    return row
+
+
+def _publish_case(case, runtime, row, interrupted):
+    directory = runtime["output"] / case["plan"] / case["suite"] / case["name"]
     result_path = directory / "result.json"
     _mark_cancelled(row, interrupted[0])
     _write_json(result_path, row)
@@ -754,7 +759,6 @@ def run_case(case, runtime, interrupted):
     # during the first write must be reflected on disk and in the returned row.
     if _mark_cancelled(row, interrupted[0]):
         _write_json(result_path, row)
-    return row
 
 
 def _mark_cancelled(row, signum):
@@ -771,9 +775,11 @@ def _not_run(case, reason):
             "duration_seconds": 0, "error": reason, "raw_log": ""}
 
 
-def _remote_recovery(host, script, case_id):
+def _remote_recovery(host, script, case_id, *, seal_only=False):
     command = ["timeout", "-k", "2s", "10s", "cluster-exec", host,
                "python3", str(script), "--case-id", case_id]
+    if seal_only:
+        command.append("--seal-only")
     try:
         result = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True,
                                 text=True, timeout=15)
@@ -795,8 +801,8 @@ def _remote_recovery(host, script, case_id):
     return report
 
 
-def _recover_multinode(case, runtime, row):
-    """Confirm remote Case processes are gone; never perform another MPI health probe."""
+def _recover_multinode(case, runtime):
+    """Seal admission everywhere before draining the Case; never relaunch MPI."""
     hosts = []
     for line in Path(runtime["hostfile"]).read_text().splitlines():
         fields = line.split()
@@ -804,21 +810,25 @@ def _recover_multinode(case, runtime, row):
             hosts.append(fields[0])
     script = runtime["test_root"] / "pccl" / ".github" / "xtest" / "remote_recovery.py"
     report = {"safe": False, "case_id": runtime["recovery_id"], "workers": {}}
-    if not hosts or not script.is_file():
-        report["error"] = "Missing allocated workers or remote recovery helper"
+    if len(hosts) != len(set(hosts)) or len(hosts) != case["suite_spec"]["nodes"] or not script.is_file():
+        report["error"] = "Invalid allocated worker list or missing remote recovery helper"
     else:
+        case_id = runtime["recovery_id"]
         with ThreadPoolExecutor(max_workers=len(hosts)) as executor:
-            results = executor.map(
-                lambda host: _remote_recovery(host, script, runtime["recovery_id"]), hosts)
+            seals = list(executor.map(lambda host: _remote_recovery(host, script, case_id, seal_only=True), hosts))
+            # Still attempt to seal and clean each worker in the recovery
+            # command even if the initial barrier failed on a peer.
+            results = executor.map(lambda host: _remote_recovery(host, script, case_id), hosts)
             report["workers"] = dict(zip(hosts, results))
-        report["safe"] = all(worker.get("safe") is True for worker in report["workers"].values())
-    directory = runtime["output"] / case["plan"] / case["suite"] / case["name"]
-    _write_json(directory / "recovery.json", report)
+        report["admission"] = dict(zip(hosts, seals))
+        report["safe"] = all(worker.get("safe") is True for worker in (*seals, *report["workers"].values()))
     for host, worker in report["workers"].items():
         residual = len(worker.get("remaining", worker.get("before", [])))
         print(f"Remote recovery {host}: safe={worker.get('safe')} candidates={residual}", flush=True)
     if not report["safe"]:
         print("Remote recovery report: " + json.dumps(report, sort_keys=True), flush=True)
+    directory = runtime["output"] / case["plan"] / case["suite"] / case["name"]
+    _write_json(directory / "recovery.json", report)
     return report["safe"]
 
 
@@ -902,8 +912,7 @@ def run_all(inputs, test_root, binary_dir, output, hostfile=None, base_environme
                "output": output, "hostfile": hostfile, "input": inputs["directory"],
                "python_bin": _stage_interpreter(output), "mpi_interface": mpi_interface,
                "base_environment": dict(os.environ if base_environment is None else base_environment),
-               "map_nvidia_devices": map_nvidia_devices,
-               "recovery_id": uuid.uuid4().hex}
+               "map_nvidia_devices": map_nvidia_devices}
     interrupted = [None]
 
     def cancel(signum, frame):
@@ -920,24 +929,42 @@ def run_all(inputs, test_root, binary_dir, output, hostfile=None, base_environme
             if interrupted[0] is not None:
                 rows.append(_not_run(case, "Cancelled before Case start"))
                 continue
-            row = run_case(case, runtime, interrupted)
+            multinode = case["suite_spec"]["nodes"] > 1
+            if multinode:
+                runtime["recovery_id"] = uuid.uuid4().hex
+            row = None
+            try:
+                row = run_case(case, runtime, interrupted)
+            finally:
+                if multinode:
+                    cleanup_error = "Remote process cleanup not confirmed (see recovery.json)"
+                    try:
+                        recovered = _recover_multinode(case, runtime)
+                    except (OSError, ValueError, subprocess.SubprocessError) as error:
+                        recovered = False
+                        cleanup_error = f"Remote process cleanup not confirmed: {error}"
+                    if not recovered:
+                        runtime["local_cleanup_error"] = "; ".join(filter(
+                            None, [runtime.get("local_cleanup_error"), cleanup_error]))
+                        if row is None:
+                            print(cleanup_error, file=sys.stderr)
+                        else:
+                            row["error"] = "; ".join(filter(None, [row["error"], cleanup_error]))
+                            if row["status"] == "PASSED":
+                                row["status"] = "FAILED"
+            try:
+                _publish_case(case, runtime, row, interrupted)
+            finally:
+                if row["status"] != "PASSED":
+                    _capture_dmesg(case, runtime)
             rows.append(row)
             last_executed = case, row
             print(f'[{len(rows)}/{len(inputs["cases"])}] '
                   f'{case["plan"]}/{case["suite"]}/{case["name"]}: {row["status"]}', flush=True)
-            if row["status"] != "PASSED":
-                recovered = True
-                if case["suite_spec"]["nodes"] > 1:
-                    recovered = _recover_multinode(case, runtime, row)
-                _capture_dmesg(case, runtime)
-                if runtime.get("local_cleanup_error"):
-                    rows.extend(_not_run(remaining, runtime["local_cleanup_error"])
-                                for _, remaining in ordered[len(rows):])
-                    break
-                if case["suite_spec"]["nodes"] > 1 and (not recovered or row["status"] == "CANCELLED"):
-                    reason = "Stopped after multi-node recovery failure; remote process cleanup is not confirmed"
-                    rows.extend(_not_run(remaining, reason) for _, remaining in ordered[len(rows):])
-                    break
+            if runtime.get("local_cleanup_error"):
+                rows.extend(_not_run(remaining, runtime["local_cleanup_error"])
+                            for _, remaining in ordered[len(rows):])
+                break
         expected = {(case["plan"], case["suite"], case["name"]) for case in inputs["cases"]}
         actual = {(row["plan"], row["suite"], row["name"]) for row in rows}
         if len(rows) != len(inputs["cases"]) or actual != expected:
@@ -952,15 +979,9 @@ def run_all(inputs, test_root, binary_dir, output, hostfile=None, base_environme
             signal.pthread_sigmask(signal.SIG_SETMASK, handoff_mask)
             handoff_mask = None
             final_case, last = last_executed
-            # Other Cases already received recovery and diagnostics inside the loop.
+            # Every multi-node Case has already been sealed and drained.
             was_passing = last["status"] == "PASSED"
             if _mark_cancelled(last, interrupted[0]):
-                if was_passing and final_case["suite_spec"]["nodes"] > 1:
-                    try:
-                        if not _recover_multinode(final_case, runtime, last):
-                            last["error"] += "; Remote process cleanup not confirmed (see recovery.json)"
-                    except (OSError, ValueError, subprocess.SubprocessError) as error:
-                        last["error"] += f"; Remote process cleanup not confirmed: {error}"
                 if was_passing:
                     _capture_dmesg(final_case, runtime)
                 _write_json(output / last["plan"] / last["suite"] / last["name"] / "result.json", last)

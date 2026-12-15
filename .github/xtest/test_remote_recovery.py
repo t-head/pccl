@@ -23,6 +23,7 @@ class RemoteRecoveryTests(unittest.TestCase):
         self.temporary = tempfile.TemporaryDirectory()
         self.root = Path(self.temporary.name)
         self.cgroup = self.root / f'pccl-recovery-{CASE_ID}'
+        self.state = self.root / 'admission'
 
     def tearDown(self):
         self.temporary.cleanup()
@@ -37,16 +38,25 @@ class RemoteRecoveryTests(unittest.TestCase):
         (self.cgroup / 'cgroup.procs').write_text(members)
         (self.cgroup / 'cgroup.events').write_text(f'populated {populated}\nfrozen 0\n')
 
+    def recover(self, case_id=CASE_ID, **kwargs):
+        return remote_recovery.recover(case_id, self.root, state_root=self.state, **kwargs)
+
     def test_missing_cgroup_is_clean(self):
-        report = remote_recovery.recover(CASE_ID, self.root)
+        report = self.recover()
         self.assertTrue(report['safe'])
         self.assertEqual(report['before'], [])
+        with self.assertRaisesRegex(ValueError, 'admission is sealed'):
+            remote_recovery.launch(CASE_ID, 'true', self.root, self.state)
+        self.assertFalse(self.cgroup.exists())
 
     def test_empty_cgroup_is_removed(self):
         self.create_cgroup()
         with mock.patch.object(Path, 'rmdir', side_effect=lambda: self.remove_cgroup(self.cgroup)):
-            report = remote_recovery.recover(CASE_ID, self.root)
+            report = self.recover()
         self.assertTrue(report['safe'])
+        self.assertFalse(self.cgroup.exists())
+        with self.assertRaisesRegex(ValueError, 'admission is sealed'):
+            remote_recovery.launch(CASE_ID, 'true', self.root, self.state)
         self.assertFalse(self.cgroup.exists())
 
     def test_live_cgroup_is_killed_and_removed(self):
@@ -54,7 +64,7 @@ class RemoteRecoveryTests(unittest.TestCase):
         with mock.patch.object(remote_recovery, '_populated', side_effect=[True, False]), \
                 mock.patch.object(remote_recovery, '_kill') as kill, \
                 mock.patch.object(Path, 'rmdir', side_effect=lambda: self.remove_cgroup(self.cgroup)):
-            report = remote_recovery.recover(CASE_ID, self.root, sleeper=lambda _: None)
+            report = self.recover(sleeper=lambda _: None)
         self.assertTrue(report['safe'])
         self.assertEqual(report['before'], [123])
         self.assertEqual(report['remaining'], [])
@@ -64,8 +74,8 @@ class RemoteRecoveryTests(unittest.TestCase):
     def test_live_cgroup_that_cannot_be_emptied_is_unsafe(self):
         self.create_cgroup('123\n', '1')
         with mock.patch.object(remote_recovery, '_kill'), \
-                mock.patch.object(remote_recovery.time, 'monotonic', side_effect=[0, 0, 3]):
-            report = remote_recovery.recover(CASE_ID, self.root, sleeper=lambda _: None)
+                mock.patch.object(remote_recovery.time, 'monotonic', side_effect=[0, 0, 0, 3]):
+            report = self.recover(sleeper=lambda _: None)
         self.assertFalse(report['safe'])
         self.assertEqual(report['remaining'], [123])
         self.assertTrue(self.cgroup.exists())
@@ -74,7 +84,7 @@ class RemoteRecoveryTests(unittest.TestCase):
         self.create_cgroup('123\n', '1')
         with mock.patch.object(remote_recovery, '_kill', side_effect=PermissionError(errno.EACCES, 'denied')), \
                 mock.patch.object(remote_recovery, '_signal_members') as fallback:
-            report = remote_recovery.recover(CASE_ID, self.root)
+            report = self.recover()
         self.assertFalse(report['safe'])
         self.assertEqual(report['remaining'], [123])
         self.assertIn('denied', report['errors'][0])
@@ -96,22 +106,24 @@ class RemoteRecoveryTests(unittest.TestCase):
             procs.write_text('')
             (self.cgroup / 'cgroup.events').write_text('populated 0\n')
 
+        real_close = os.close
         with mock.patch.object(os, 'pidfd_open', side_effect=pin, create=True), \
                 mock.patch.object(signal, 'pidfd_send_signal', side_effect=send, create=True) as send_signal, \
-                mock.patch.object(os, 'close') as close, \
+                mock.patch.object(os, 'close', side_effect=lambda fd: real_close(fd) if fd < 500 else None) as close, \
                 mock.patch.object(Path, 'rmdir', side_effect=lambda: self.remove_cgroup(self.cgroup)):
-            report = remote_recovery.recover(CASE_ID, self.root, sleeper=lambda _: None)
+            report = self.recover(sleeper=lambda _: None)
         self.assertTrue(report['safe'], report)
         self.assertEqual(report['before'], [123, 124])
         self.assertEqual(report['remaining'], [])
         send_signal.assert_called_once_with(523, signal.SIGKILL)
-        self.assertCountEqual(close.call_args_list, [mock.call(523), mock.call(524)])
+        self.assertCountEqual([call for call in close.call_args_list if call.args[0] >= 500],
+                              [mock.call(523), mock.call(524)])
 
     def test_empty_pid_list_while_populated_does_not_confirm_cleanup(self):
         self.create_cgroup(populated='1')
-        with mock.patch.object(remote_recovery.time, 'monotonic', side_effect=[0, 0, 3]), \
+        with mock.patch.object(remote_recovery.time, 'monotonic', side_effect=[0, 0, 0, 3]), \
                 mock.patch.object(Path, 'rmdir') as rmdir:
-            report = remote_recovery.recover(CASE_ID, self.root, sleeper=lambda _: None)
+            report = self.recover(sleeper=lambda _: None)
         self.assertFalse(report['safe'])
         self.assertIn('could not be emptied', report['errors'][0])
         rmdir.assert_not_called()
@@ -123,25 +135,33 @@ class RemoteRecoveryTests(unittest.TestCase):
         def send(fd, signum):
             if fd == 524:
                 raise PermissionError(errno.EPERM, 'signal denied')
+            if fd == 525:
+                (self.cgroup / 'cgroup.procs').write_text('123\n124\n126\n')
+            if fd == 526:
+                (self.cgroup / 'cgroup.procs').write_text('123\n124\n')
 
-        with mock.patch.object(os, 'pidfd_open', side_effect=[denied, 524, 525], create=True) as pin, \
+        real_close = os.close
+        with mock.patch.object(os, 'pidfd_open', side_effect=[denied, 524, 525, denied, 524, 526], create=True) as pin, \
                 mock.patch.object(signal, 'pidfd_send_signal', side_effect=send, create=True) as send_signal, \
-                mock.patch.object(os, 'close') as close, \
+                mock.patch.object(os, 'close', side_effect=lambda fd: real_close(fd) if fd < 500 else None) as close, \
+                mock.patch.object(remote_recovery.time, 'monotonic', side_effect=[0, 0, 0, 1, 3]), \
                 mock.patch.object(Path, 'rmdir') as rmdir:
-            report = remote_recovery.recover(CASE_ID, self.root, sleeper=lambda _: None)
+            report = self.recover(sleeper=lambda _: None)
 
         self.assertFalse(report['safe'])
-        self.assertIn('PID 123: [Errno 1] open denied', report['errors'][0])
-        self.assertIn('PID 124: [Errno 1] signal denied', report['errors'][0])
-        self.assertEqual(pin.call_args_list, [mock.call(123), mock.call(124), mock.call(125)])
-        self.assertEqual(send_signal.call_args_list, [mock.call(524, signal.SIGKILL), mock.call(525, signal.SIGKILL)])
-        self.assertEqual(close.call_args_list, [mock.call(524), mock.call(525)])
+        self.assertIn('PID 123: [Errno 1] open denied', report['errors'])
+        self.assertIn('PID 124: [Errno 1] signal denied', report['errors'])
+        self.assertEqual(report['remaining'], [123, 124])
+        self.assertEqual([call.args[0] for call in pin.call_args_list], [123, 124, 125, 123, 124, 126])
+        self.assertEqual([call.args for call in send_signal.call_args_list],
+                         [(fd, signal.SIGKILL) for fd in (524, 525, 524, 526)])
+        self.assertEqual([call.args[0] for call in close.call_args_list if call.args[0] >= 500], [524, 525, 524, 526])
         rmdir.assert_not_called()
 
     def test_missing_kill_and_pidfd_stays_unsafe(self):
         self.create_cgroup('123\n', '1')
         with mock.patch.object(os, 'pidfd_open', None, create=True):
-            report = remote_recovery.recover(CASE_ID, self.root)
+            report = self.recover()
         self.assertFalse(report['safe'])
         self.assertEqual(report['remaining'], [123])
         self.assertIn('without pidfds', report['errors'][0])
@@ -149,22 +169,23 @@ class RemoteRecoveryTests(unittest.TestCase):
     def test_empty_cgroup_with_failed_removal_stays_unsafe(self):
         self.create_cgroup()
         with mock.patch.object(Path, 'rmdir', side_effect=PermissionError(errno.EACCES, 'denied')):
-            report = remote_recovery.recover(CASE_ID, self.root)
+            report = self.recover()
         self.assertFalse(report['safe'])
         self.assertIn('denied', report['errors'][0])
 
     def test_invalid_case_id_is_rejected(self):
-        report = remote_recovery.recover('invalid', self.root)
+        report = self.recover('invalid')
         self.assertFalse(report['safe'])
         self.assertIn('Invalid recovery Case ID', report['errors'])
 
     def test_controller_launch_joins_case_cgroup_before_exec(self):
+        self.create_cgroup()
         with mock.patch.object(remote_recovery.os, 'execv') as execute:
-            remote_recovery.launch(CASE_ID, 'printf "literal command\\n"', self.root)
+            remote_recovery.launch(CASE_ID, 'printf "literal command\\n"', self.root, self.state)
         self.assertEqual((self.cgroup / 'cgroup.procs').read_text(), f'{os.getpid()}\n')
         execute.assert_called_once_with('/bin/sh', ['/bin/sh', '-c', 'printf "literal command\\n"'])
         with self.assertRaisesRegex(ValueError, 'Invalid recovery Case ID'):
-            remote_recovery.launch('invalid', 'true', self.root)
+            remote_recovery.launch('invalid', 'true', self.root, self.state)
 
     def test_wrapper_installs_remote_command_in_case_cgroup(self):
         real_ssh = self.root / 'real-ssh'
@@ -180,10 +201,7 @@ class RemoteRecoveryTests(unittest.TestCase):
                                 env=environment, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         command = calls.read_text()
-        self.assertIn(f'pccl-recovery-{CASE_ID}', command)
-        self.assertIn('cgroup.procs', command)
-        self.assertIn("' || exit; sleep 1", command)
-        self.assertIn("sleep 1", command)
+        self.assertIn(f"remote_recovery.py' --case-id '{CASE_ID}' '--launch=sleep 1'", command)
         environment['PCCL_CASE_ID'] = 'invalid'
         result = subprocess.run([str(wrapper), '/x/cluster-ssh', 'worker.example', 'sleep', '1'],
                                 env=environment, capture_output=True, text=True)
@@ -195,12 +213,13 @@ class RemoteRecoveryTests(unittest.TestCase):
         real_ssh = self.root / 'real-ssh'
         real_ssh.write_text('#!/bin/bash\n/bin/bash -c "${@: -1}"\n')
         real_ssh.chmod(0o755)
-        blocked_cgroup = self.root / 'not-a-directory'
-        blocked_cgroup.write_text('')
-        wrapper = self.root / 'cluster_case_ssh.sh'
-        wrapper.write_text(WRAPPER.read_text().replace(
-            'REAL_SSH=/run/cluster/bin/cluster-ssh', f'REAL_SSH={real_ssh}').replace(
-            'cgroup="/sys/fs/cgroup/pccl-recovery-$PCCL_CASE_ID"', f'cgroup={blocked_cgroup}'))
+        self.cgroup.write_text('')
+        wrapper = self.root / 'cluster-bin/cluster_case_ssh.sh'
+        wrapper.parent.mkdir()
+        helper = self.root / 'remote_recovery.py'
+        helper.write_text(Path(remote_recovery.__file__).read_text().replace(
+            '"/sys/fs/cgroup"', repr(str(self.root))).replace('"/tmp/pccl-case-admission"', repr(str(self.state))))
+        wrapper.write_text(WRAPPER.read_text().replace('REAL_SSH=/run/cluster/bin/cluster-ssh', f'REAL_SSH={real_ssh}'))
         wrapper.chmod(0o755)
         result = subprocess.run(
             [str(wrapper), '/x/cluster-ssh', 'worker.example', 'touch', str(marker)],

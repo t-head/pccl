@@ -147,7 +147,7 @@ class CsvRunnerTests(unittest.TestCase):
             build_identity = {'schema_version': 1, 'pccl_revision': 'c' * 40,
                               'pccl_tests_revision': inputs['metadata']['runner_revision'],
                               'build_profile': inputs['profile'], 'artifact_sha256': 'd' * 64}
-        with mock.patch.object(run_cases, '_capture_dmesg') as self.capture_dmesg:
+        with mock.patch.object(run_cases, '_capture_dmesg') as self.capture_dmesg, self.mock_worker_transport():
             environment = {'PATH': '/usr/bin:/bin', 'LD_LIBRARY_PATH': '', 'PPU_HOME': '/sdk'}
             if nvidia_devices is not None:
                 environment['NVIDIA_VISIBLE_DEVICES'] = nvidia_devices
@@ -155,6 +155,16 @@ class CsvRunnerTests(unittest.TestCase):
                 inputs, self.test_root, self.binary, self.root / f'output-{self.output_number}', hostfile,
                 environment, mpi_interface=mpi_interface, build_identity=build_identity,
                 map_nvidia_devices=map_nvidia_devices)
+
+    def mock_worker_transport(self):
+        run = subprocess.run
+
+        def execute(command, *args, **kwargs):
+            if command[:5] == ['timeout', '-k', '2s', '10s', 'cluster-exec']:
+                return subprocess.CompletedProcess(command, 0, '{"safe": true}\n', '')
+            return run(command, *args, **kwargs)
+
+        return mock.patch.object(subprocess, 'run', side_effect=execute)
 
     def test_810e_device_allocation_is_mapped_and_forwarded(self):
         inputs = self.inputs([
@@ -846,7 +856,7 @@ class CsvRunnerTests(unittest.TestCase):
             rows = self.execute(self.inputs([{'cmd': 'exit 1'}, {'cmd': f'touch {marker}'}], nodes=2), hostfile)
         self.assertEqual([row['status'] for row in rows], ['FAILED', 'PASSED'])
         self.assertTrue(marker.exists())
-        recovery.assert_called_once()
+        self.assertEqual(recovery.call_count, 2)
 
     def test_late_multinode_cancel_recovers_each_worker_exactly_once(self):
         hostfile = self.root / 'hosts.cfg'
@@ -860,8 +870,9 @@ class CsvRunnerTests(unittest.TestCase):
                     delivered = True
                     signal.raise_signal(signal.SIGTERM)
                 return write(path, data)
-            def report(host, script, case_id):
-                return {'safe': safe or host == 'worker-a'}
+            def report(host, script, case_id, *, seal_only=False):
+                first_result = self.root / f'output-{self.output_number}/plan/suite/case_0/result.json'
+                return {'safe': seal_only or not first_result.exists() or safe or host == 'worker-a'}
             with self.subTest(cmd=command, safe=safe), \
                     mock.patch.object(run_cases, '_write_json', side_effect=cancel_during_summary), \
                     mock.patch.object(run_cases, '_remote_recovery', side_effect=report) as recover:
@@ -869,7 +880,9 @@ class CsvRunnerTests(unittest.TestCase):
                 root = self.root / f'output-{self.output_number}'
                 last = root / 'plan/suite/final'
                 self.assertEqual([r['status'] for r in rows], ['PASSED', 'CANCELLED'])
-                self.assertCountEqual([call.args[0] for call in recover.call_args_list], ['worker-a', 'worker-b'])
+                drains = [call for call in recover.call_args_list if not call.kwargs.get('seal_only')]
+                self.assertCountEqual([call.args[0] for call in drains], ['worker-a', 'worker-b'] * 2)
+                self.assertEqual(len({call.args[2] for call in drains}), 2)
                 self.capture_dmesg.assert_called_once()
                 self.assertEqual(self.capture_dmesg.call_args.args[0]['name'], 'final')
                 self.assertEqual(json.loads((last / 'recovery.json').read_text())['safe'], safe)
@@ -932,7 +945,7 @@ class CsvRunnerTests(unittest.TestCase):
             signal.signal(signal.SIGINT, old_int)
         previous.assert_not_called()
         recover.assert_called_once()
-        self.assertEqual(publish.call_count, 2)
+        self.assertEqual(publish.call_count, 1)
         self.assertEqual(rows[0]['status'], 'CANCELLED')
         root = self.root / 'output-1'
         self.assertEqual(json.loads((root / 'plan/suite/case_0/result.json').read_text()), rows[0])
@@ -964,7 +977,7 @@ class CsvRunnerTests(unittest.TestCase):
             signal.pthread_sigmask(signal.SIG_SETMASK, old_mask)
         previous.assert_called_once()
         self.assertEqual(previous.call_args.args[0], signal.SIGTERM)
-        recover.assert_not_called()
+        recover.assert_called_once()
         self.assertEqual(rows[0]['status'], 'PASSED')
 
     def test_multinode_recovery_failure_stops_remaining_cases(self):
@@ -972,9 +985,39 @@ class CsvRunnerTests(unittest.TestCase):
         hostfile.write_text('worker-a\nworker-b\n')
         marker = self.root / 'must-not-exist'
         with mock.patch.object(run_cases, '_recover_multinode', return_value=False):
-            rows = self.execute(self.inputs([{'cmd': 'exit 1'}, {'cmd': f'touch {marker}'}], nodes=2), hostfile)
+            rows = self.execute(self.inputs([{'cmd': 'true'}, {'cmd': f'touch {marker}'}], nodes=2), hostfile)
         self.assertEqual([row['status'] for row in rows], ['FAILED', 'NOT_RUN'])
+        self.assertIn('Remote process cleanup not confirmed', rows[0]['error'])
         self.assertFalse(marker.exists())
+
+    def test_multinode_cleanup_precedes_failed_cancellation_result_write(self):
+        hostfile = self.root / 'hosts.cfg'
+        hostfile.write_text('worker-a\nworker-b\n')
+        marker = self.root / 'must-not-start'
+        write = run_cases._write_json
+        write_error = OSError('corrective result write failed')
+        states = []
+
+        def publish(path, row):
+            if path.name != 'result.json':
+                return write(path, row)
+            self.assertEqual(cleanup.call_count, 1)
+            states.append(row['status'])
+            if row['status'] == 'CANCELLED':
+                raise write_error
+            write(path, row)
+            signal.raise_signal(signal.SIGTERM)
+
+        inputs = self.inputs([{'cmd': 'true'}, {'cmd': f'touch {marker}'}], nodes=2)
+        with mock.patch.object(run_cases, '_recover_multinode', return_value=True) as cleanup, \
+                mock.patch.object(run_cases, '_write_json', side_effect=publish), \
+                self.assertRaises(OSError) as raised:
+            self.execute(inputs, hostfile)
+        self.assertIs(raised.exception, write_error)
+        self.assertEqual(states, ['PASSED', 'CANCELLED'])
+        cleanup.assert_called_once()
+        self.assertFalse(marker.exists())
+        self.assertFalse((self.root / 'output-1/summary.json').exists())
 
     def test_multinode_launcher_reap_failure_stops_even_after_remote_recovery(self):
         hostfile = self.root / 'hosts.cfg'
@@ -1031,17 +1074,20 @@ class CsvRunnerTests(unittest.TestCase):
         directory.mkdir(parents=True)
         runtime = {'hostfile': hostfile, 'test_root': self.test_root, 'output': output,
                    'recovery_id': 'a' * 32}
-        row = {'duration_seconds': 1.0}
         with mock.patch.object(run_cases, '_remote_recovery', return_value={'safe': True}) as recover:
-            safe = run_cases._recover_multinode(case, runtime, row)
+            safe = run_cases._recover_multinode(case, runtime)
         self.assertTrue(safe)
-        self.assertEqual(recover.call_args_list[0].args[0], 'worker-a')
-        self.assertEqual(recover.call_args_list[0].args[-1], 'a' * 32)
-        self.assertEqual(recover.call_args_list[1].args[0], 'worker-b')
-        self.assertEqual(recover.call_args_list[1].args[-1], 'a' * 32)
+        seals, drains = recover.call_args_list[:2], recover.call_args_list[2:]
+        for phase in (seals, drains):
+            self.assertCountEqual([call.args[0] for call in phase], ['worker-a', 'worker-b'])
+            self.assertTrue(all(call.args[-1] == 'a' * 32 for call in phase))
+        self.assertTrue(all(call.kwargs.get('seal_only') for call in seals))
+        self.assertTrue(all(not call.kwargs.get('seal_only') for call in drains))
         self.assertTrue((directory / 'recovery.json').is_file())
-        with mock.patch.object(run_cases, '_remote_recovery', side_effect=[{'safe': True}, {'safe': False}]):
-            self.assertFalse(run_cases._recover_multinode(case, runtime, row))
+        with mock.patch.object(run_cases, '_remote_recovery', side_effect=[{'safe': True}, {'safe': False},
+                                                                           {'safe': True}, {'safe': True}]) as remote:
+            self.assertFalse(run_cases._recover_multinode(case, runtime))
+            self.assertEqual(remote.call_count, 4)
 
     def test_environment_is_data_not_a_shell_script(self):
         marker = self.root / 'env-was-executed'
