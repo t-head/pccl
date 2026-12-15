@@ -82,7 +82,7 @@ ncclResult_t  pcclMemAlloc(void **ptr, size_t size) {
     /* Now allow RW access to the newly mapped memory */
     for (int i = 0; i < dcnt; ++i) {
       int p2p = 0;
-      if (i == hggcDev || ((hggcDeviceCanAccessPeer(&p2p, hggcDev, i) == hggcSuccess) && p2p)) {
+      if (i == hggcDev || (HGGCSUCCESS(hggcDeviceCanAccessPeer(&p2p, hggcDev, i)) && p2p)) {
         accessDesc.location.type = HG_MEM_LOCATION_TYPE_DEVICE;
         accessDesc.location.id = i;
         accessDesc.flags = HG_MEM_ACCESS_FLAGS_PROT_READWRITE;

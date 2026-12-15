@@ -119,11 +119,11 @@ struct p2pProxyBuffer {
 /* Convert a PCI busId string into a local hggcDev device index (cf. HGGC_VISIBLE_DEVICES) */
 static int busIdToHggcDev(int64_t busId) {
   int ndev;
-  if (hggcGetDeviceCount(&ndev) != hggcSuccess)
+  if (!HGGCSUCCESS(hggcGetDeviceCount(&ndev)))
     return -1;
   for (int i = 0; i < ndev; i++) {
     char devBusIdStr[HGML_DEVICE_PCI_BUS_ID_BUFFER_SIZE];
-    if (hggcDeviceGetPCIBusId(devBusIdStr, HGML_DEVICE_PCI_BUS_ID_BUFFER_SIZE, i) != hggcSuccess)
+    if (!HGGCSUCCESS(hggcDeviceGetPCIBusId(devBusIdStr, HGML_DEVICE_PCI_BUS_ID_BUFFER_SIZE, i)))
       return -1;
     int64_t devBusId;
     NCCLCHECK(busIdToInt64(devBusIdStr, &devBusId));
@@ -164,7 +164,7 @@ ncclResult_t p2pCanConnect(int* ret, ncclComm_t comm, struct ncclTopoSystem* top
 
   // Check that hggc can do P2P
   int p2p;
-  if (hggcDeviceCanAccessPeer(&p2p, hggcDev1, hggcDev2) != hggcSuccess) {
+  if (!HGGCSUCCESS(hggcDeviceCanAccessPeer(&p2p, hggcDev1, hggcDev2))) {
     INFO(NCCL_INIT|NCCL_P2P,"peer query failed between dev %d(=%lx) and dev %d(=%lx)",
          hggcDev1, info1->busId, hggcDev2, info2->busId);
     *ret = 0;
@@ -183,7 +183,7 @@ ncclResult_t p2pCanConnect(int* ret, ncclComm_t comm, struct ncclTopoSystem* top
     char *dummy;
     hggcIpcMemHandle_t ipc;
     NCCLCHECK(ncclHggcCalloc(&dummy, HGGC_IPC_MIN, NULL));
-    if (hggcIpcGetMemHandle(&ipc, dummy) != hggcSuccess) {
+    if (!HGGCSUCCESS(hggcIpcGetMemHandle(&ipc, dummy))) {
       INFO(NCCL_INIT|NCCL_P2P,"Legacy IPC not supported");
       *ret = 0;
     }
