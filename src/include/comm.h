@@ -574,8 +574,11 @@ struct pcclComm {
   struct ncclIntruQueueMpsc<struct ncclCommCallback, &ncclCommCallback::next> callbackQueue;
 
   int algoEnable[NCCL_NUM_FUNCTIONS*NCCL_NUM_ALGORITHMS];
-  bool algoUserOverride;
-  bool protoUserOverride;
+  struct {
+    // Per-function flag set when PCCL_ALGO or PCCL_PROTO applies an effective
+    // user override (0 = default tuning, non-zero = user-forced).
+    int forced[NCCL_NUM_FUNCTIONS_WITH_P2P];
+  } tuningContext;
   ncclTuner_t* tuner;
 
   int hgtxMessageIndex;
