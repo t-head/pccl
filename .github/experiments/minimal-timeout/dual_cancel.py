@@ -178,10 +178,17 @@ def validate(evidence, revision):
         result = subprocess.run(['cluster-exec', host, 'python3', str(SCRIPT), 'inspect', str(path)],
                                 check=True, capture_output=True, text=True, timeout=10)
         observed = json.loads(result.stdout.splitlines()[-1])
+        marker = evidence / f'late-launch-{index}'
+        helper = TOOLS / 'remote_recovery.py'
+        late = subprocess.run(['cluster-exec', host, 'python3', str(helper), '--case-id', holder['case_id'],
+                               f'--launch=touch {marker}'], capture_output=True, text=True, timeout=10)
+        rejected = (late.returncode == 1 and 'Case admission is sealed' in late.stderr and not marker.exists())
         verification.append({'host': host, **observed, 'capabilities': holder['capabilities'],
+                             'admission_sealed': recovery['admission'][host]['safe'], 'late_launch_rejected': rejected,
                              'recovery': worker, 'holder_found': holder['pid'] in worker['before']})
     assert len(holder_hosts) == 2, holder_hosts
     passed = recovery['safe'] and all(w['holder_found'] and not w['holder_live'] and not w['cgroup_exists']
+                                      and w['admission_sealed'] and w['late_launch_rejected']
                                       and not w['recovery']['remaining'] for w in verification)
     report = {'result': 'PASS' if passed else 'FAIL', 'executor_revision': revision,
               'statuses': [row['status'] for row in rows],
