@@ -1,0 +1,23 @@
+{
+  "classification": {
+    "base_ref": "main",
+    "head_sha": "1f5ee79a8e587fc76cb02ab97c334ee742b60d5d",
+    "input_fingerprint": "44cc97ad1f878e511e3f0f335b732ec051300b763489746e82146161bf7995db",
+    "omitted_patches": [],
+    "pr_number": 379,
+    "proposal": {
+      "additional_modules": [],
+      "modules": [
+        "transport",
+        "memory"
+      ],
+      "reason": "- transport: `src/transport/p2p.cc` replaces direct HGGC success checks with `HGGCSUCCESS` in device discovery, peer-access, and legacy IPC probes inside `p2pCanConnect`/`busIdToHggcDev`, changing recoverable P2P probe behavior central to fallback/connect decisions, so it is the primary functional scope.\n- memory: `src/allocator.cc` switches peer-access probing in `pcclMemAlloc` to `HGGCSUCCESS`, which changes allocator-side error-state handling during device mapping and is an independently substantive memory-management path needing memory-module review.\n- Shared support: `src/include/checks.h` redefines `HGGCSUCCESS` to clear non-fatal HGGC errors via `hggcGetLastError`; this underpins both selected modules rather than introducing a separate catalog scope."
+    },
+    "run_number": 669
+  },
+  "pending_run_id": 49704838830,
+  "reviewers": {
+    "memory": 340404662,
+    "transport": 341341178
+  }
+}
