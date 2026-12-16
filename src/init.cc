@@ -1226,29 +1226,6 @@ static ncclResult_t ncclP2pSchedule(ncclComm_t comm) {
   return ncclSuccess;
 }
 
-static ncclResult_t reconcileTuningForced(ncclComm_t comm) {
-  static_assert(NCCL_NUM_FUNCTIONS_WITH_P2P <= 32, "tuningContext.forced bitmask overflow");
-  ncclResult_t res = ncclSuccess;
-  uint32_t* allMasks = nullptr;
-  uint32_t localMask = 0;
-  uint32_t mergedMask = 0;
-  for (int f = 0; f < NCCL_NUM_FUNCTIONS_WITH_P2P; f++) {
-    if (comm->tuningContext.forced[f]) localMask |= (1u << f);
-  }
-  NCCLCHECKGOTO(ncclCalloc(&allMasks, comm->nRanks), res, exit);
-  allMasks[comm->rank] = localMask;
-  NCCLCHECKGOTO(bootstrapAllGather(comm->bootstrap, allMasks, sizeof(uint32_t)), res, exit);
-  for (int r = 0; r < comm->nRanks; r++) {
-    mergedMask |= allMasks[r];
-  }
-  for (int f = 0; f < NCCL_NUM_FUNCTIONS_WITH_P2P; f++) {
-    comm->tuningContext.forced[f] = (mergedMask & (1u << f)) ? 1 : 0;
-  }
-exit:
-  ncclFree(allMasks);
-  return res;
-}
-
 static ncclResult_t initTransportsRank(ncclComm_t comm, ncclComm_t parent, uint64_t timers[TIMERS_INIT_COUNT]) {
   ncclResult_t res = ncclSuccess;
   int rank = comm->rank;
@@ -1755,10 +1732,6 @@ static ncclResult_t initTransportsRank(ncclComm_t comm, ncclComm_t parent, uint6
   // ext-kernel so tuningContext.forced[] reflects both PCCL_ALGO and PCCL_PROTO.
   NCCLCHECKGOTO(ncclTopoTuneModel(comm, minCompCap, maxCompCap, treeGraph, ringGraph,
         fcGraph), res, fail);
-
-  // Reconcile per-function forced flags across all ranks so every rank makes
-  // identical ext-kernel plugin init and enqueue dispatch decisions.
-  NCCLCHECKGOTO(reconcileTuningForced(comm), res, fail);
 
   NCCLCHECKGOTO(initExtKernelPlugin(comm), res, fail);
   if (comm->extKernel) {
