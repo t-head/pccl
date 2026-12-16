@@ -9,6 +9,7 @@
 
 #include "scheduler.h"
 #include "sym_kernels.h"
+#include "check_items.h"
 #include "dev_runtime.h"
 #include "comm.h"
 #include "core.h"
@@ -365,9 +366,8 @@ ncclResult_t ncclSymmetricTaskScheduler(
 
   memcpy(&argsBuf->kcomm, &comm->symkState.kcomm, sizeof(comm->symkState.kcomm));
   plan->workBytes = totalCount * ncclTypeSize(datatype);
-  // On a multi-node LSA team, keep the tuned ReduceScatter LL parallelism
-  // when a whole cell would otherwise run on a single CTA.
   launchChannels = curChannel;
+  // Keep the tuned parallelism for a single cell on a multi-node LSA team.
   if (kernelId == ncclSymkKernelId_ReduceScatter_LL && comm->MNNVL &&
       workIndex == 1 && curChannel == 1 && logCount == (ssize_t)cellCount && nMaxChannels > 1) {
     // The fabric clique can be a single topology node across physical hosts.
@@ -377,6 +377,28 @@ ncclResult_t ncclSymmetricTaskScheduler(
         launchChannels = nMaxChannels;
         break;
       }
+    }
+  }
+  // A 1 KiB cell can require several RS_LL send passes on Zhenwu 810E. Use at most
+  // the tuned CTA budget, and keep the regular table when one pass suffices.
+  if (comm->compCap == 80 && kernelId == ncclSymkKernelId_ReduceScatter_LL &&
+      workIndex == 1 && curChannel > 0 && curChannel < nMaxChannels &&
+      size_t(totalCount) == size_t(curChannel)*cellCount) {
+    const size_t packs = DIVUP(size_t(logCount)*ncclTypeSize(datatype), size_t(8));
+    auto const* device = pcclGetPpuDevInfo();
+    if (device && device->ppuType == _PPU_ZW810E) {
+      const int blocks = int(DIVUP(packs*comm->nRanks, size_t(plan->threadPerBlock)));
+      launchChannels = std::max(launchChannels, std::min(blocks, nMaxChannels));
+    }
+    if (launchChannels > curChannel) {
+      // Rewrite every launched channel, including any fabric expansion above.
+      // At most 64 cells (8192 packs) fit here, so 16-bit fractions decode exactly.
+      for (int c=0; c < launchChannels; ++c) {
+        const size_t end = (c+1)*packs/launchChannels;
+        workRangePtr[c].workHi = 0;
+        workRangePtr[c].fracHi = uint16_t(DIVUP(end*65536, packs)-1);
+      }
+      workBufPtr[0].nChannels = launchChannels;
     }
   }
   plan->channelMask = launchChannels == 0 ? 0 : uint64_t(-1) >> (64 - launchChannels);

@@ -448,6 +448,19 @@ ncclResult_t ncclSymkPickKernel(
   *estTimeUs = kmask==0 || kernelMask_user() == (1<<ncclSymkKernelId_Count)-1 ? bestTime : 0.0f;
   *nBlocks = bestBlocks;
   *nWarps = (pcclParamSymWarps() > 0 && pcclParamSymWarps() <= DEFAULT_SYM_WARPS) ? pcclParamSymWarps() : DEFAULT_SYM_WARPS;
+  // The direct-link model caps bandwidth but not concurrent senders. On Zhenwu 810E
+  // bound both dimensions by the team size once peers outnumber direct links.
+  // This is a launch policy, not a change to the LL/LD selection threshold.
+  if (comm->compCap == 80 && !isICNSTopo && comm->nRanks-1 > MAX_DIRECT_CONNS &&
+      bestKernel == ncclSymkKernelId_ReduceScatter_LL && !*forced &&
+      ncclParamSymCTAs() <= 0 && pcclParamSymWarps() <= 0) {
+    auto const* device = pcclGetPpuDevInfo();
+    if (device && device->ppuType == _PPU_ZW810E) {
+      int const teamSize = pow2Up(comm->nRanks);
+      *nBlocks = std::min(bestBlocks, std::max(comm->config.minCTAs, teamSize));
+      *nWarps = std::min(*nWarps, teamSize);
+    }
+  }
   return ncclSuccess;
 }
 
@@ -466,8 +479,16 @@ ncclResult_t ncclSymkMakeDevWork(struct pcclComm* comm, struct ncclTaskColl* tas
   outDevWork->inputOff = task->sendWin ? (uint8_t*)task->sendbuff - (uint8_t*)task->sendWin->userPtr : (size_t)task->sendbuff;
   outDevWork->outputWin = task->recvWin ? task->recvWin->vidmem : nullptr;
   outDevWork->outputOff = task->recvWin ? (uint8_t*)task->recvbuff - (uint8_t*)task->recvWin->userPtr : (size_t)task->recvbuff;
-  if (((1u << task->devFuncId) & kernelMask_LL) || task->devFuncId == ncclSymkKernelId_ReduceScatter_LD) {
-    // Resolve the local alias used by LL and LD before launch.
+  bool resolveLocal = ((1u << task->devFuncId) & kernelMask_LL) ||
+                      task->devFuncId == ncclSymkKernelId_ReduceScatter_LD;
+  // Direct Zhenwu 810E also pays the window indirection on both bulk paths.
+  if (comm->compCap == 80 && (task->devFuncId == ncclSymkKernelId_AllGather_ST ||
+                              task->devFuncId == ncclSymkKernelId_AllReduce_RSxLD_AGxST)) {
+    auto const* device = pcclGetPpuDevInfo();
+    resolveLocal = device && device->ppuType == _PPU_ZW810E;
+  }
+  if (resolveLocal) {
+    // Store the LSA alias in this work only. A null window makes Off an absolute address.
     struct ncclDevrState* devr = &comm->devrState;
     size_t localBase = (uintptr_t)devr->lsaFlatBase + devr->lsaSelf*devr->bigSize;
     if (task->sendWin) outDevWork->inputOff += localBase + task->sendWin->bigOffset;
