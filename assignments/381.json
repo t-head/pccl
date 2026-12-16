@@ -1,0 +1,21 @@
+{
+  "classification": {
+    "base_ref": "main",
+    "head_sha": "90b27794afb1a24ee2e9be725b1209edbc0dea9f",
+    "input_fingerprint": "e04d691a8a9072650da9b6334862cbdf1c6f9f458c3e6caf24d5e07226280f47",
+    "omitted_patches": [],
+    "pr_number": 381,
+    "proposal": {
+      "additional_modules": [],
+      "modules": [
+        "ci"
+      ],
+      "reason": "The main functional change is CI environment selection: `.github/workflows/build-artifactory-ppu.yml` updates `SDK_BASE_URL` and `BUILD_TABLE` installer entries to PPU SDK 2.2.2, while `.github/workflows/source-sanity.yml` and `.github/workflows/pccl-daily-full.yml` switch `VALIDATION_IMAGE`, and `.github/workflows/scripts/pccl_for_test_hggcrt13_ubuntu24_build.sh` updates standalone defaults (`sdk_default_version`/`sdk_name`). This is owned by **ci** because it changes test/build workflow matrices and runner images, not library code, review policy, or core build-system definitions."
+    },
+    "run_number": 681
+  },
+  "pending_run_id": 49745563523,
+  "reviewers": {
+    "ci": 359605308
+  }
+}
