@@ -230,7 +230,8 @@ struct alignas(16) ncclDevWorkColl {
   // different size than the channels in the middle.
   struct {
     size_t countLo, countMid, countHi;
-    // Chunk counts where units are ncclProtoGrainSize(protocol) bytes
+    // Payload grains per chunk. For Ring LL128 AllReduce these encode the
+    // last round's stride; full rounds always use the FIFO step capacity.
     uint64_t chunkGrainsLo:21, chunkGrainsMid:21, chunkGrainsHi:21;
   } cbd;
   uint64_t redOpArg;
@@ -251,6 +252,12 @@ __host__ __device__ constexpr int ncclProtoGrainSize(int proto) {
   return proto == NCCL_PROTO_LL ? 16 :
       proto == NCCL_PROTO_LL128 ? WARP_SIZE * NCCL_LL128_SHMEM_ELEMS_PER_THREAD /
           NCCL_LL128_LINEELEMS * NCCL_LL128_DATAELEMS * sizeof(uint64_t) : 512;
+}
+
+static constexpr int ll128WireSliceBytes = WARP_SIZE * NCCL_LL128_SHMEM_ELEMS_PER_THREAD * sizeof(uint64_t);
+
+__host__ __device__ inline int ll128PayloadBytes(int wireBytes) {
+  return (wireBytes / ll128WireSliceBytes) * ncclProtoGrainSize(NCCL_PROTO_LL128);
 }
 
 template<typename Int>

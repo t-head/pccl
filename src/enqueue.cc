@@ -809,11 +809,6 @@ static ncclResult_t getAlgoInfo(ncclComm_t comm, ncclTaskColl* info, ncclSimInfo
   return ncclSuccess;
 }
 
-static int ll128PayloadBytes(int wireBytes) {
-  constexpr int wireSlice = WARP_SIZE * NCCL_LL128_SHMEM_ELEMS_PER_THREAD * sizeof(uint64_t);
-  return (wireBytes / wireSlice) * ncclProtoGrainSize(NCCL_PROTO_LL128);
-}
-
 // Return payload chunk bytes and matching proxy parameters from task metadata.
 // nBytes describes this CBD region; task remains the original collective.
 static ncclResult_t calcCollChunking(
@@ -1705,6 +1700,17 @@ static void alignSingleLl128RingLayout(const ncclTaskColl* task, size_t eltSize,
       targetCount * eltSize * trafficPerByte, 0, 0, channelBudget);
 }
 
+// The proxy keeps its full FIFO capacity and original step count. Only the
+// device stride of the final, incomplete Ring AllReduce round is shortened.
+static uint32_t ringTailGrains(size_t partBytes, int nranks, size_t grainBytes,
+                               uint32_t capacity, uint32_t quantum) {
+  const size_t bytesPerGrain = grainBytes * nranks;
+  const size_t tail = partBytes % (bytesPerGrain * capacity);
+  if (tail == 0) return capacity;
+  const uint32_t needed = DIVUP(tail, bytesPerGrain);
+  return std::min(capacity, ROUNDUP(needed, quantum));
+}
+
 static ncclResult_t scheduleCollTasksToPlan(ncclComm_t comm, struct ncclKernelPlan* plan, struct ncclKernelPlanBudget* budget) {
   struct ncclKernelPlanner* planner = &comm->planner;
   size_t trafficBytes = 0, workBytes = 0;
@@ -1779,7 +1785,12 @@ static ncclResult_t scheduleCollTasksToPlan(ncclComm_t comm, struct ncclKernelPl
         const size_t partBytes = ncclFuncMaxSendRecvCount(head->func, comm->nRanks, counts[part]) * eltSize;
         uint32_t chunkSize;
         NCCLCHECK(calcCollChunking(comm, head, 1, partBytes, &chunkSize, &proxyRegions[part]));
-        chunks[part] = chunkSize / ncclProtoGrainSize(head->protocol);
+        const size_t grainBytes = ncclProtoGrainSize(head->protocol);
+        chunks[part] = chunkSize / grainBytes;
+        if (head->func == ncclFuncAllReduce && head->algorithm == NCCL_ALGO_RING &&
+            head->protocol == NCCL_PROTO_LL128) {
+          chunks[part] = ringTailGrains(partBytes, comm->nRanks, grainBytes, chunks[part], comm->ll128RingQuantum);
+        }
       }
       devWork->cbd.chunkGrainsLo = chunks[0];
       devWork->cbd.chunkGrainsMid = chunks[1];

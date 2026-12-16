@@ -453,6 +453,7 @@ struct pcclComm {
   int minCompCap, maxCompCap; // min/max compute capability in the communicator
   // All-rank agreement on SM89+, ICNS presence and no explicit algorithm/kernel selection.
   bool ceAutoAllGatherEligible;
+  uint8_t ll128RingQuantum; // Common number of payload grains for Ring AllReduce tails.
   PPU_TYPE ppuType; // PPU model type
   pcclICNRemoteDeviceType_t icnRmtType; // ICN remote device type
   int64_t busId;   // my PCI bus ID in int format

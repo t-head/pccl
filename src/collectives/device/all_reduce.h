@@ -28,8 +28,11 @@ namespace {
     struct ncclRing* ring = &channel->ring;
     const int nranks = comm->nRanks;
 
-    ssize_t size, partOffset, partCount, chunkSize;
-    ncclCollCbdPart(work, getShmemPtr(comm)->channelId, Proto::Id, sizeof(T), &size, &partOffset, &partCount, &chunkSize);
+    ssize_t size, partOffset, partCount, plannedChunk;
+    ncclCollCbdPart(work, getShmemPtr(comm)->channelId, Proto::Id, sizeof(T), &size, &partOffset, &partCount, &plannedChunk);
+    const ssize_t chunkSize = Proto::Id == NCCL_PROTO_LL128
+        ? ll128PayloadBytes(comm->buffSizes[NCCL_PROTO_LL128] / NCCL_STEPS) / sizeof(T)
+        : plannedChunk;
     const ssize_t loopSize = nranks * chunkSize;
 
     // Compute pointers
@@ -43,8 +46,12 @@ namespace {
       const ssize_t remaining = partCount - elemOffset;
       ssize_t chunkCount = chunkSize;
       if (remaining < loopSize) {
-        chunkCount = DIVUP(remaining, nranks);
-        ALIGN_SIZE(chunkCount, 16 / sizeof(T));
+        if (Proto::Id == NCCL_PROTO_LL128) {
+          chunkCount = plannedChunk;
+        } else {
+          chunkCount = DIVUP(remaining, nranks);
+          ALIGN_SIZE(chunkCount, 16 / sizeof(T));
+        }
       }
 
       ssize_t offset;
