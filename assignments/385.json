@@ -1,0 +1,25 @@
+{
+  "classification": {
+    "base_ref": "main",
+    "head_sha": "a8089e7ba59791a11ccd96fb659dbc226309c5f3",
+    "input_fingerprint": "daec2ef1d2be6aa1acc750a7f2fda1235329a1cc175e620194c090c8f24290f9",
+    "omitted_patches": [],
+    "pr_number": 385,
+    "proposal": {
+      "additional_modules": [
+        "memory"
+      ],
+      "modules": [
+        "device-topology",
+        "network"
+      ],
+      "reason": "- device-topology: src/graph/paths.cc adds PCCL_PXN_AFFINITY_MODE and changes relay selection to keep direct affinity-NIC paths on ties unless relay bandwidth is strictly better, which is the PR\u2019s core routing-behavior change.\n- network: src/transport/net_ib/{connect.cc,p2p.cc} introduces pcclIbQpPathLock around RTR/RTS setup on mlx5 RoCE bonds, and src/transport/net.cc changes LL host-buffer allocation/free paths, both altering network transport/proxy connection behavior.\n- memory: src/misc/shmutils.cc extends ncclShmOpen/ncclShmSetup with NUMA-aware mmap/mbind handling and related allocation error paths, a substantive host-memory placement/management change supporting the network path."
+    },
+    "run_number": 697
+  },
+  "pending_run_id": 49767550291,
+  "reviewers": {
+    "device-topology": 341349555,
+    "network": 341353320
+  }
+}
