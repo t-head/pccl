@@ -39,6 +39,9 @@ static int getNthreads(const char* name, int env, int min, int max, int def) {
   return nt;
 }
 
+static bool isAlgoSupportedForFunc(int func, int algo);
+static bool isProtoSupportedForFunc(int func, int proto);
+
 // Parse a map of prefixes to a list of elements. The first prefix is
 // optional and, if not present, the list of elements will be applied
 // to all prefixes. Only the first list of elements can lack a
@@ -144,9 +147,18 @@ ncclResult_t ncclParseList(const char* str, const char* prefixElems[], int npref
   }
 
   if (forced != nullptr && nprefixes > 0) {
+    const bool checkAlgoSupport = (prefixElems == ncclFuncStr && elems == ncclAlgoStr);
+    const bool checkProtoSupport = (prefixElems == ncclFuncStr && elems == ncclProtoStr);
     for (int p = 0; p < nprefixes; p++) {
-      if (prefixPositiveSelect[p] ||
-          memcmp(&list[p*nelems], &defaultList[p*nelems], (size_t)nelems * sizeof(int)) != 0) {
+      bool changed = false;
+      for (int e = 0; e < nelems; e++) {
+        if (list[p*nelems+e] == defaultList[p*nelems+e]) continue;
+        if (checkAlgoSupport && !isAlgoSupportedForFunc(p, e)) continue;
+        if (checkProtoSupport && !isProtoSupportedForFunc(p, e)) continue;
+        changed = true;
+        break;
+      }
+      if (prefixPositiveSelect[p] || changed) {
         forced[p] |= 1;
       }
     }
@@ -200,6 +212,28 @@ static const int kernelEnabled[NCCL_NUM_FUNCTIONS][NCCL_NUM_ALGORITHMS][NCCL_NUM
 
 /* LL/LL128/Simple/Signal/SimpleBulk/SignalBulk/SimpleBulkAR */
 static const int p2pKernelEnabled[NCCL_NUM_PROTOCOLS] = {0, 0, 80, 80, 80, 80, 89};
+
+static bool isAlgoSupportedForFunc(int func, int algo) {
+  if (func < 0 || func >= NCCL_NUM_FUNCTIONS || algo < 0 || algo >= NCCL_NUM_ALGORITHMS) {
+    return false;
+  }
+  for (int p = 0; p < NCCL_NUM_PROTOCOLS; p++) {
+    if (kernelEnabled[func][algo][p] != 0) return true;
+  }
+  return false;
+}
+
+static bool isProtoSupportedForFunc(int func, int proto) {
+  if (proto < 0 || proto >= NCCL_NUM_PROTOCOLS) return false;
+  if (func == ncclFuncSendRecv) {
+    return p2pKernelEnabled[proto] != 0;
+  }
+  if (func < 0 || func >= NCCL_NUM_FUNCTIONS) return false;
+  for (int a = 0; a < NCCL_NUM_ALGORITHMS; a++) {
+    if (kernelEnabled[func][a][proto] != 0) return true;
+  }
+  return false;
+}
 
 // Latencies in us, Bandwidths in GB/s
 // Tree { LL, LL128, Simple, Signal, SimpleBulk, simpleBulkAR } , Ring { LL, LL128, Simple, Signal, SimpleBulk, simpleBulkAR }
