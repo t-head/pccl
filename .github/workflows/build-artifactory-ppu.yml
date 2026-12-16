@@ -50,7 +50,7 @@ name: build_artifactory
 # Each item also carries a note in the free-form `extra_info` property, which is the field an
 # artifact page shows next to a package. The note is one JSON object with a single key, so the whole
 # comment travels as one value instead of a structure a consumer has to know:
-#   {"comment":"pccl-main-79cf7ab@sail-2.2.1-184ee6"}
+#   {"comment":"pccl-main-79cf7ab@sail-2.2.2-eda543"}
 # The value is <repo>-<branch>-<commit 7>@sail-<SDK version>-<SDK build hash>: repo/branch/commit
 # name what was built (a nightly names its slot commit, not the triggering one), sail names the SDK
 # the row compiled against as recorded in PPU_SDK/release.yaml, which the build step compares against
@@ -266,38 +266,38 @@ jobs:
           # (os label, hggcrt, SDK run package name, container image)
           # Images are plain OS base images: the SDK .run that matches the OS and the HGGCRT
           # runtime is downloaded and installed by the tar build script via sdk_url/sdk_name.
-          SDK_BASE_URL = "https://download.t-head.cn/artifactory/ptgai-generic-release/PPU_SDK/v2.2.1"
+          SDK_BASE_URL = "https://download.t-head.cn/artifactory/ptgai-generic-release/PPU_SDK/v2.2.2"
           BUILD_TABLE = [
               # Build the test bundle before the release rows so its artifact is available early.
               # The optional 5th element pins the package name; the row then builds with
               # <pkg_name>_build.sh (pccl_for_test_hggcrt13_ubuntu24_build.sh, a copy of
               # pccl_hggcrt13_tar_build.sh that only targets ubuntu 24.04). Same image and SDK as
               # the regular ubuntu2404 / hggcrt13 row below.
-              ("ubuntu2404", "13", "ppu_hggcrt3_ubuntu2404-2.2.1-184ee6.run",
+              ("ubuntu2404", "13", "ppu_hggcrt3_ubuntu2404-2.2.2-eda543.run",
                "download.t-head.cn/docker_base/ubuntu:24.04", "pccl_for_test_hggcrt13_ubuntu24"),
-              ("ubuntu2004", "12", "ppu_hggcrt2_ubuntu2004-2.2.1-184ee6.run",
+              ("ubuntu2004", "12", "ppu_hggcrt2_ubuntu2004-2.2.2-eda543.run",
                "download.t-head.cn/docker_base/ubuntu:20.04"),
-              ("ubuntu2204", "12", "ppu_hggcrt2_ubuntu2204-2.2.1-184ee6.run",
+              ("ubuntu2204", "12", "ppu_hggcrt2_ubuntu2204-2.2.2-eda543.run",
                "download.t-head.cn/docker_base/ubuntu:22.04"),
-              ("ubuntu2404", "12", "ppu_hggcrt2_ubuntu2404-2.2.1-184ee6.run",
+              ("ubuntu2404", "12", "ppu_hggcrt2_ubuntu2404-2.2.2-eda543.run",
                "download.t-head.cn/docker_base/ubuntu:24.04"),
-              ("ubuntu2404", "13", "ppu_hggcrt3_ubuntu2404-2.2.1-184ee6.run",
+              ("ubuntu2404", "13", "ppu_hggcrt3_ubuntu2404-2.2.2-eda543.run",
                "download.t-head.cn/docker_base/ubuntu:24.04"),
-              ("alios7", "12", "ppu_hggcrt2_alios7u2-2.2.1-184ee6.run",
+              ("alios7", "12", "ppu_hggcrt2_alios7u2-2.2.2-eda543.run",
                "download.t-head.cn/docker_base/alios7u2-min:20220601"),
-              ("alios7", "13", "ppu_hggcrt3_alios7u2-2.2.1-184ee6.run",
+              ("alios7", "13", "ppu_hggcrt3_alios7u2-2.2.2-eda543.run",
                "download.t-head.cn/docker_base/alios7u2-min:20220601"),
-              ("alinux3", "12", "ppu_hggcrt2_afa3-2.2.1-184ee6.run",
+              ("alinux3", "12", "ppu_hggcrt2_afa3-2.2.2-eda543.run",
                "download.t-head.cn/docker_base/alinux3:latest"),
-              ("alinux3", "13", "ppu_hggcrt3_afa3-2.2.1-184ee6.run",
+              ("alinux3", "13", "ppu_hggcrt3_afa3-2.2.2-eda543.run",
                "download.t-head.cn/docker_base/alinux3:latest"),
               # The alios8u image reports itself as Alibaba Cloud Linux 3, so it installs from the
               # alinux/3 mirror; alinux4 needs the extra os/ path segment of the v4 mirror layout.
-              ("alios8", "12", "ppu_hggcrt2_alios8u2-2.2.1-184ee6.run",
+              ("alios8", "12", "ppu_hggcrt2_alios8u2-2.2.2-eda543.run",
                "download.t-head.cn/docker_base/alios8u:latest"),
-              ("alinux4", "12", "ppu_hggcrt2_afa4-2.2.1-184ee6.run",
+              ("alinux4", "12", "ppu_hggcrt2_afa4-2.2.2-eda543.run",
                "download.t-head.cn/docker_base/alinux4:latest"),
-              ("alinux4", "13", "ppu_hggcrt3_afa4-2.2.1-184ee6.run",
+              ("alinux4", "13", "ppu_hggcrt3_afa4-2.2.2-eda543.run",
                "download.t-head.cn/docker_base/alinux4:latest"),
           ]
           OS_LABELS = sorted({row[0] for row in BUILD_TABLE})
