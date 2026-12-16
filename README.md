@@ -85,6 +85,8 @@ export PCCL_HOME=/path/to/pccl/build  # or your PCCL installation directory
 ./build/all_reduce_perf -b 8 -e 256M -f 2 -g <ngpus>
 ```
 
+For on-demand M890P CX8 host code coverage, see [Host code coverage](docs/host-code-coverage.md).
+
 ## Copyright
 
 PCCL is derived from NVIDIA NCCL.
