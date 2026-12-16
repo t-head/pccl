@@ -116,15 +116,15 @@ struct ncclSymkArgsHandler {
   }
 
   template<typename T, bool directSingleton=false, bool localOffsets=false, typename Fn>
-  __device__ void forEachWork(Fn const& fn) {
-    if (directSingleton && wholeWork) {
+  __device__ void forEachWork(Fn const& fn, bool preferDirect = true) {
+    if (directSingleton && preferDirect && wholeWork) {
       auto const& dw = devWork[0];
       currentWork = &dw;
       fn(int(blockIdx.x), int(dw.nChannels), dw.nElts, dw.nElts,
          ncclSymPtr<T>(localOffsets ? nullptr : dw.inputWin, dw.inputOff), ncclSymPtr<T>(localOffsets ? nullptr : dw.outputWin, dw.outputOff));
       return;
     }
-    const bool full = !directSingleton && wholeWork;
+    const bool full = (!directSingleton || !preferDirect) && wholeWork;
     constexpr int EltPerCell = NCCL_SYM_KERNEL_CELL_SIZE / sizeof(T);
     uint16_t workLo=0, workHi=0;
     uint32_t fracLo=0, fracHi=0;
@@ -169,13 +169,13 @@ struct ncclSymkArgsHandler {
   }
 
   template<typename T, typename Fn>
-  __device__ void singleWork(Fn const& fn) {
+  __device__ void singleWork(Fn const& fn, unsigned channel = blockIdx.x) {
     constexpr int EltPerCell = NCCL_SYM_KERNEL_CELL_SIZE / sizeof(T);
     // The single-work contract makes work index zero invariant.
     struct pcclSymkDevWork const& dw = devWork[0];
     size_t nCells = divUp(dw.nElts, EltPerCell);
-    uint32_t fracLo = blockIdx.x == 0 ? 0 : channelWorkRange[blockIdx.x-1].fracHi + 1;
-    uint32_t fracHi = channelWorkRange[blockIdx.x].fracHi + 1;
+    uint32_t fracLo = channel == 0 ? 0 : channelWorkRange[channel-1].fracHi + 1;
+    uint32_t fracHi = channelWorkRange[channel].fracHi + 1;
     size_t indexLo = ((fracLo * nCells) >> 16) * EltPerCell;
     size_t indexHi = min(((fracHi * nCells) >> 16) * EltPerCell, dw.nElts);
     currentWork = &dw;
