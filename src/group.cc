@@ -374,6 +374,12 @@ static void groupCleanup(ncclComm_t* groupCommHeadPtr, struct ncclIntruQueue<str
             while (!ncclIntruQueueEmpty(&plan->rmaTaskQueueCe)) {
               ncclMemoryPoolFree(&comm->memPool_ncclTaskRma, ncclIntruQueueDequeue(&plan->rmaTaskQueueCe));
             }
+            if (plan->isSymColl && plan->workStorageType == ncclDevWorkStorageTypeArgs
+                && plan->kernelSymkArgs != nullptr) {
+              ncclMemoryPoolFree<pcclSymkDevWorkArgs4K>(&comm->memPool_kernelSymkArgs,
+                  reinterpret_cast<pcclSymkDevWorkArgs4K*>(plan->kernelSymkArgs));
+              plan->kernelSymkArgs = nullptr;
+            }
             ncclMemoryPoolFree(&comm->memPool_ncclKernelPlan, plan);
           }
         }
