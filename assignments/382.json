@@ -1,0 +1,23 @@
+{
+  "classification": {
+    "base_ref": "main",
+    "head_sha": "f959555bde197effd62990e971d1d8cda2cd5503",
+    "input_fingerprint": "8a7e7cf70a33e5665d523cd3a61a043ce0fbd9abaf22bc566498e5edcf84cfed",
+    "omitted_patches": [],
+    "pr_number": 382,
+    "proposal": {
+      "additional_modules": [],
+      "modules": [
+        "enqueue",
+        "kernels"
+      ],
+      "reason": "- enqueue: `src/include/devcomm.h` changes `ncclMaxKernelArgsSize()` from 4 KiB to 1 KiB, which directly alters the runtime inline kernel-argument budget used by host planning/launch grouping behavior.\n- kernels: the same file rewires `ncclDevKernelArgs4K` to `ncclDevKernelArgsStorage<ncclMaxKernelArgsSize()>`, changing the host/device kernel-argument storage contract seen by device-kernel call paths, so kernel-side ownership should also review compatibility."
+    },
+    "run_number": 682
+  },
+  "pending_run_id": 49747641192,
+  "reviewers": {
+    "enqueue": 341355176,
+    "kernels": 341349555
+  }
+}
