@@ -305,6 +305,17 @@ ncclResult_t ncclGinDevCommSetup(struct pcclComm* comm, struct ncclDevCommRequir
     NCCLCHECKGOTO(ginState->ncclGin->createContext(
                     ginState->ginComms[n], &ginConfig, &ginStateDevComm->ginCtx[n], &ginStateDevComm->devHandles[n]),
                   ret, end);
+    if (ginStateDevComm->ginCtx[n] == nullptr || ginStateDevComm->devHandles[n] == nullptr ||
+        ginStateDevComm->devHandles[n]->handle == nullptr) {
+      ERROR("GIN plugin %s returned an invalid context or device handle for connection %d",
+            ginState->ncclGin->name, n);
+      ret = ncclInternalError;
+      goto end;
+    }
+  }
+
+  // Publish handles only after every connection has passed validation.
+  for (int n = 0; n < ginState->ginCommCount; n++) {
     devComm->ginNetDeviceTypes[n] = ginStateDevComm->devHandles[n]->netDeviceType;
     devComm->ginHandles[n] = ginStateDevComm->devHandles[n]->handle;
     if (ginStateDevComm->devHandles[n]->needsProxyProgress) ginState->needsProxyProgress = 1;

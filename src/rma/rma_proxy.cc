@@ -188,6 +188,12 @@ ncclResult_t ncclRmaProxyCreateContext(struct pcclComm *comm, void *collComm, nc
   rmaProxyCtx->ginCollComm = collComm;
   rmaProxyCtx->props = props;
   NCCLCHECKGOTO(ginComm->createContext(collComm, &config, &rmaProxyCtx->ginCtx, &ginDevHandle), ret, fail);
+  // Host-only backends may omit the device handle, but puts require a context.
+  if (rmaProxyCtx->ginCtx == nullptr) {
+    ERROR("RMA proxy: backend %s returned a null context", ginComm->name);
+    ret = ncclInternalError;
+    goto fail;
+  }
 
   NCCLCHECKGOTO(ncclRmaProxyCtxAlloc(comm, ginComm, rmaProxyCtx), ret, fail);
 

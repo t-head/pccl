@@ -156,28 +156,29 @@ static ncclResult_t ncclGinPluginInit(struct pcclComm* comm, ginPluginLib_t* plu
   return ncclSuccess;
 }
 
-static ncclResult_t ncclRmaPluginInit(struct pcclComm* comm, ginPluginLib_t* pluginLib) {
-  int ndev;
-  // Initialize RMA plugin
-  if (pluginLib->ncclRmaPluginState >= ncclGinPluginStateInitReady && pluginLib->ncclRma) {
-    if (pluginLib->ncclRma->init(&comm->rmaGinContext, comm->commHash, ncclDebugLogForPlugin) != ncclSuccess) {
-      pluginLib->ncclRmaPluginState = ncclGinPluginStateDisabled;
-      comm->rmaGinContext = nullptr;
-    }
+static ncclResult_t ncclRmaPluginInit(struct pcclComm* comm, ginPluginLib_t* pluginLib, bool* usable) {
+  *usable = false;
+  if (pluginLib->ncclRmaPluginState < ncclGinPluginStateInitReady || !pluginLib->ncclRma) return ncclSuccess;
+  // A failed probe on this device must not disable a backend used by other communicators.
+  const bool enabled = pluginLib->ncclRmaPluginState == ncclGinPluginStateEnabled;
+  if (pluginLib->ncclRma->init(&comm->rmaGinContext, comm->commHash, ncclDebugLogForPlugin) != ncclSuccess) {
+    if (!enabled) pluginLib->ncclRmaPluginState = ncclGinPluginStateDisabled;
+    comm->rmaGinContext = nullptr;
+    return ncclSuccess;
   }
-  if (pluginLib->ncclRmaPluginState == ncclGinPluginStateInitReady && pluginLib->ncclRma) {
-    ncclNetProperties_v12_t props = {};
-    if (pluginLib->ncclRma->devices(&ndev) != ncclSuccess || ndev <= 0 ||
-        pluginLib->ncclRma->getProperties(0, &props) != ncclSuccess ||
-        props.netDeviceType != NCCL_NET_DEVICE_GIN_PROXY) {
-      pluginLib->ncclRmaPluginState = ncclGinPluginStateDisabled;
-      NCCLCHECK(pluginLib->ncclRma->finalize(comm->rmaGinContext));
-      comm->rmaGinContext = nullptr;
-    }
-    else {
-      pluginLib->ncclRmaPluginState = ncclGinPluginStateEnabled;
-    }
+
+  int ndev = 0;
+  ncclNetProperties_v12_t props = {};
+  if (pluginLib->ncclRma->devices(&ndev) != ncclSuccess || ndev <= 0 ||
+      pluginLib->ncclRma->getProperties(0, &props) != ncclSuccess ||
+      props.netDeviceType != NCCL_NET_DEVICE_GIN_PROXY) {
+    if (!enabled) pluginLib->ncclRmaPluginState = ncclGinPluginStateDisabled;
+    void* context = comm->rmaGinContext;
+    comm->rmaGinContext = nullptr;
+    return pluginLib->ncclRma->finalize(context);
   }
+  pluginLib->ncclRmaPluginState = ncclGinPluginStateEnabled;
+  *usable = true;
   return ncclSuccess;
 }
 
@@ -331,8 +332,9 @@ ncclResult_t ncclGinInit(struct pcclComm* comm) {
       NCCLCHECK(ncclGinPluginLoad(pluginLib));
     }
     if (pluginLib->ncclRmaPluginState >= ncclGinPluginStateInitReady) {
-      NCCLCHECK(ncclRmaPluginInit(comm, pluginLib));
-      if (pluginLib->ncclRmaPluginState == ncclGinPluginStateEnabled) {
+      bool usable = false;
+      NCCLCHECK(ncclRmaPluginInit(comm, pluginLib, &usable));
+      if (usable) {
         INFO(NCCL_INIT|NCCL_NET, "Assigned RMA plugin %s to comm", pluginLib->ncclRma->name);
         comm->rmaState.rmaProxyState.ncclGin = pluginLib->ncclRma;
         comm->rmaPluginIndex = pluginIndex;

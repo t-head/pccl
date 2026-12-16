@@ -444,6 +444,11 @@ static ncclResult_t ncclGinProxyCreateContext(void* collComm, ncclGinConfig_t* c
   int nContexts = proxyCtx->nContexts = config->nContexts;
 
   NCCLCHECKGOTO(ginBackend->createContext(cComm->collComm, config, &proxyCtx->ginCtx, NULL), ret, fail);
+  if (proxyCtx->ginCtx == nullptr) {
+    ERROR("GIN Proxy: backend %s returned a null context", ginBackend->name);
+    ret = ncclInternalError;
+    goto fail;
+  }
 
   // Sanitize the queue size
   uint64_t queueSize;
@@ -729,6 +734,12 @@ ncclGin_t ncclGinProxy {
 };
 
 ncclResult_t ncclGinProxyInit(ncclGin_t** proxyGin) {
+  if (proxyGin == nullptr || *proxyGin == nullptr) {
+    ERROR("GIN Proxy: GIN backend not found");
+    return ncclInvalidArgument;
+  }
+  if (*proxyGin == &ncclGinProxy) return ncclSuccess;
+
   // Replace the proxy gin plugin by a layer on top, enriching some functionalities with
   // GPU-host communication queues.
   ginBackend = *proxyGin;
