@@ -12,6 +12,43 @@
 #include "comm.h"
 #include "rma/rma_proxy.h"
 
+static inline bool ncclRmaProxyCanIssueRequest(struct ncclRmaProxyCtx* ctx, int targetRank) {
+  return ctx->inflightRequests[targetRank] < ctx->maxInflightRequests;
+}
+
+// Callers check credit before issuing; only a successful, tracked request consumes it.
+static ncclResult_t ncclRmaProxyIssuePutSignal(
+    ncclGin_t* ncclGin, struct ncclRmaProxyCtx* ctx, struct ncclRmaPutSignalDesc* ps) {
+  if (ps->signal.op == 0) {
+    NCCLCHECK(ncclGin->iput(ctx->ginCtx, 0,
+      ps->srcOff, ps->srcHandle, ps->size, ps->dstOff, ps->dstHandle, ps->targetRank, &ps->request));
+  } else {
+    NCCLCHECK(ncclGin->iputSignal(ctx->ginCtx, 0,
+      ps->srcOff, ps->srcHandle, ps->size, ps->dstOff, ps->dstHandle,
+      ps->targetRank, ps->signal.offset, ps->signal.signalMhandle, ps->signal.val, ps->signal.op, &ps->request));
+  }
+  if (ps->request == nullptr) {
+    ERROR("RMA proxy iput/iputSignal returned success with NULL request");
+    return ncclInternalError;
+  }
+  ctx->inflightRequests[ps->targetRank]++;
+  return ncclSuccess;
+}
+
+static ncclResult_t ncclRmaProxyTestPutSignal(
+    ncclGin_t* ncclGin, struct ncclRmaProxyCtx* ctx, struct ncclRmaPutSignalDesc* ps, int* done) {
+  if (ps->request == nullptr || ctx->inflightRequests[ps->targetRank] == 0) {
+    ERROR("RMA proxy tested request with NULL handle or no inflight credit");
+    return ncclInternalError;
+  }
+  NCCLCHECK(ncclGin->test(ctx->ginCollComm, ps->request, done));
+  if (*done) {
+    ctx->inflightRequests[ps->targetRank]--;
+    ps->request = nullptr;
+  }
+  return ncclSuccess;
+}
+
 // Poll and test completion of InProgress Descs for a given peer
 // Returns after testing head Desc (stops on first incomplete to enforce FIFO)
 static ncclResult_t ncclRmaProxyPollNonPersistCompletion(ncclGin_t *ncclGin, struct ncclRmaProxyCtx *ctx, int peer) {
@@ -20,7 +57,7 @@ static ncclResult_t ncclRmaProxyPollNonPersistCompletion(ncclGin_t *ncclGin, str
     if (inProgressDesc == NULL) break;  // No InProgress Descs
 
     int done = 0;
-    NCCLCHECK(ncclGin->test(ctx->ginCollComm, inProgressDesc->putSignal.request, &done));
+    NCCLCHECK(ncclRmaProxyTestPutSignal(ncclGin, ctx, &inProgressDesc->putSignal, &done));
     if (done) {
       INFO(NCCL_COLL, "Rank %d ncclRmaProxyPollNonPersistCompletion: targetRank=%d descSeq=%lu COMPLETED, updating doneSeq",
         ctx->comm->rank, inProgressDesc->putSignal.targetRank, inProgressDesc->opSeq);
@@ -51,27 +88,13 @@ static ncclResult_t ncclRmaProxyPollNonPersistDesc(ncclGin_t *ncclGin, struct nc
     // Check if this Desc is ready to be issued
     uint64_t readySeq = COMPILER_ATOMIC_LOAD(pendingDesc->readySeq, std::memory_order_acquire);
     if (readySeq >= pendingDesc->opSeq) {
-      // Advance CI with RELEASE to ensure descriptor is consumed
-      COMPILER_ATOMIC_STORE_32(&ctx->cis[peer], ci + 1, std::memory_order_release);
-
-      // Issue the network operation
-      if (pendingDesc->putSignal.signal.op == 0) {
-        // No signal operation
-        NCCLCHECK(ncclGin->iput(ctx->ginCtx, 0,
-          pendingDesc->putSignal.srcOff, pendingDesc->putSignal.srcHandle, pendingDesc->putSignal.size,
-          pendingDesc->putSignal.dstOff, pendingDesc->putSignal.dstHandle,
-          pendingDesc->putSignal.targetRank, &pendingDesc->putSignal.request));
-      } else {
-        // Signal operation needed
-        NCCLCHECK(ncclGin->iputSignal(ctx->ginCtx, 0,
-          pendingDesc->putSignal.srcOff, pendingDesc->putSignal.srcHandle, pendingDesc->putSignal.size,
-          pendingDesc->putSignal.dstOff, pendingDesc->putSignal.dstHandle,
-          pendingDesc->putSignal.targetRank, pendingDesc->putSignal.signal.offset, pendingDesc->putSignal.signal.signalMhandle,
-          pendingDesc->putSignal.signal.val, pendingDesc->putSignal.signal.op, &pendingDesc->putSignal.request));
-      }
+      if (!ncclRmaProxyCanIssueRequest(ctx, pendingDesc->putSignal.targetRank)) break;
+      NCCLCHECK(ncclRmaProxyIssuePutSignal(ncclGin, ctx, &pendingDesc->putSignal));
 
       // Enqueue to InProgress queue (no lock needed - progress thread only)
       ncclIntruQueueEnqueue(&ctx->inProgressQueues[peer], pendingDesc);
+      // Release the pending slot only after ownership transfers to the in-progress queue.
+      COMPILER_ATOMIC_STORE_32(&ctx->cis[peer], ci + 1, std::memory_order_release);
 
       INFO(NCCL_COLL, "Rank %d ncclRmaProxyPollNonPersistDesc: targetRank=%d descSeq=%lu readySeq=%lu srcOff=%lu srcHandle=%p dstOff=%lu dstHandle=%p size=%lu - issuing network operation",
         ctx->comm->rank, pendingDesc->putSignal.targetRank, pendingDesc->opSeq, readySeq, pendingDesc->putSignal.srcOff, pendingDesc->putSignal.srcHandle, pendingDesc->putSignal.dstOff, pendingDesc->putSignal.dstHandle, pendingDesc->putSignal.size);

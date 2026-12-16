@@ -86,6 +86,10 @@ struct ncclRmaProxyCtx {
   // Per-rank inProgressQueues: Descs with issued network operations waiting for completion
   struct ncclIntruQueue<struct ncclRmaProxyDesc, &ncclRmaProxyDesc::next>* inProgressQueues;
 
+  // The progress thread tracks outstanding requests per target, independently of the pending ring.
+  uint32_t maxInflightRequests;
+  uint32_t* inflightRequests;
+
   // Per-rank sequence number and counters
   uint64_t* opSeqs;
   uint64_t* opSeqsDev;

@@ -131,6 +131,13 @@ ncclResult_t ncclRmaProxyPutLaunch(struct pcclComm* comm, struct ncclKernelPlan*
 
     // Wait for circular buffer slot, flushing batch if needed
     while (ncclRmaProxyCircularBufFull(rmaProxyCtx, peer)) {
+      // A failed issue leaves the slot pending and stops the progress thread.
+      if (COMPILER_ATOMIC_LOAD_32(comm->abortFlag, std::memory_order_acquire)) {
+        ret = ncclInternalError;
+        goto fail;
+      }
+      ret = COMPILER_ATOMIC_LOAD_32(&comm->rmaState.rmaProxyState.asyncResult, std::memory_order_acquire);
+      if (ret != ncclSuccess) goto fail;
       if (batchIdx > 0) {
         NCCLCHECKGOTO(ncclRmaProxyBatchMemOp(stream, batchIdx, batchParams), ret, fail);
         NCCLCHECKGOTO(ncclRmaProxyBatchMemOp(stream, batchIdx, batchParams + nRmaTasksProxy), ret, fail);

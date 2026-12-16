@@ -126,13 +126,19 @@ static ncclResult_t ncclRmaProxyCtxAlloc(struct pcclComm* comm, ncclGin_t* ginCo
                                   comm->nRanks, 0, &rmaProxyCtx->doneSeqsGdrHandle));
   // Sanitize and set up the lock-free circular buffer queue size
   uint64_t queueSize = ncclParamRmaProxyQueueSize();
-  uint32_t maxRequests = NCCL_NET_MAX_REQUESTS * rmaProxyCtx->props.maxRecvs;
-  if (queueSize == -1) {
+  const int maxRecvs = rmaProxyCtx->props.maxRecvs;
+  if (maxRecvs <= 0 || (uint64_t)maxRecvs > UINT32_MAX / NCCL_NET_MAX_REQUESTS) {
+    ERROR("RMA proxy: invalid maxRecvs %d", maxRecvs);
+    return ncclInvalidUsage;
+  }
+  const uint32_t maxRequests = NCCL_NET_MAX_REQUESTS * (uint32_t)maxRecvs;
+  rmaProxyCtx->maxInflightRequests = maxRequests;
+  if (queueSize == (uint64_t)-1) {
     queueSize = maxRequests;
   }
   if (queueSize > maxRequests) {
     INFO(NCCL_NET,
-         "PCCL_RMA_PROXY_QUEUE_SIZE is greater than the maximum outstanding requests (%d), using the default/maximum value instead",
+         "PCCL_RMA_PROXY_QUEUE_SIZE is greater than the maximum outstanding requests (%u), using the default/maximum value instead",
          maxRequests);
     queueSize = maxRequests;
   }
@@ -142,17 +148,19 @@ static ncclResult_t ncclRmaProxyCtxAlloc(struct pcclComm* comm, ncclGin_t* ginCo
     queueSize = maxRequests;
   }
   if (!isPowerOfTwo(queueSize)) {
-    INFO(NCCL_NET,
-         "PCCL_RMA_PROXY_QUEUE_SIZE is not a power of two, using the default/maximum value instead");
+    // Ring indexing uses a mask even if the backend capacity is not a power of two.
     queueSize = maxRequests;
+    while (!isPowerOfTwo(queueSize)) queueSize &= queueSize - 1;
+    INFO(NCCL_NET, "RMA proxy: using a power-of-two queue size of %lu", (unsigned long)queueSize);
   }
   rmaProxyCtx->queueSize = queueSize;
 
   // Allocate lock-free circular buffer for pending Descs
   size_t circularBufLength = comm->nRanks * queueSize;
-  NCCLCHECK(ncclCalloc(&rmaProxyCtx->circularBuffers, circularBufLength));
   NCCLCHECK(ncclCalloc(&rmaProxyCtx->pis, comm->nRanks));
   NCCLCHECK(ncclCalloc(&rmaProxyCtx->cis, comm->nRanks));
+  NCCLCHECK(ncclCalloc(&rmaProxyCtx->inflightRequests, comm->nRanks));
+  NCCLCHECK(ncclCalloc(&rmaProxyCtx->circularBuffers, circularBufLength));
 
   // Allocate per-peer InProgress queues (kept as linked list, single consumer)
   rmaProxyCtx->inProgressQueues = ncclMemoryStackAlloc<struct ncclIntruQueue<struct ncclRmaProxyDesc, &ncclRmaProxyDesc::next>>(&comm->memPermanent, comm->nRanks);
@@ -228,9 +236,10 @@ ncclResult_t ncclRmaProxyDestroyContext(ncclGin_t* ginComm, void* rmaProxyCtx){
     NCCLCHECK(ncclFree(ctx->circularBuffers));
   }
 
-  // Free PI/CI arrays
+  // Free PI/CI arrays and request counters
   NCCLCHECK(ncclFree(ctx->pis));
   NCCLCHECK(ncclFree(ctx->cis));
+  NCCLCHECK(ncclFree(ctx->inflightRequests));
 
   // Free InProgress queues and their Descs
   if (ctx->inProgressQueues) {
