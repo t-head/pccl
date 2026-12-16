@@ -65,9 +65,25 @@ static __device__ __inline__ uint32_t okiChunkCopyWqeCount(size_t size, int die,
   return calcDmaSegmentCount(bytes) + ((!local && withIcnFence) ? 1u : 0u);
 }
 
-// Only driver threads enter this path; CTA barriers belong to the caller.
-template<int DIE_NUM>
-static __device__ __inline__ void okiReduceDmaCmd(const struct pcclCeOkiReduceArgs& args, int nRanks) {
+// Queue owners publish their WQEs before lane 0 rings the posted queues.
+static __device__ __inline__ void okiReduceRingDoorbells(
+    ltOkiQP_t* qps, int laneId, uint32_t owners, uint32_t posted) {
+  __syncwarp(owners);
+  if (laneId == 0) {
+    while (posted != 0) {
+      int lane = __ffs(posted) - 1;
+      ltOkiRingDB(qps[lane]);
+      posted &= posted - 1;
+    }
+  }
+  __syncwarp(owners);
+}
+
+// Only queue owners enter the DMA loop; CTA barriers belong to the caller.
+template<int DIE_NUM, int NRANKS>
+static __device__ __inline__ void okiReduceDmaCmd(const struct pcclCeOkiReduceArgs& args) {
+  static_assert(pcclCeReduceMaxThreads / WARP_SIZE * pcclCeOkiQueuesPerWarp >= NRANKS * DIE_NUM,
+                "The command CTA needs one lane per queue");
   ltOkiQP_t* qps = args.qps;
   void* sendBuff = args.sendBuff;
   uint8_t* myRecvBuff = args.myRecvBuff;
@@ -90,21 +106,23 @@ static __device__ __inline__ void okiReduceDmaCmd(const struct pcclCeOkiReduceAr
   int wid = tid / WARP_SIZE;
   int laneId = tid % WARP_SIZE;
 
-  // One warp per (rank, die); only lane 0 may ring its doorbell.
-  if (wid >= nRanks * DIE_NUM || laneId != 0) return;
+  // One lane per (rank, die). The first DIE_NUM queues are local D2D.
+  int firstQid = wid * pcclCeOkiQueuesPerWarp;
+  int qid = firstQid + laneId;
+  bool owner = laneId < pcclCeOkiQueuesPerWarp && qid < NRANKS * DIE_NUM;
+  uint32_t owners = __ballot_sync(~0u, owner);
+  if (!owner) return;
 
-  uint32_t targetRank = wid / DIE_NUM;
-  int die = wid % DIE_NUM;
-  // shift myRank to 0 as only queue[0:DIE_NUM-1] support local D2D
-  uint32_t rankToQid = (targetRank + nRanks - myRank) % nRanks;
-  bool local = (targetRank == myRank);
+  int targetRank = (myRank + qid / DIE_NUM) % NRANKS;
+  int die = qid % DIE_NUM;
+  bool local = qid < DIE_NUM;
 
   int64_t chunkElts = args.chunkElts;
   okiReduceSlice target = okiReduceSliceOf(nElts, chunkElts, targetRank);
   int64_t targetRankElts = target.elts;
   int64_t rankOffset = target.offsetElts * eltSize;
 
-  ltOkiQP_t qp = qps[rankToQid * DIE_NUM + die];
+  ltOkiQP_t qp = qps[qid];
   volatile uint64_t* cqAddr = ltOkiQPGetCQ(qp);
 
   uint64_t waitValue = ceReduceStepBase + 1 - pcclCeReduceMaxSect;
@@ -143,7 +161,7 @@ static __device__ __inline__ void okiReduceDmaCmd(const struct pcclCeOkiReduceAr
     bool fullSync = waitAllTails && (iter % pcclCeOkiWaitAllTailsInterval) == 0;
 
     if (fullSync) {
-      for (int peer = 0; peer < nRanks; peer++) {
+      for (int peer = 0; peer < NRANKS; peer++) {
         okiWaitFence((volatile uint64_t*)(tailPtr + peer * PCCL_CE_MAX_DIE_NUM + die), waitValue);
       }
     } else {
@@ -151,7 +169,7 @@ static __device__ __inline__ void okiReduceDmaCmd(const struct pcclCeOkiReduceAr
     }
 
     ltOkiPostSend(qp, wqeBase, wqeNeeded);
-    ltOkiRingDB(qp);
+    okiReduceRingDoorbells(qps + firstQid, laneId, owners, owners);
 
     okiBaseStep += 1;
     waitValue++;
@@ -175,14 +193,15 @@ static __device__ __inline__ void okiReduceDmaCmd(const struct pcclCeOkiReduceAr
 
       size_t size = (!local && preElts > 0) ? preElts * eltSize : 0;
       uint32_t wqeNeeded = okiChunkCopyWqeCount<DIE_NUM>(size, die, local, /*withIcnFence=*/false);
+      uint32_t posted = __ballot_sync(owners, wqeNeeded != 0);
       if (wqeNeeded != 0) {
         uint8_t* peerDst = (uint8_t*)add4G((uint8_t*)rank0RecvBuff, targetRank * stride4G);
         uint32_t skip;
         uint32_t wqeBase = ltOkiReserveWqeSlots(qp, wqeNeeded, skip);
         okiWriteCopyWqe<DIE_NUM>(die, qp, size, myRecvBuff, peerDst, local, /*withIcnFence=*/false);
         ltOkiPostSend(qp, wqeBase, wqeNeeded);
-        ltOkiRingDB(qp);
       }
+      okiReduceRingDoorbells(qps + firstQid, laneId, owners, posted);
     }
 
     {
@@ -200,7 +219,7 @@ static __device__ __inline__ void okiReduceDmaCmd(const struct pcclCeOkiReduceAr
       ltOkiQPWriteFenceWqe(qp, (uint64_t)cqAddr, okiBaseStep, die, true);
 
       ltOkiPostSend(qp, wqeBase, wqeNeeded);
-      ltOkiRingDB(qp);
+      okiReduceRingDoorbells(qps + firstQid, laneId, owners, owners);
     }
 
     // The closing CQ fence covers every earlier WQE.

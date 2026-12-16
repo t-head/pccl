@@ -160,17 +160,6 @@ __global__ void gpuBarrier(ncclSymDevArgs const args) {
   prim.barrierWait(ncclCoopCta(), /*acquire=*/false);
 }
 
-__device__ void fastDivModOfPow2(int32_t dividend, uint32_t divisor, int32_t* quotient, int32_t* remainder) {
-  if ((divisor & (divisor - 1)) == 0) {
-    int log2 = __ffs(divisor) - 1;
-    *quotient = dividend >> log2;
-    *remainder = dividend & (divisor - 1);
-  } else {
-    *quotient = dividend / (int32_t)divisor;
-    *remainder = dividend % (int32_t)divisor;
-  }
-}
-
 template<typename T>
 __device__ T fastRoundDown(T value, uint32_t multiple) {
   if ((multiple & (multiple - 1)) == 0) {
@@ -332,7 +321,7 @@ __inline__ __device__ void reduceFromMultiSource(volatile T* srcs[NRANKS], volat
 #if PCCL_HGGC_VERSION >= PCCL_HGGC_DRIVER_VERSION(2, 2, 0)
 // Consume station chunks and publish tails for the cmd blocks.
 template<typename T, int NRANKS, bool AVG>
-__device__ void ceLocalReduce(const struct pcclCeOkiReduceArgs& args) {
+__device__ void ceLocalReduce(const struct pcclCeOkiReduceArgs& args, uint32_t blockNum) {
   T* src = (T*)args.myStaBuff;
   T* dst = (T*)args.myRecvBuff;
   ssize_t eltsTotal = args.myElts;
@@ -345,7 +334,7 @@ __device__ void ceLocalReduce(const struct pcclCeOkiReduceArgs& args) {
   void* gridSyncPtr = args.gridSyncPtr;
   auto* sync = (struct ncclCeGridSyncMem*)gridSyncPtr;
   int64_t baseStep = sync->reduceStep;
-  constexpr uint32_t blockNum = pcclCeReduceMaxBlocks;
+  const uint32_t blockNumRcp = idivRcp32_upto64(blockNum);
 
   static constexpr int PACKED_ELTS_PER_THREAD = 16 / sizeof(T);
   static constexpr int PACKED_ELTS_PER_WARP = PACKED_ELTS_PER_THREAD * WARP_SIZE;
@@ -372,23 +361,13 @@ __device__ void ceLocalReduce(const struct pcclCeOkiReduceArgs& args) {
   }
 
   for (int iter = 0; iter < iters; ++iter) { // can't combine baseStep into for loop calculation, as C2CDMA always use sect0 first for now.
-    int64_t currentStep = baseStep + iter;
     uint64_t barrierFlag = baseStep + iter + 1;
-    int32_t chunkElts = 0;
-    if (remainElts > splitElts) chunkElts = splitElts;
-    else chunkElts = remainElts;
-    remainElts -= splitElts;
+    const int32_t chunkElts = remainElts > splitElts ? splitElts : remainElts;
+    remainElts -= chunkElts;
 
-
-    int32_t blockOffset;
-    int32_t currentBlockElts;
-    int32_t extElts;
-    fastDivModOfPow2(chunkElts, blockNum, &blockOffset, &extElts);
     // Keep block strides 16-byte aligned for packed loads and stores, including 2-byte types.
-    blockOffset = fastRoundDown(blockOffset, PACKED_ELTS_PER_THREAD);
-    extElts = chunkElts - blockOffset * blockNum;
-    currentBlockElts = blockOffset;
-    if (blockIdx.x == blockNum - 1) currentBlockElts += extElts;
+    const int32_t blockOffset = fastRoundDown(idivFast32(chunkElts, blockNum, blockNumRcp), PACKED_ELTS_PER_THREAD);
+    const int32_t currentBlockElts = blockIdx.x == blockNum - 1 ? chunkElts - blockIdx.x * blockOffset : blockOffset;
 
     volatile T* srcs[NRANKS];
     volatile T* currentDst;
@@ -452,18 +431,25 @@ __device__ void ceLocalReduce(const struct pcclCeOkiReduceArgs& args) {
 }
 
 template<typename T, int NRANKS, bool AVG>
+#if defined(__maxnreg__)
+// 128 threads at 96 vregs per thread use at most 12,288 vregs per CTA.
+__maxnreg__(96)
+#endif
 __global__ void pcclCeOkiReduceFused(struct pcclCeOkiReduceArgs args, unsigned launchGridX) {
-  if (blockIdx.x < pcclCeReduceMaxBlocks) {
-    ceLocalReduce<T, NRANKS, AVG>(args);
+  const unsigned reduceBlocks = launchGridX - 1;
+  if (blockIdx.x < reduceBlocks) {
+    ceLocalReduce<T, NRANKS, AVG>(args, reduceBlocks);
   } else {
     // Entry protects station reuse; exit makes peers' remote writes visible after
     // the command block has drained its completion queues.
-    ncclSymPrims prim(args.comm, 1, ncclSymPrims_UseBarrier);
+    // Use the same barrier slot on every rank even if their command CTA indices differ.
+    static_assert(pcclCeReduceMaxBlocks < ncclSymMaxBlocks, "The command CTA needs a barrier slot");
+    ncclSymPrims prim(args.comm, 1, ncclSymPrims_UseBarrier, pcclCeReduceMaxBlocks);
     prim.barrierArrive(ncclCoopCta(), /*release=*/true);
     prim.barrierWait(ncclCoopCta(), /*acquire=*/false);
 
-    if (args.nDies == 1) okiReduceDmaCmd<1>(args, NRANKS);
-    else okiReduceDmaCmd<2>(args, NRANKS);
+    if (args.nDies == 1) okiReduceDmaCmd<1, NRANKS>(args);
+    else okiReduceDmaCmd<2, NRANKS>(args);
 
     prim.barrierArrive(ncclCoopCta(), /*release=*/true);
     prim.barrierWait(ncclCoopCta(), /*acquire=*/false);
@@ -476,7 +462,7 @@ __global__ void pcclCeOkiReduceFused(struct pcclCeOkiReduceArgs args, unsigned l
     // The command CTA alone may finish before an idle reduce CTA has read its base.
     // Advance only after every CTA has finished using the old epochs. The closing
     // CQ fence consumes one extra OKI step; station epochs advance by loopCnt.
-    if (atomicAdd(&sync->okiCompletedBlocks, 1u) == launchGridX - 1) {
+    if (atomicAdd(&sync->okiCompletedBlocks, 1u) == reduceBlocks) {
       __threadfence();
       sync->okiStep += (uint64_t)args.loopCnt + 1;
       sync->reduceStep += args.loopCnt;
