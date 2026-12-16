@@ -28,9 +28,9 @@ fi
 
 # Pinned to the ubuntu 24.04 / hggcrt13 target. The matrix row passes the same values; the
 # defaults keep this script runnable on its own and record which SDK it is bound to.
-sdk_default_version=v2.2.1
+sdk_default_version=v2.2.2
 sdk_url=${sdk_url:-https://download.t-head.cn/artifactory/ptgai-generic-release/PPU_SDK/${sdk_default_version}}
-sdk_name=${sdk_name:-ppu_hggcrt3_ubuntu2404-2.2.1-184ee6.run}
+sdk_name=${sdk_name:-ppu_hggcrt3_ubuntu2404-2.2.2-eda543.run}
 pkg_name=${pkg_name:-pccl_for_test_hggcrt13_ubuntu24}
 # The matrix also ships the pccl-tests perf binaries from this same run, so they always
 # match the library revision that was just built. Default derives from pkg_name.
