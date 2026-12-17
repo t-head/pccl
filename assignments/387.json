@@ -1,0 +1,23 @@
+{
+  "classification": {
+    "base_ref": "main",
+    "head_sha": "c971e697a52139cb6b4c9c05b2fc629395dbb7f8",
+    "input_fingerprint": "0a15819e2486a5f7f08c1ff5733c6bc854d122cc47a907dacf8396efbfb895b6",
+    "omitted_patches": [],
+    "pr_number": 387,
+    "proposal": {
+      "additional_modules": [],
+      "modules": [
+        "kernels",
+        "gin"
+      ],
+      "reason": "- kernels (primary): src/collectives/device/common_kernel.h rewrites ReduceCopy512BMultiBulk and OneToOneCopy128bMultiBulk cache-hint behavior (e.g., BULK_LOAD_CP_CV/WT and RMT_BULK_CP_NCP replaced by CG/C), changing built-in device-kernel data-movement semantics central to the PR.\n- gin: src/include/pccl_device/gin/proxy/gin_proxy.h changes postGfd descriptor publication from __stwt to __stcg, an independent GIN proxy queue-write/progress behavior change needing GIN expertise."
+    },
+    "run_number": 706
+  },
+  "pending_run_id": 49967852163,
+  "reviewers": {
+    "gin": 341353320,
+    "kernels": 341371372
+  }
+}
