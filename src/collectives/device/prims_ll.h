@@ -23,7 +23,7 @@ class Primitives<T, FUNC, ProtoLL, NRECV, NSEND, DIRECT, P2P>:
   uint64_t recvConnHead = 0;
 
   struct ncclConnInfo* sendConn = NULL;
-  volatile int* sendConnFifoPtr = NULL;
+  volatile struct ncclConnFifo* sendConnFifo = NULL;
   volatile uint64_t* sendConnHeadPtr = NULL;
   uint64_t sendConnHead;
   uint64_t sendConnHeadCache; // Cache last seen value
@@ -60,9 +60,9 @@ class Primitives<T, FUNC, ProtoLL, NRECV, NSEND, DIRECT, P2P>:
         sendConnHeadCache = volatileLoadU64(sendConnHeadPtr);
         if (checkAbort(comm, spins, abort, hangSpins)) break;
       }
-      if (sendConnFifoPtr) {
+      if (sendConnFifo) {
         int size = ((sendConnHead & NCCL_LL_CLEAN_MASK) == NCCL_LL_CLEAN_MASK) ? stepLines*sizeof(union ncclLLFifoLine) : nbytes;
-        sendConnFifoPtr[sendConnHead%NCCL_STEPS] = size;
+        sendConnFifo[sendConnHead%NCCL_STEPS].size = size;
       }
       sendConnHead += 1;
     }
@@ -335,7 +335,7 @@ class Primitives<T, FUNC, ProtoLL, NRECV, NSEND, DIRECT, P2P>:
       sendConnHeadPtr = sendConn->head;
       sendConnHeadCache = volatileLoadU64(sendConnHeadPtr);
       sendConnHead = sendConn->step;
-      sendConnFifoPtr = sendConn->sizesFifo;
+      sendConnFifo = sendConn->connFifo;
     }
   }
 
