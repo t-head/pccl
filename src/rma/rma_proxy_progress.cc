@@ -109,6 +109,7 @@ static ncclResult_t ncclRmaProxyPollNonPersistDesc(ncclGin_t *ncclGin, struct nc
 // Checks the RMA proxy progress.
 ncclResult_t ncclRmaProxyProgress(ncclGin_t *ncclGin, void *rmaProxyCtx) {
   struct ncclRmaProxyCtx *ctx = (struct ncclRmaProxyCtx *)rmaProxyCtx;
+  if (ncclGin->ginProgress) NCCLCHECK(ncclGin->ginProgress(ctx->ginCtx));
 
   // Loop through each peer's queues
   for (int i = 0; i < ctx->comm->nRanks; i++) {
