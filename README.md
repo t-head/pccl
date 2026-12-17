@@ -64,8 +64,7 @@ CollNet or an out-of-range algorithm/protocol ID, PCCL falls back to internal tu
 Preserving these IDs does not make every algorithm/protocol combination valid for every collective
 or topology.
 
-Ordinary `pcclNetPlugin_v4/v5/v6` interfaces are unchanged. Legacy CollNet plugin declarations
-remain available for source compatibility, but PCCL no longer loads CollNet plugins.
+Net plugins use `pcclNetPlugin_v12`, with adapters for v11 through v6; v5/v4 are no longer loaded.
 
 All ranks in a communicator must use the same PCCL build. Rebuild components that depend on
 internal headers, as internal channel layouts have changed.

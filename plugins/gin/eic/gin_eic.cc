@@ -76,10 +76,7 @@ static ncclResult_t eicGetDevices(int* count) {
 static ncclResult_t eicGetProperties(int dev, ncclNetProperties_v12_t* props) {
   const int ibDev = eicIbDevice(dev);
   if (ibDev < 0) return ncclInvalidArgument;
-  ncclNetProperties_v6_t source{};
-  NCCLCHECK(ncclIbGetPhysProperties(ibDev, &source));
-  *props = {};
-  ncclGinIbFillV12Properties(source, props);
+  NCCLCHECK(ncclIbGetPhysProperties(ibDev, props));
   props->ptrSupport &= ~NCCL_PTR_DMABUF;
   props->netDeviceType = PCCLX_NET_DEVICE_GIN_EIC;
   props->netDeviceVersion = PCCLX_GIN_EIC_VERSION;
@@ -87,10 +84,10 @@ static ncclResult_t eicGetProperties(int dev, ncclNetProperties_v12_t* props) {
   return ncclSuccess;
 }
 
-static ncclResult_t eicListen(void*, int dev, void* handle, void** output) {
+static ncclResult_t eicListen(void* ctx, int dev, void* handle, void** output) {
   const int ibDev = eicIbDevice(dev);
   if (ibDev < 0) return ncclInvalidArgument;
-  return ncclNetIb.listen(ibDev, handle, output);
+  return ncclNetIb.listen(ctx, ibDev, handle, output);
 }
 
 static ncclResult_t eicConnect(void* ctx, void** handles, int ranks, int rank,

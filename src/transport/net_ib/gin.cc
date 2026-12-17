@@ -144,30 +144,6 @@ ncclResult_t ncclGinIbFinalize(void* ctx) {
   return ncclIbFinalizeDevices();
 }
 
-// Copy v6 IB device properties into the v12 GIN-facing property struct.
-void ncclGinIbFillV12Properties(const ncclNetProperties_v6_t& src, ncclNetProperties_v12_t* dst) {
-  dst->name = src.name;
-  dst->pciPath = src.pciPath;
-  dst->guid = src.guid;
-  dst->ptrSupport = src.ptrSupport;
-  dst->regIsGlobal = 0;
-  dst->forceFlush = 0;
-  dst->speed = src.speed;
-  dst->port = src.port;
-  dst->latency = src.latency;
-  dst->maxComms = src.maxComms;
-  dst->maxRecvs = src.maxRecvs;
-  dst->netDeviceType = NCCL_NET_DEVICE_HOST;
-  dst->netDeviceVersion = 0;
-  dst->vProps.ndevs = 1;
-  dst->vProps.devs[0] = 0;
-  dst->maxP2pBytes = MAX_GIN_SIZE;
-  dst->maxCollBytes = MAX_GIN_SIZE;
-  dst->maxMultiRequestSize = 0;
-  dst->railId = NCCL_NET_ID_UNDEF;
-  dst->planeId = NCCL_NET_ID_UNDEF;
-}
-
 static ncclResult_t ncclGinIbAllGather(struct ncclGinIbCollComm* cComm, void* srcBuf, void* recvBuf, size_t len) {
   ncclResult_t status = ncclSuccess;
   void* rMhandle = NULL;
@@ -179,7 +155,7 @@ static ncclResult_t ncclGinIbAllGather(struct ncclGinIbCollComm* cComm, void* sr
   void* rbuf;
   int tag;
   int done;
-  int recvLen = (int)len;
+  size_t recvLen = len;
 
   NCCLCHECKGOTO(ncclNetIb.regMr(cComm->recvComm, recvBuf,
                                 cComm->nranks * len, NCCL_PTR_HOST,
@@ -200,11 +176,11 @@ static ncclResult_t ncclGinIbAllGather(struct ncclGinIbCollComm* cComm, void* sr
       if (srequest == NULL)
         NCCLCHECKGOTO(ncclNetIb.isend(cComm->sendComm,
                                       (void*)((uintptr_t)recvBuf + speer * len),
-                                      len, tag, sMhandle, &srequest),
+                                      len, tag, sMhandle, NULL, &srequest),
                       status, out);
       if (rrequest == NULL) {
         NCCLCHECKGOTO(ncclNetIb.irecv(cComm->recvComm, 1, &rbuf, &recvLen,
-                                      &tag, &rMhandle, &rrequest),
+                                      &tag, &rMhandle, NULL, &rrequest),
                       status, out);
       }
     }
@@ -278,7 +254,7 @@ ncclResult_t ncclGinIbConnect(void* ctx, void* handles[], int nranks, int rank,
     if (cComm->sendComm == NULL) {
       // Connect owns cleanup on failure; cancel only a successful pending call.
       pendingHandle = NULL;
-      NCCLCHECKGOTO(ncclNetIb.connect(lComm->dev, handles[next], &cComm->sendComm), ret, fail);
+      NCCLCHECKGOTO(ncclNetIb.connect(ctx, lComm->dev, handles[next], &cComm->sendComm, NULL), ret, fail);
       if (cComm->sendComm == NULL) pendingHandle = handles[next];
     }
     if (cComm->recvComm == NULL) {
@@ -348,18 +324,16 @@ ncclResult_t ncclGinIbGdakiGetProperties(int dev, ncclNetProperties_v12_t* props
          dev, ncclGinIbGdakiNDevs);
     return ncclInvalidUsage;
   }
-  ncclNetProperties_v6_t physProps = {};
-  NCCLCHECK(ncclIbGetPhysProperties(ncclGinIbGdakiDevIndexes[dev], &physProps));
-  ncclGinIbFillV12Properties(physProps, props);
+  NCCLCHECK(ncclIbGetPhysProperties(ncclGinIbGdakiDevIndexes[dev], props));
   props->netDeviceType = NCCL_NET_DEVICE_GIN_GDAKI;
   props->vProps.ndevs = 1;
   props->vProps.devs[0] = dev;
   return ncclSuccess;
 }
 
-ncclResult_t ncclGinIbGdakiListen(void* /*ctx*/, int dev, void* opaqueHandle, void** listenComm) {
+ncclResult_t ncclGinIbGdakiListen(void* ctx, int dev, void* opaqueHandle, void** listenComm) {
   std::lock_guard<std::mutex> lock(ncclGinIbGdakiLockMutex);
-  return ncclNetIb.listen(ncclGinIbGdakiDevIndexes[dev], opaqueHandle, listenComm);
+  return ncclNetIb.listen(ctx, ncclGinIbGdakiDevIndexes[dev], opaqueHandle, listenComm);
 }
 
 ncclResult_t ncclGinIbGdakiConnect(void* ctx, void* handles[], int nranks, int rank,
@@ -452,16 +426,14 @@ ncclResult_t ncclGinIbProxyDevices(int* ndev) {
 }
 
 ncclResult_t ncclGinIbProxyGetProperties(int dev, ncclNetProperties_v12_t* props) {
-  ncclNetProperties_v6_t physProps;
-  NCCLCHECK(ncclNetIb.getProperties(dev, &physProps));
-  ncclGinIbFillV12Properties(physProps, props);
+  NCCLCHECK(ncclNetIb.getProperties(dev, props));
   props->vProps.devs[0] = dev;
   props->netDeviceType = NCCL_NET_DEVICE_GIN_PROXY;
   return ncclSuccess;
 }
 
-ncclResult_t ncclGinIbProxyListen(void* /*ctx*/, int dev, void* opaqueHandle, void** listenComm) {
-  return ncclNetIb.listen(dev, opaqueHandle, listenComm);
+ncclResult_t ncclGinIbProxyListen(void* ctx, int dev, void* opaqueHandle, void** listenComm) {
+  return ncclNetIb.listen(ctx, dev, opaqueHandle, listenComm);
 }
 
 ncclResult_t ncclGinIbProxyConnect(void* ctx, void* handles[], int nranks, int rank,
@@ -506,7 +478,7 @@ ncclResult_t ncclGinIbProxyCreateContext(void* collComm, ncclGinConfig_v13_t* co
   NCCLCHECKGOTO(ncclIbMalloc((void**)&handles, NCCL_NET_HANDLE_MAXSIZE * cComm->nranks), ret, end);
   handle = handles + NCCL_NET_HANDLE_MAXSIZE * cComm->rank;
 
-  NCCLCHECKGOTO(ncclNetIb.listen(cComm->dev, handle, &lComm), ret, end);
+  NCCLCHECKGOTO(ncclNetIb.listen(cComm->ctx, cComm->dev, handle, &lComm), ret, end);
   NCCLCHECKGOTO(cComm->allGather(cComm, handle, handles, NCCL_NET_HANDLE_MAXSIZE), ret, end);
 
   for (int c = 0; c < config->nContexts; c++) {
@@ -521,9 +493,9 @@ ncclResult_t ncclGinIbProxyCreateContext(void* collComm, ncclGinConfig_v13_t* co
       do {
         if (gc->fullSendComm[connectPeer] == NULL) {
           pendingHandle = NULL;
-          NCCLCHECKGOTO(ncclNetIb.connect(cComm->dev,
+          NCCLCHECKGOTO(ncclNetIb.connect(cComm->ctx, cComm->dev,
                                           handles + NCCL_NET_HANDLE_MAXSIZE * connectPeer,
-                                          &gc->fullSendComm[connectPeer]),
+                                          &gc->fullSendComm[connectPeer], NULL),
                         ret, end);
           if (gc->fullSendComm[connectPeer] == NULL)
             pendingHandle = handles + NCCL_NET_HANDLE_MAXSIZE * connectPeer;

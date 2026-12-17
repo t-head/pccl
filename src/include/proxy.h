@@ -21,9 +21,6 @@
 enum { proxyRecv=0, proxySend=1 };
 enum ncclProxyOpState { ncclProxyOpNone, ncclProxyOpReady, ncclProxyOpProgress };
 
-struct ncclProxyArgs;
-typedef ncclResult_t (*proxyProgressFunc_t)(struct ncclProxyState*, struct ncclProxyArgs*);
-
 #define NCCL_PROXY_MAX_SUBS MAXCHANNELS
 static_assert(NCCL_MAX_DEV_WORK_P2P_PER_BATCH <= MAXCHANNELS, "Not enough sub space for max work elements");
 
@@ -45,6 +42,9 @@ struct ncclProxyOp {
   uint8_t /*ncclFunc_t*/ collAPI;
   uint8_t /*ncclPattern_t*/ pattern;
   uint8_t protocol;
+  uint8_t algorithm;
+  int nChannels;
+  int nPeers;
   int sendrecv;
   ncclComm_t perfComm;
   uint8_t* sendbuff;
@@ -100,6 +100,9 @@ struct ncclProxySubArgs {
   uint64_t done;
   uint64_t end;
   void* requests[NCCL_STEPS];
+  // Only the group leader retains the original irecv while requests[] is reused for flush.
+  void* recvRequestsCache[NCCL_STEPS];
+  int recvRequestsSubCount;
   uint64_t asyncFlushTicket[NCCL_STEPS]; // async CPU flush: per-step request ticket
   void* profilingEvents[NCCL_STEPS];
 
@@ -129,6 +132,10 @@ struct ncclProxyArgs {
   ncclRedOp_t redOp;
   uint8_t /*ncclPattern_t*/ pattern;
   uint8_t protocol;
+  uint8_t /*ncclFunc_t*/ collAPI;
+  uint8_t algorithm;
+  int nChannels;
+  int nPeers;
   int state;
   char* sharedBuff[NCCL_STEPS];
   int sharedSize[NCCL_STEPS];
@@ -290,6 +297,8 @@ struct ncclProxyState {
   bool directMode;
   bool cuMemHostEnabled;
   ncclNet_t* ncclNet;
+  void* netContext;
+  ncclNetAttr_t netAttr;
   int useU2mmHost;
   int useU2mmDev;
   // Service thread
