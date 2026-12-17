@@ -309,6 +309,7 @@ struct ncclKernelPlan {
   void* workBufPersistent;
 
   struct ncclIntruQueue<struct ncclTaskP2p, &ncclTaskP2p::next> p2pTaskQueue;
+  struct ncclIntruQueue<struct ncclTaskRma, &ncclTaskRma::next> rmaTaskQueueProxy;
   struct ncclIntruQueue<struct ncclTaskRma, &ncclTaskRma::next> rmaTaskQueueCe;
   struct ncclIntruQueue<struct ncclTaskColl, &ncclTaskColl::next> collTaskQueue;
   struct ncclIntruQueue<struct ncclProxyOp, &ncclProxyOp::enqNext> proxyOpQueue;
@@ -434,6 +435,8 @@ struct pcclComm {
   ncclConn_t maxConnType;
   bool peerInfoValid;
 
+  void* rmaGinContext;
+  int rmaPluginIndex;
   void* bootstrap;
   bool isGrow;
   // Bitmasks for ncclTransportP2pSetup
@@ -667,12 +670,13 @@ struct pcclComm {
   struct ncclIntruQueue<struct ncclRmaCeInitTask, &ncclRmaCeInitTask::next> rmaCeInitTaskQueue;
 
   bool symmetricSupport;
+  pcclGinConnectionType_t globalGinSupport; // negotiated across all ranks; NONE if no GIN hw
+  bool globalRmaProxySupport;
   bool hostRmaSupport;
 
   struct ncclDevrState devrState;
   struct ncclSymkState symkState;
   struct pcclP2pDmaState p2pDmaState;
-  pcclGinConnectionType_t globalGinSupport; // negotiated across all ranks; NONE if no GIN hw
 
   void* ginContext;       // per-comm GIN plugin instance context
   int ginPluginIndex;     // index into ginPluginLibs[] in plugin/gin.cc

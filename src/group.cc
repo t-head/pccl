@@ -371,8 +371,15 @@ static void groupCleanup(ncclComm_t* groupCommHeadPtr, struct ncclIntruQueue<str
               struct ncclProxyOp* pxop = ncclIntruQueueDequeue(&plan->proxyOpQueue);
               ncclMemoryPoolFree(&comm->memPool_ncclProxyOp, pxop);
             }
-            while (!ncclIntruQueueEmpty(&plan->rmaTaskQueueCe)) {
-              ncclMemoryPoolFree(&comm->memPool_ncclTaskRma, ncclIntruQueueDequeue(&plan->rmaTaskQueueCe));
+            for (auto* rq : {&plan->rmaTaskQueueCe, &plan->rmaTaskQueueProxy}) {
+              while (!ncclIntruQueueEmpty(rq)) {
+                auto* task = ncclIntruQueueDequeue(rq);
+                if (rq == &plan->rmaTaskQueueProxy && task->func == ncclFuncWaitSignal) {
+                  ncclFree(task->peers);
+                  ncclFree(task->nsignals);
+                }
+                ncclMemoryPoolFree(&comm->memPool_ncclTaskRma, task);
+              }
             }
             ncclMemoryPoolFree(&comm->memPool_ncclKernelPlan, plan);
           }

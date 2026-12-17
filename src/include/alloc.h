@@ -387,6 +387,77 @@ fail:
   return result;
 }
 
+#if PCCL_HGGC_VERSION >= PCCL_HGGC_DRIVER_VERSION(2, 3, 0)
+static inline ncclResult_t ncclHgMemHostAlloc(void **ptr, size_t size, size_t *pSizeAligned,
+                                              HGmemGenericAllocationHandle *pHandle) {
+  ncclResult_t result = ncclSuccess;
+  size_t granularity = 0;
+  size_t sizeAligned = 0;
+  HGdevice currentDev;
+  HGmemAllocationProp prop = {};
+  HGmemAccessDesc accessDesc = {};
+  HGmemGenericAllocationHandle handle;
+  int hggcDev;
+  int cpuNumaNodeId = -1;
+
+  HGGCCHECK(hggcGetDevice(&hggcDev));
+  HGCHECK(hgDeviceGet(&currentDev, hggcDev));
+  HGCHECK(hgDeviceGetAttribute(&cpuNumaNodeId, HG_DEVICE_ATTRIBUTE_HOST_NUMA_ID, currentDev));
+  if (cpuNumaNodeId < 0) cpuNumaNodeId = 0;
+  prop.type = HG_MEM_ALLOCATION_TYPE_PINNED;
+  prop.location.type = HG_MEM_LOCATION_TYPE_HOST_NUMA;
+  prop.location.id = cpuNumaNodeId;
+  HGCHECK(hgMemGetAllocationGranularity(&granularity, &prop, HG_MEM_ALLOC_GRANULARITY_MINIMUM));
+  // hgMemCreate only accepts sizes that are a multiple of the granularity.
+  sizeAligned = ROUNDUP(size, granularity);
+  /* Allocate the physical memory on the host NUMA node */
+  HGCHECKGOTO(hgMemCreate(&handle, sizeAligned, &prop, 0), result, fail);
+  /* Reserve a virtual address range */
+  HGCHECKGOTO(hgMemAddressReserve((HGdeviceptr *)ptr, sizeAligned, granularity, 0, 0), result, fail_create);
+  /* Map the virtual address range to the physical allocation */
+  HGCHECKGOTO(hgMemMap((HGdeviceptr)*ptr, sizeAligned, 0, handle, 0), result, fail_reserve);
+  /* Now allow RW access to the newly mapped memory for the local GPU */
+  accessDesc.location.type = HG_MEM_LOCATION_TYPE_DEVICE;
+  accessDesc.location.id = currentDev;
+  accessDesc.flags = HG_MEM_ACCESS_FLAGS_PROT_READWRITE;
+  HGCHECKGOTO(hgMemSetAccess((HGdeviceptr)*ptr, sizeAligned, &accessDesc, 1), result, fail_map);
+  /* Now allow RW access to the newly mapped memory from the CPU */
+  accessDesc.location.type = HG_MEM_LOCATION_TYPE_HOST_NUMA;
+  accessDesc.location.id = cpuNumaNodeId;
+  accessDesc.flags = HG_MEM_ACCESS_FLAGS_PROT_READWRITE;
+  HGCHECKGOTO(hgMemSetAccess((HGdeviceptr)*ptr, sizeAligned, &accessDesc, 1), result, fail_map);
+  memset(*ptr, 0, sizeAligned);
+  if (pHandle == nullptr) {
+    HGCHECK(hgMemRelease(handle));
+  }
+  if (pSizeAligned != nullptr) *pSizeAligned = sizeAligned;
+  if (pHandle != nullptr) *pHandle = handle;
+  VERBOSE(NCCL_ALLOC, "HgMem Host Alloc Size %zi sizeAligned %zi pointer %p handle %llx numa %d dev %d", size,
+          sizeAligned, *ptr, handle, cpuNumaNodeId, hggcDev);
+  return result;
+
+fail_map:
+  HGCHECK(hgMemUnmap((HGdeviceptr)*ptr, sizeAligned));
+fail_reserve:
+  HGCHECK(hgMemAddressFree((HGdeviceptr)*ptr, sizeAligned));
+fail_create:
+  HGCHECK(hgMemRelease(handle));
+fail:
+  *ptr = nullptr;
+  return result;
+}
+#else
+static inline ncclResult_t ncclHgMemHostAlloc(void **ptr, size_t size, size_t *pSizeAligned,
+                                              HGmemGenericAllocationHandle *pHandle) {
+  (void)ptr;
+  (void)size;
+  (void)pSizeAligned;
+  (void)pHandle;
+  ERROR("HGMEM Host is not supported prior to T-Head SAIL SDK 2.3.0");
+  return ncclInternalError;
+}
+#endif
+
 extern int pcclParamNoMemsetFlag;
 
 template <typename T>

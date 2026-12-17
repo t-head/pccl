@@ -1177,8 +1177,15 @@ static ncclResult_t reclaimPlan(ncclComm_t comm, struct ncclCommCallback* me) {
     pt = pt1;
   }
   // Free any RMA tasks the launch path did not consume, e.g. an aborted group.
-  while (!ncclIntruQueueEmpty(&plan->rmaTaskQueueCe)) {
-    ncclMemoryPoolFree(&comm->memPool_ncclTaskRma, ncclIntruQueueDequeue(&plan->rmaTaskQueueCe));
+  for (auto* rq : {&plan->rmaTaskQueueCe, &plan->rmaTaskQueueProxy}) {
+    while (!ncclIntruQueueEmpty(rq)) {
+      auto* task = ncclIntruQueueDequeue(rq);
+      if (rq == &plan->rmaTaskQueueProxy && task->func == ncclFuncWaitSignal) {
+        ncclFree(task->peers);
+        ncclFree(task->nsignals);
+      }
+      ncclMemoryPoolFree(&comm->memPool_ncclTaskRma, task);
+    }
   }
   // Free proxy ops
 

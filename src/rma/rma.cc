@@ -11,20 +11,58 @@
 #include "alloc.h"
 #include "checks.h"
 #include "comm.h"
+#include "dev_runtime.h"
 #include "rma/rma.h"
+
+bool ncclRmaProxyEnabled(struct pcclComm* comm) {
+  return !ncclDevrIsOneLsaTeam(comm) && comm->config.numRmaCtx > 0 && comm->globalRmaProxySupport;
+}
 
 bool ncclRmaInitialized(struct pcclComm* comm) {
   // Host RMA not supported -> not initialized.
   if (!comm->hostRmaSupport) return false;
   // CE is set up for every RMA-capable comm at the first window registration -> not initialized.
   if (!comm->rmaState.rmaCeState.initialized) return false;
+  // The proxy must be connected only when ncclRmaProxyEnabled -> not initialized.
+  if (ncclRmaProxyEnabled(comm) && !comm->rmaState.rmaProxyState.connected) return false;
   return true;
+}
+
+static bool isLsaAccessible(struct pcclComm* comm, int rank) {
+  for (int i = 0; i < comm->devrState.lsaSize; i++) {
+    if (comm->devrState.lsaRankList[i] == rank) {
+      return true;
+    }
+  }
+  return false;
 }
 
 ncclResult_t ncclRmaWaitSignal(struct pcclComm* comm, struct ncclKernelPlan* plan, hggcStream_t stream){
   ncclResult_t ret = ncclSuccess;
 
-  if (plan->rmaArgs->nRmaTasksCe > 0) {
+  // If we have both proxy and CE tasks, execute them in parallel
+  if (plan->rmaArgs->nRmaTasksProxy > 0 && plan->rmaArgs->nRmaTasksCe > 0) {
+    hggcStream_t ceStream = comm->rmaState.rmaCeState.ceStream;
+    hggcEvent_t ceEvent = comm->rmaState.rmaCeState.ceEvent;
+
+    // Record event on input stream first to establish dependency
+    HGGCCHECKGOTO(hggcEventRecord(ceEvent, stream), ret, fail);
+
+    // Set up CE stream for parallel execution
+    HGGCCHECKGOTO(hggcStreamWaitEvent(ceStream, ceEvent, 0), ret, fail);
+
+    // Launch both operations
+    NCCLCHECKGOTO(ncclRmaProxyWaitLaunch(comm, plan, stream), ret, fail);
+    NCCLCHECKGOTO(ncclRmaCeWaitLaunch(comm, plan, ceStream), ret, fail);
+
+    // Synchronize streams
+    HGGCCHECKGOTO(hggcEventRecord(ceEvent, ceStream), ret, fail);
+    HGGCCHECKGOTO(hggcStreamWaitEvent(stream, ceEvent, 0), ret, fail);
+  }
+  else if (plan->rmaArgs->nRmaTasksProxy > 0) {
+    NCCLCHECKGOTO(ncclRmaProxyWaitLaunch(comm, plan, stream), ret, fail);
+  }
+  else if (plan->rmaArgs->nRmaTasksCe > 0) {
     NCCLCHECKGOTO(ncclRmaCeWaitLaunch(comm, plan, stream), ret, fail);
   }
 
@@ -38,7 +76,29 @@ fail:
 ncclResult_t ncclRmaPut(struct pcclComm* comm, struct ncclKernelPlan* plan, hggcStream_t stream){
   ncclResult_t ret = ncclSuccess;
 
-  if (plan->rmaArgs->nRmaTasksCe > 0) {
+  // If we have both proxy and CE tasks, execute them in parallel
+  if (plan->rmaArgs->nRmaTasksProxy > 0 && plan->rmaArgs->nRmaTasksCe > 0) {
+    hggcStream_t ceStream = comm->rmaState.rmaCeState.ceStream;
+    hggcEvent_t ceEvent = comm->rmaState.rmaCeState.ceEvent;
+
+    // Record event on input stream first to establish dependency
+    HGGCCHECKGOTO(hggcEventRecord(ceEvent, stream), ret, fail);
+
+    // Set up CE stream for parallel execution
+    HGGCCHECKGOTO(hggcStreamWaitEvent(ceStream, ceEvent, 0), ret, fail);
+
+    // Launch both operations
+    NCCLCHECKGOTO(ncclRmaProxyPutLaunch(comm, plan, stream), ret, fail);
+    NCCLCHECKGOTO(ncclRmaCePutLaunch(comm, plan, ceStream), ret, fail);
+
+    // Synchronize streams
+    HGGCCHECKGOTO(hggcEventRecord(ceEvent, ceStream), ret, fail);
+    HGGCCHECKGOTO(hggcStreamWaitEvent(stream, ceEvent, 0), ret, fail);
+  }
+  else if (plan->rmaArgs->nRmaTasksProxy > 0) {
+    NCCLCHECKGOTO(ncclRmaProxyPutLaunch(comm, plan, stream), ret, fail);
+  }
+  else if (plan->rmaArgs->nRmaTasksCe > 0) {
     NCCLCHECKGOTO(ncclRmaCePutLaunch(comm, plan, stream), ret, fail);
   }
 
@@ -92,11 +152,14 @@ static inline bool canBatchRmaTasks(struct ncclTaskRma* task1, struct ncclTaskRm
   return false;
 }
 
-// Schedule comm->planner RMA tasks to the plan
+// Schedule comm->planner RMA tasks to the plan and split the RMA tasks into CE and Proxy tasks
 // Then seek opportunities to batch tasks, batching checked for consecutive operations targeting the same context
 // - ncclFuncWaitSignal does not perform further batching as the API can already batch waitSignal from multiple peers
 // - Consecutive put/signal operation can be batched into the same plan
 ncclResult_t scheduleRmaTasksToPlan(struct pcclComm* comm, struct ncclKernelPlan* plan) {
+  ncclResult_t ret = ncclSuccess;
+  int* peersProxy = nullptr;
+  int* nsignalsProxy = nullptr;
   struct ncclKernelPlanner* planner = &comm->planner;
 
   // Find the first non-empty context queue
@@ -122,22 +185,91 @@ ncclResult_t scheduleRmaTasksToPlan(struct pcclComm* comm, struct ncclKernelPlan
   plan->rmaArgs->ctx = ctx;
   plan->rmaArgs->func = firstTask->func;
   plan->rmaArgs->nRmaTasks = 0;
+  plan->rmaArgs->nRmaTasksProxy = 0;
   plan->rmaArgs->nRmaTasksCe = 0;
-
-  // Host RMA requires a single LSA team, so every peer is reached through CE.
 
   // WaitSignal tasks
   if (firstTask->func == ncclFuncWaitSignal) {
-    ncclIntruQueueEnqueue(&plan->rmaTaskQueueCe, firstTask);
-    plan->rmaArgs->nRmaTasks = 1;
-    plan->rmaArgs->nRmaTasksCe = 1;
+    // Allocate temporary arrays to hold peers and nsignals for both proxy and CE paths
+    int* peersCe = ncclMemoryStackAlloc<int>(&comm->memScoped, firstTask->npeers);
+    int* nsignalsCe = ncclMemoryStackAlloc<int>(&comm->memScoped, firstTask->npeers);
+    NCCLCHECKGOTO(ncclCalloc(&peersProxy, firstTask->npeers), ret, fail);
+    NCCLCHECKGOTO(ncclCalloc(&nsignalsProxy, firstTask->npeers), ret, fail);
+
+    int npeersCe = 0;
+    int npeersProxy = 0;
+
+    // Go over the firstTask->peers and split them based on LSA accessibility
+    for (int i = 0; i < firstTask->npeers; i++) {
+      int peerRank = firstTask->peers[i];
+      bool lsaAccessible = isLsaAccessible(comm, peerRank);
+
+      if (lsaAccessible) {
+        // Add to CE list
+        peersCe[npeersCe] = peerRank;
+        nsignalsCe[npeersCe] = firstTask->nsignals[i];
+        npeersCe++;
+      } else {
+        // Add to Proxy list
+        peersProxy[npeersProxy] = peerRank;
+        nsignalsProxy[npeersProxy] = firstTask->nsignals[i];
+        npeersProxy++;
+      }
+    }
+
+    // Initialize the CE task if there are CE peers
+    if (npeersCe > 0) {
+      struct ncclTaskRma* waitSignalTaskCe = ncclMemoryPoolAlloc<struct ncclTaskRma>(&comm->memPool_ncclTaskRma, &comm->memPermanent);
+      waitSignalTaskCe->func = ncclFuncWaitSignal;
+      waitSignalTaskCe->ctx = firstTask->ctx;
+      waitSignalTaskCe->signalMode = firstTask->signalMode;
+      waitSignalTaskCe->peers = peersCe;
+      waitSignalTaskCe->nsignals = nsignalsCe;
+      waitSignalTaskCe->npeers = npeersCe;
+      ncclIntruQueueEnqueue(&plan->rmaTaskQueueCe, waitSignalTaskCe);
+      plan->rmaArgs->nRmaTasksCe = 1;
+    } else {
+      plan->rmaArgs->nRmaTasksCe = 0;
+    }
+
+    // Initialize the Proxy task if there are Proxy peers
+    if (npeersProxy > 0) {
+      struct ncclTaskRma* waitSignalTaskProxy = ncclMemoryPoolAlloc<struct ncclTaskRma>(&comm->memPool_ncclTaskRma, &comm->memPermanent);
+      waitSignalTaskProxy->func = ncclFuncWaitSignal;
+      waitSignalTaskProxy->ctx = firstTask->ctx;
+      waitSignalTaskProxy->signalMode = firstTask->signalMode;
+      waitSignalTaskProxy->peers = peersProxy;
+      waitSignalTaskProxy->nsignals = nsignalsProxy;
+      waitSignalTaskProxy->npeers = npeersProxy;
+      ncclIntruQueueEnqueue(&plan->rmaTaskQueueProxy, waitSignalTaskProxy);
+      plan->rmaArgs->nRmaTasksProxy = 1;
+    } else {
+      NCCLCHECK(ncclFree(peersProxy));
+      peersProxy = nullptr;
+      NCCLCHECK(ncclFree(nsignalsProxy));
+      nsignalsProxy = nullptr;
+      plan->rmaArgs->nRmaTasksProxy = 0;
+    }
+
+    plan->rmaArgs->nRmaTasks = (npeersCe > 0 ? 1 : 0) + (npeersProxy > 0 ? 1 : 0);
     planner->nTasksRma -= 1;
+    // Free the original WaitSignal task (split into CE and Proxy tasks)
+    ncclMemoryPoolFree(&comm->memPool_ncclTaskRma, firstTask);
   }
   // Put/Signal tasks
   else {
+    // Check if the first task is LSA accessible
+    bool lsaAccessible = isLsaAccessible(comm, firstTask->peer);
+
     plan->rmaArgs->nRmaTasks = 1;
-    plan->rmaArgs->nRmaTasksCe = 1;
-    ncclIntruQueueEnqueue(&plan->rmaTaskQueueCe, firstTask);
+    plan->rmaArgs->nRmaTasksProxy = lsaAccessible ? 0 : 1;
+    plan->rmaArgs->nRmaTasksCe = lsaAccessible ? 1 : 0;
+
+    if (lsaAccessible) {
+      ncclIntruQueueEnqueue(&plan->rmaTaskQueueCe, firstTask);
+    } else {
+      ncclIntruQueueEnqueue(&plan->rmaTaskQueueProxy, firstTask);
+    }
 
     planner->nTasksRma -= 1;
 
@@ -150,17 +282,29 @@ ncclResult_t scheduleRmaTasksToPlan(struct pcclComm* comm, struct ncclKernelPlan
         break;
       }
 
+      bool lsaAccessible = isLsaAccessible(comm, task->peer);
+
       // If the task can be batched, remove from context queue and add to plan
       ncclIntruQueueDequeue(ctxQueue);
-      ncclIntruQueueEnqueue(&plan->rmaTaskQueueCe, task);
-      plan->rmaArgs->nRmaTasksCe++;
+      if (lsaAccessible) {
+        ncclIntruQueueEnqueue(&plan->rmaTaskQueueCe, task);
+        plan->rmaArgs->nRmaTasksCe++;
+      } else {
+        ncclIntruQueueEnqueue(&plan->rmaTaskQueueProxy, task);
+        plan->rmaArgs->nRmaTasksProxy++;
+      }
       plan->rmaArgs->nRmaTasks++;
       planner->nTasksRma -= 1;
     }
   }
 
-  INFO(NCCL_COLL, "scheduleRmaTasksToPlan: rank=%d ctx=%d func=%d nRmaTasks=%d nRmaTasksCe=%d",
-    comm->rank, ctx, plan->rmaArgs->func, plan->rmaArgs->nRmaTasks, plan->rmaArgs->nRmaTasksCe);
+  INFO(NCCL_COLL, "scheduleRmaTasksToPlan: rank=%d ctx=%d func=%d nRmaTasks=%d nRmaTasksProxy=%d nRmaTasksCe=%d",
+    comm->rank, ctx, plan->rmaArgs->func, plan->rmaArgs->nRmaTasks, plan->rmaArgs->nRmaTasksProxy, plan->rmaArgs->nRmaTasksCe);
 
-  return ncclSuccess;
+exit:
+  return ret;
+fail:
+  NCCLCHECKIGNORE(ncclFree(peersProxy), ret);
+  NCCLCHECKIGNORE(ncclFree(nsignalsProxy), ret);
+  goto exit;
 }
