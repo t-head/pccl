@@ -1,10 +1,14 @@
 name: PCCL dual-platform daily grouped execution
-run-name: PCCL ${{ inputs.dataset }} test · build artifact ${{ inputs.build_artifact_id }}
+run-name: ${{ inputs.benchmark_pr387 && 'PCCL PR 387 paired Op Perf (ICN and RDMA)' || format('PCCL {0} test · build artifact {1}', inputs.dataset, inputs.build_artifact_id) }}
 
 on:
   # build-artifactory-ppu.yml dispatches this run immediately after uploading the for-test row.
   workflow_dispatch:
     inputs:
+      benchmark_pr387:
+        description: Run the isolated PR 387 A/B benchmark on its benchmark branch
+        type: boolean
+        default: false
       build_artifact_id:
         description: GitHub Actions artifact ID of a for-test bundle from build_artifactory on this ref
         required: true
@@ -71,7 +75,12 @@ env:
   REQUESTED_EXECUTION_TIMEOUT_MINUTES: ${{ inputs.execution_timeout_minutes }}
 
 jobs:
+  paired:
+    if: inputs.benchmark_pr387 && github.ref == 'refs/heads/bench/pr387-op-perf-ab'
+    uses: ./.github/workflows/pccl-pr387-op-perf-ab.yml
+    secrets: inherit
   bundle:
+    if: '!inputs.benchmark_pr387'
     name: Download and stage the for-test bundle
     runs-on: k8s-runner-group-cpu-thead
     container:
@@ -919,7 +928,7 @@ jobs:
   summary:
     name: Daily grouped result summary and NAS cleanup
     needs: [bundle, prepare, stage-cache, execute]
-    if: always()
+    if: always() && !inputs.benchmark_pr387
     env:
       HPN_SDK_URL: ${{ needs.prepare.outputs.hpn_sdk_url }}
     runs-on: k8s-runner-group-cpu-thead
