@@ -29,12 +29,18 @@ struct pcclCeBroadcastConfig {
   size_t scatterAgMinBytes;
 };
 
+enum pcclCeShmPhase { ceShmReady, ceShmForward, ceShmComplete, ceShmPhaseCount };
+enum pcclCeShmMode { ceShmKernel = 0, ceShmWrite64 = 1, ceShmMemcpy = 2 };
+static constexpr uint32_t ceShmGraphValue = 1;
+
 // CE-private symmetric storage, devr-backed.
 //   ceSyncBase   = ceSyncWin->userPtr (cumem view; backs ncclSymDevBase_get*)
 //   symDevComm   = passed to gpuBarrier kernel; .base is the lsa-flat
 //                  self-rank slot so ncclSymPrims::peerPtr lands on peer slots.
 struct ncclCeColl {
   bool initialized;
+  pcclCeShmMode shmMode;
+  uint32_t shmSeq[ceShmPhaseCount];
   struct ncclDevrWindow* ceSyncWin;
   uint8_t* ceSyncBase;
   size_t ceSyncSize;
@@ -163,6 +169,7 @@ ncclResult_t pcclCeDirectScatter(ncclComm_t comm, struct ncclCeCollArgs* args, h
 ncclResult_t pcclCeDirectGather(ncclComm_t comm, struct ncclCeCollArgs* args, hggcStream_t stream);
 
 // SHM topology backend (src/ce_coll/ce_coll_shm.cc)
+pcclCeShmMode pcclCeShmRequestedMode(ncclComm_t comm);
 ncclResult_t pcclCeShmInitConfigs(ncclComm_t comm);
 ncclResult_t pcclCeShmFreeConfigs(ncclComm_t comm);
 ncclResult_t pcclCeShmBroadcast(ncclComm_t comm, struct ncclCeCollArgs* args, hggcStream_t stream);
