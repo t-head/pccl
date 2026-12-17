@@ -288,7 +288,6 @@ class RunWorkBatch {
 
 __device__ __forceinline__ unsigned long long int globaltimer() {
   unsigned long long int timer;
-  // PPU1.x shader does not support %globaltimer. Below is equivalent to clock64().
   asm volatile("ppu.mov.u64 %0, %%globaltimer;" : "=l"(timer));
   return timer;
 }

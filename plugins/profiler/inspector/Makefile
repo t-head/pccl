@@ -10,13 +10,15 @@ include ../../../makefiles/common.mk
 # Variables
 BUILDDIR ?= .
 PCCL_SOURCE_HOME ?= $(PCCL_ROOT)
-INC := -Ipccl -I$(PCCL_SOURCE_HOME)/build/include -I$(PCCL_SOURCE_HOME)/src/include -I$(PCCL_SOURCE_HOME)/src/include/plugin -I$(PCCL_SOURCE_HOME)/src/include/plugin/profiler  -I$(PCCL_SOURCE_HOME)/src
+NCCL_INSPECTOR_ENABLE_WARN ?= 0
+INC := -Ipccl -I$(PCCL_SOURCE_HOME)/build/include -I$(PCCL_SOURCE_HOME)/src/include -I$(PCCL_SOURCE_HOME)/src/include/plugin -I$(PCCL_SOURCE_HOME)/src/include/plugin/profiler -I$(PCCL_SOURCE_HOME)/src
+CXXFLAGS += -DNCCL_INSPECTOR_ENABLE_WARN=$(NCCL_INSPECTOR_ENABLE_WARN)
 PLUGIN_SO := libpccl-profiler-inspector.so
 VERSION_FILE := version.cc
 
 # Source files
-SRCS := inspector.cc inspector_prom.cc inspector_plugin.cc inspector_hggcwrap.cc json.cc
-DST_DIR   := $(BUILDDIR)
+SRCS := inspector.cc inspector_json.cc inspector_prom.cc inspector_plugin.cc inspector_hggcwrap.cc inspector_ring.cc inspector_event_pool.cc json.cc
+DST_DIR := $(BUILDDIR)
 
 # Default target
 build: ${DST_DIR}/$(PLUGIN_SO)
@@ -24,14 +26,15 @@ build: ${DST_DIR}/$(PLUGIN_SO)
 # Rule to build the plugin
 ${DST_DIR}/$(PLUGIN_SO): $(VERSION_FILE) $(SRCS)
 	@echo "Compiling to create $@ from $^"
-	$(CXX) $(INC) $(CXXFLAGS)  -fPIC -shared -o  $@ -Wl,-soname,$(PLUGIN_SO) $^
+	@mkdir -p ${DST_DIR}
+	$(CXX) $(INC) $(CXXFLAGS) -fPIC -shared -o $@ -Wl,-soname,$(PLUGIN_SO) $^
 
 # Rule to generate version.cc
 $(VERSION_FILE):
-	@GIT_INFO=$$(./utils/extract_git_version.sh); \
+	@GIT_INFO=$$(sh ./utils/extract_git_version.sh); \
 	echo '#include "version.h"' > $(VERSION_FILE).tmp; \
 	echo 'const char* get_git_version_info() { return "'$$GIT_INFO'"; }' >> $(VERSION_FILE).tmp; \
-	if ! cmp $(VERSION_FILE).tmp $(VERSION_FILE); then \
+	if ! cmp -s $(VERSION_FILE).tmp $(VERSION_FILE) 2>/dev/null; then \
 		echo "updating ${VERSION_FILE} file -> $$GIT_INFO"; \
 		mv $(VERSION_FILE).tmp $(VERSION_FILE); \
 	else \
