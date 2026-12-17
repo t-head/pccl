@@ -14,7 +14,131 @@
 #include "symmetric.h"
 #include "utils.h"
 #include "dev_runtime.h"
+#include "cudawrap.h"
 #include <algorithm>
+
+PCCL_PARAM(CeShmMemOp, "CE_SHM_MEM_OP", 0);
+
+// Exchange the exact mode in the existing init AllGather. The two
+// non-kernel modes use different signal widths and cannot interoperate.
+pcclCeShmMode pcclCeShmRequestedMode(ncclComm_t comm) {
+  if (comm->icnRmtType != PCCL_ICNLINK_SWITCH || comm->ppuType != _ZW_M890P ||
+      comm->nRanks < 2 || comm->nRanks > NCCL_MAX_LOCAL_RANKS) return ceShmKernel;
+  switch (pcclParamCeShmMemOp()) {
+    case ceShmWrite64: return ceShmWrite64;
+    case ceShmMemcpy: return ceShmMemcpy;
+    default: return ceShmKernel;
+  }
+}
+
+// Copy the sequence number to each peer and wait on local slots.
+// Captured graphs use a fixed signal value on every replay.
+static ncclResult_t ceShmMemcpySync(ncclComm_t comm, hggcStream_t stream, pcclCeShmPhase phase) {
+  auto& ce = comm->ceColl;
+  const int n = comm->nRanks, self = comm->devrState.lsaSelf;
+  const bool graph = ncclCudaGraphValid(comm->planner.capturingGraph);
+  const size_t offset = ncclSymDevBase::size(n) + phase * n * sizeof(uint32_t);
+  auto* slots = (uint32_t*)(ce.ceSyncBase + offset);
+  auto* src = (uint32_t*)(ce.ceSyncBase + ce.ceSyncSize) - 2;
+  uint32_t value = ceShmGraphValue;
+  if (!graph) {
+    // Keep 0 (empty) and 1 (graph) reserved across wrap. A separate
+    // sequence per phase also covers infrequent forwarding barriers.
+    auto& seq = ce.shmSeq[phase];
+    if (++seq <= ceShmGraphValue) seq = ceShmGraphValue + 1;
+    value = seq;
+    HGCHECK(hgStreamWriteValue32(stream, (HGdeviceptr)src, value, HG_STREAM_WRITE_VALUE_DEFAULT));
+  }
+  for (int i = 1; i < n; ++i) {
+    const int r = (self + i) % n;
+    void* peer;
+    NCCLCHECK(ncclDevrGetLsaRankPtr(comm, ce.ceSyncWin, offset + self * sizeof(uint32_t), r, &peer));
+    HGGCCHECK(hggcMemcpyAsync(peer, src + graph, sizeof(uint32_t), hggcMemcpyDeviceToDevice, stream));
+  }
+  HGstreamBatchMemOpParams ops[2 * (NCCL_MAX_LOCAL_RANKS - 1)];
+  int count = 0;
+  for (int r = 0; r < n; ++r) {
+    if (r == self) continue;
+    auto& op = ops[count++].waitValue;
+    op = {};
+    op.operation = HG_STREAM_MEM_OP_WAIT_VALUE_32;
+    op.address = (HGdeviceptr)&slots[r];
+    op.value = value;
+    op.flags = HG_STREAM_WAIT_VALUE_EQ;
+  }
+  if (graph) {
+    for (int r = 0; r < n; ++r) {
+      if (r == self) continue;
+      auto& op = ops[count++].writeValue;
+      op = {};
+      op.operation = HG_STREAM_MEM_OP_WRITE_VALUE_32;
+      op.address = (HGdeviceptr)&slots[r];
+      op.value = 0;
+      op.flags = HG_STREAM_WRITE_VALUE_DEFAULT;
+    }
+  }
+  HGCHECK(hgStreamBatchMemOp(stream, count, ops, 0));
+  return ncclSuccess;
+}
+
+static ncclResult_t ceShmWrite64Sync(ncclComm_t comm, hggcStream_t stream, pcclCeShmPhase phase) {
+  const int n = comm->nRanks, self = comm->devrState.lsaSelf;
+  const size_t offset = ncclSymDevBase::size(n) + phase * n * sizeof(uint64_t);
+  auto* slots = (uint64_t*)(comm->ceColl.ceSyncBase + offset);
+  HGstreamBatchMemOpParams ops[3 * (NCCL_MAX_LOCAL_RANKS - 1)];
+  int count = 0;
+  // Publish after all preceding CE streams have joined this stream.
+  // Each sender owns one 64-bit word on every other rank.
+  for (int i = 1; i < n; ++i) {
+    const int r = (self + i) % n;
+    void* peer;
+    NCCLCHECK(ncclDevrGetLsaRankPtr(comm, comm->ceColl.ceSyncWin, offset + self * sizeof(uint64_t), r, &peer));
+    auto& op = ops[count++].writeValue;
+    op = {};
+    op.operation = HG_STREAM_MEM_OP_WRITE_VALUE_64;
+    op.address = (HGdeviceptr)peer;
+    op.value64 = 1;
+    op.flags = HG_STREAM_WRITE_VALUE_DEFAULT;
+  }
+  const int writes = count;
+  for (int r = 0; r < n; ++r) {
+    if (r == self) continue;
+    auto& op = ops[count++].waitValue;
+    op = {};
+    op.operation = HG_STREAM_MEM_OP_WAIT_VALUE_64;
+    op.address = (HGdeviceptr)&slots[r];
+    op.value64 = 1;
+    op.flags = HG_STREAM_WAIT_VALUE_EQ;
+  }
+  for (int r = 0; r < n; ++r) {
+    if (r == self) continue;
+    auto& op = ops[count++].writeValue;
+    op = {};
+    op.operation = HG_STREAM_MEM_OP_WRITE_VALUE_64;
+    op.address = (HGdeviceptr)&slots[r];
+    op.value64 = 0;
+    op.flags = HG_STREAM_WRITE_VALUE_DEFAULT;
+  }
+  // Submit remote writes separately from local waits and resets.
+  // A single batch in the 32-bit prototype left stale data on graph replay.
+  HGCHECK(hgStreamBatchMemOp(stream, writes, ops, 0));
+  HGCHECK(hgStreamBatchMemOp(stream, count - writes, ops + writes, 0));
+  return ncclSuccess;
+}
+
+// Fixed ready/complete slots and a dedicated Broadcast forwarding slot
+// keep graph replay independent of host parity. The intervening barrier
+// acknowledges each consumer's previous wait/reset before reuse.
+static ncclResult_t ceShmSync(ncclComm_t comm, ncclCeCollArgs* args, hggcStream_t stream, pcclCeShmPhase phase) {
+  if (comm->ceColl.shmMode == ceShmKernel) return ncclMemOpSync(comm, args, stream);
+  void* handle = nullptr;
+  NCCLCHECK(ncclProfilerStartCeSyncEvent(comm, args, stream, &handle));
+  // Never switch protocols after submission, even on a driver error.
+  ncclResult_t ret = comm->ceColl.shmMode == ceShmMemcpy ? ceShmMemcpySync(comm, stream, phase)
+                                                       : ceShmWrite64Sync(comm, stream, phase);
+  ncclProfilerStopCeSyncEvent(comm, handle, stream);
+  return ret;
+}
 
 ncclResult_t pcclCeShmInitConfigs(ncclComm_t comm) {
   comm->ceCollConfigs = nullptr;
@@ -75,7 +199,7 @@ ncclResult_t pcclCeShmBroadcast(ncclComm_t comm, struct ncclCeCollArgs* args, hg
        (int)ncclCudaGraphValid(comm->planner.capturingGraph));
 
   // Ensure all ranks are ready before starting transfers
-  NCCLCHECKGOTO(ncclMemOpSync(comm, args, stream), ret, fail);
+  NCCLCHECKGOTO(ceShmSync(comm, args, stream, ceShmReady), ret, fail);
 
   if (totalBytes != 0 && algo == PCCL_CE_BCAST_ALGO_DIRECT) {
     if (comm->rank == rootRank) {
@@ -137,7 +261,7 @@ ncclResult_t pcclCeShmBroadcast(ncclComm_t comm, struct ncclCeCollArgs* args, hg
     }
 
     // Ensure Stage 1 Scatter completes before Stage 2 AllGather
-    NCCLCHECKGOTO(ncclMemOpSync(comm, args, stream), ret, fail);
+    NCCLCHECKGOTO(ceShmSync(comm, args, stream, ceShmForward), ret, fail);
 
     // Stage 2: AllGather each rank's 1/N chunk to all other ranks
     size_t myStart = std::min((size_t)comm->rank * chunkStride, totalBytes);
@@ -161,7 +285,7 @@ ncclResult_t pcclCeShmBroadcast(ncclComm_t comm, struct ncclCeCollArgs* args, hg
   }
 
   // Ensure all transfers are complete across all ranks
-  NCCLCHECKGOTO(ncclMemOpSync(comm, args, stream), ret, fail);
+  NCCLCHECKGOTO(ceShmSync(comm, args, stream, ceShmComplete), ret, fail);
 
 exit:
   ncclCeFreeBatchOpsParams(&batchOpsParams);
@@ -184,7 +308,7 @@ ncclResult_t pcclCeShmAllGather(ncclComm_t comm, struct ncclCeCollArgs* args, hg
   NCCLCHECKGOTO(ncclCeInitBatchOpsParams(&batchOpsParams, comm->nRanks), ret, fail);
 
   // Ensure all ranks are ready before starting transfers
-  NCCLCHECKGOTO(ncclMemOpSync(comm, args, stream), ret, fail);
+  NCCLCHECKGOTO(ceShmSync(comm, args, stream, ceShmReady), ret, fail);
 
   // Copy own data to receive buffer if operation is out-of-place
   if (myRecvBuff != mySendBuff) {
@@ -209,7 +333,7 @@ ncclResult_t pcclCeShmAllGather(ncclComm_t comm, struct ncclCeCollArgs* args, hg
 
   NCCLCHECKGOTO(pcclCeLaunchBatchOpsImpl(comm, args, &batchOpsParams, stream), ret, fail);
   // Ensure all transfers are complete across all ranks
-  NCCLCHECKGOTO(ncclMemOpSync(comm, args, stream), ret, fail);
+  NCCLCHECKGOTO(ceShmSync(comm, args, stream, ceShmComplete), ret, fail);
 
 exit:
   NCCLCHECK(ncclCeFreeBatchOpsParams(&batchOpsParams));
@@ -232,7 +356,7 @@ ncclResult_t pcclCeShmAlltoAll(ncclComm_t comm, struct ncclCeCollArgs* args, hgg
   NCCLCHECKGOTO(ncclCeInitBatchOpsParams(&batchOpsParams, (size_t)comm->nRanks * comm->nRanks), ret, fail);
 
   // Ensure all ranks are ready before starting transfers
-  NCCLCHECKGOTO(ncclMemOpSync(comm, args, stream), ret, fail);
+  NCCLCHECKGOTO(ceShmSync(comm, args, stream, ceShmReady), ret, fail);
 
   // Copy data to other ranks: send data chunk for each destination rank
   for (int r = 0; r < comm->nRanks; r++) {
@@ -263,7 +387,7 @@ ncclResult_t pcclCeShmAlltoAll(ncclComm_t comm, struct ncclCeCollArgs* args, hgg
   NCCLCHECKGOTO(pcclCeLaunchBatchOpsImpl(comm, args, &batchOpsParams, stream), ret, fail);
 
   // Ensure all transfers are complete across all ranks
-  NCCLCHECKGOTO(ncclMemOpSync(comm, args, stream), ret, fail);
+  NCCLCHECKGOTO(ceShmSync(comm, args, stream, ceShmComplete), ret, fail);
 
 exit:
   ncclCeFreeBatchOpsParams(&batchOpsParams);
@@ -287,7 +411,7 @@ ncclResult_t pcclCeShmScatter(ncclComm_t comm, struct ncclCeCollArgs* args, hggc
   NCCLCHECKGOTO(ncclCeInitBatchOpsParams(&batchOpsParams, comm->nRanks), ret, fail);
 
   // Ensure all ranks are ready before starting transfers
-  NCCLCHECKGOTO(ncclMemOpSync(comm, args, stream), ret, fail);
+  NCCLCHECKGOTO(ceShmSync(comm, args, stream, ceShmReady), ret, fail);
 
   if (comm->rank == rootRank) {
     // Check if this is an in-place scatter operation
@@ -325,7 +449,7 @@ ncclResult_t pcclCeShmScatter(ncclComm_t comm, struct ncclCeCollArgs* args, hggc
   NCCLCHECKGOTO(pcclCeLaunchBatchOpsImpl(comm, args, &batchOpsParams, stream), ret, fail);
 
   // Ensure all transfers are complete across all ranks
-  NCCLCHECKGOTO(ncclMemOpSync(comm, args, stream), ret, fail);
+  NCCLCHECKGOTO(ceShmSync(comm, args, stream, ceShmComplete), ret, fail);
 
 exit:
   ncclCeFreeBatchOpsParams(&batchOpsParams);
@@ -349,7 +473,7 @@ ncclResult_t pcclCeShmGather(ncclComm_t comm, struct ncclCeCollArgs* args, hggcS
   NCCLCHECKGOTO(ncclCeInitBatchOpsParams(&batchOpsParams, 1), ret, fail);
 
   // Ensure all ranks are ready before starting transfers
-  NCCLCHECKGOTO(ncclMemOpSync(comm, args, stream), ret, fail);
+  NCCLCHECKGOTO(ceShmSync(comm, args, stream, ceShmReady), ret, fail);
 
   if (comm->rank == rootRank) {
     // Root rank copies its own data to the correct position in receive buffer
@@ -377,7 +501,7 @@ ncclResult_t pcclCeShmGather(ncclComm_t comm, struct ncclCeCollArgs* args, hggcS
   NCCLCHECKGOTO(pcclCeLaunchBatchOpsImpl(comm, args, &batchOpsParams, stream), ret, fail);
 
   // Ensure all transfers are complete across all ranks
-  NCCLCHECKGOTO(ncclMemOpSync(comm, args, stream), ret, fail);
+  NCCLCHECKGOTO(ceShmSync(comm, args, stream, ceShmComplete), ret, fail);
 
 exit:
   ncclCeFreeBatchOpsParams(&batchOpsParams);
