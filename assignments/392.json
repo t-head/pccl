@@ -1,0 +1,21 @@
+{
+  "classification": {
+    "base_ref": "main",
+    "head_sha": "3f6d3f058ca46367769aad1e8dcc0e37c4a9ea01",
+    "input_fingerprint": "33438199104541cb3d860262eebebd6299295b288b24ad9f7a00f439457c0527",
+    "omitted_patches": [],
+    "pr_number": 392,
+    "proposal": {
+      "additional_modules": [],
+      "modules": [
+        "workflow"
+      ],
+      "reason": ".agents/skills/pccl-contribution/SKILL.md changes contribution-process guidance for issue creation (template heading use, title/type metadata, assignee verification, and gh CLI/API fallback), which is review/contribution workflow policy rather than PCCL runtime behavior; this makes workflow the primary and only module needing review."
+    },
+    "run_number": 726
+  },
+  "pending_run_id": 50074501783,
+  "reviewers": {
+    "workflow": 341355176
+  }
+}
