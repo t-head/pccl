@@ -365,7 +365,7 @@ struct alignas(16) pcclDevKernelArgs {
 #define ncclDevKernelArgs pcclDevKernelArgs
 
 __host__ __device__ constexpr int ncclMaxKernelArgsSize() {
-  return 4 << 10;
+  return 1 << 10;
 }
 
 template<size_t capacity>
@@ -377,7 +377,7 @@ struct alignas(16) pcclDevKernelArgsStorage {
 };
 #define ncclDevKernelArgsStorage pcclDevKernelArgsStorage
 
-typedef ncclDevKernelArgsStorage<(4<<10)> ncclDevKernelArgs4K;
+typedef ncclDevKernelArgsStorage<ncclMaxKernelArgsSize()> ncclDevKernelArgs4K;
 
 template<typename T>
 __host__ __device__ constexpr T min_constexpr(T a) { return a; }
