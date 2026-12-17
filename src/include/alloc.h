@@ -752,6 +752,11 @@ finish:
 
 #define ncclHggcFreeLegacy(...) ncclHggcFreeDebugLegacy(__FILENAME__, __LINE__, __VA_ARGS__)
 
+// The driver can report an imported HOST_NUMA allocation as HOST.
+static inline bool ncclHgMemLocationIsHost(HGmemLocationType type) {
+  return type == HG_MEM_LOCATION_TYPE_HOST_NUMA || type == HG_MEM_LOCATION_TYPE_HOST;
+}
+
 // Walks all physical segments backing a virtual address range, returning
 // the base address, total mapped size, segment count, and whether any
 // segment is host-resident.
@@ -781,7 +786,7 @@ static inline ncclResult_t ncclHgMemGetAddressRange(
       HGmemAllocationProp prop;
       HGCHECK(hgMemRetainAllocationHandle(&handle, (void*)mappedPtrEnd));
       HGCHECK(hgMemGetAllocationPropertiesFromHandle(&prop, handle));
-      if (prop.location.type == HG_MEM_LOCATION_TYPE_HOST_NUMA) {
+      if (ncclHgMemLocationIsHost(prop.location.type)) {
         *hasSysmemSegment = true;
       }
       HGCHECK(hgMemRelease(handle));
