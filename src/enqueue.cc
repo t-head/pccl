@@ -1396,6 +1396,8 @@ static ncclResult_t addP2pToPlan(
       proxyOps[dir].opCount = uint64_t(comm->planner.wipPlan.channels[channelId].nWorkBatchesP2p)<<1 | 1;
       NCCLCHECK(ncclAddProxyOpIfNeeded(comm, &proxyOps[dir]));
       NCCLCHECK(addProfilerProxyOpIfNeeded(comm, &proxyOps[dir]));
+      // Update number of channels propagated to the profiler
+      if (p2pTasks[dir]) p2pTasks[dir]->nChannels++;
     }
   }
 
@@ -1768,7 +1770,7 @@ static ncclResult_t scheduleCollTasksToPlan(ncclComm_t comm, struct ncclKernelPl
       }
 
       channelId += layout.channelOffset;
-      head->nChannels = nChannels;
+      head->nChannels = 0;
       devWork->channelLo = channelId;
       devWork->channelHi = channelId + nChannels - 1;
       devWork->cbd.countLo = layout.countLo;
@@ -1831,6 +1833,7 @@ static ncclResult_t scheduleCollTasksToPlan(ncclComm_t comm, struct ncclKernelPl
         proxyOp.incWorkCounter = true;
         proxyOp.channelId = channelId;
         if (proxyOp.nsteps) {
+          ++head->nChannels; // Count channels with profiler proxy work.
           proxyOp.opCount = opCount;
           NCCLCHECK(ncclAddProxyOpIfNeeded(comm, &proxyOp));
           NCCLCHECK(addProfilerProxyOpIfNeeded(comm, &proxyOp));
@@ -2237,7 +2240,7 @@ static ncclResult_t p2pTaskAppend(
   p2p->eActivationMask = ncclProfilerApiState.eActivationMask;
   p2p->groupApiEventHandle = ncclProfilerApiState.groupApiEventHandle;
   p2p->p2pApiEventHandle = ncclProfilerApiState.p2pApiEventHandle;
-  p2p->nChannels = comm->p2pnChannels;
+  p2p->nChannels = 0;
   ncclIntruQueueEnqueue(
     isSendNotRecv ? &planner->peers[peer].sendQueue : &planner->peers[peer].recvQueue,
     p2p);
@@ -2871,8 +2874,15 @@ ncclResult_t ncclPrepareTasks(ncclComm_t comm, bool* algoNeedConnect, bool* need
         *needConnect = true;
       }
     } else {
+      if (task->eActivationMask) {
+        static bool profilerKernelPluginLogged = false;
+        if (!__atomic_exchange_n(&profilerKernelPluginLogged, true, __ATOMIC_RELAXED)) {
+          INFO(NCCL_PROFILE, "Profiler is not supported for kernel plugin; skipping.");
+        }
+        task->eActivationMask = 0;
+      }
       if (simInfo) {
-        WARN("pcclGroupSimulateEnd() is not currently supported for external kernels.");
+        WARN("pcclGroupSimulateEnd() is not currently supported for kernel plugin.");
       }
     }
     planner->isExtKernel = task->isExtKernel;

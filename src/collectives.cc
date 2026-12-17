@@ -36,6 +36,7 @@ const char* ncclFuncToString(ncclFunc_t fn) {
 const char* ncclDatatypeToString(ncclDataType_t type) {
   switch (type) {
   case ncclInt8: return "pcclInt8";
+  case ncclUint8: return "pcclUint8";
   case ncclInt32: return "pcclInt32";
   case ncclUint32: return "pcclUint32";
   case ncclInt64: return "pcclInt64";
