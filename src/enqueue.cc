@@ -1686,7 +1686,8 @@ static ncclCollChannelLayout ncclComputeCollChannelLayout(
 // Ring AllGather and ReduceScatter pass a channel's slice directly to the LL128 primitive.
 // Round the fair share to a complete LL128 payload grain within a FIFO chunk.
 static void alignSingleLl128RingLayout(const ncclTaskColl* task, size_t eltSize, size_t trafficPerByte,
-                                      int channelBudget, int fifoStepBytes, size_t quantum, ncclCollChannelLayout& layout) {
+                                      int channelBudget, int fifoStepBytes, size_t quantum, bool singleNode,
+                                      ncclCollChannelLayout& layout) {
   const size_t elemsPerChunk = ll128PayloadBytes(fifoStepBytes) / eltSize;
   if (channelBudget <= 0 || task->count > size_t(channelBudget) * elemsPerChunk) return;
 
@@ -1697,8 +1698,11 @@ static void alignSingleLl128RingLayout(const ncclTaskColl* task, size_t eltSize,
   // The last active channel alone absorbs the fractional grain.
   if (quantum > 1 && targetGrains <= quantum && quantum * grainElems <= elemsPerChunk) {
     const size_t trafficPerGrain = grainElems * eltSize * trafficPerByte;
+    // A full quantum may discard useful local channels. Keep the fair share
+    // in whole LL128 grains on a single node and retain the shared stride across nodes.
+    const size_t strideGrains = singleNode ? targetGrains : quantum;
     layout = ncclComputeCollChannelLayout(task->count, grainElems, trafficPerGrain,
-        quantum * trafficPerGrain, 0, 0, channelBudget);
+        strideGrains * trafficPerGrain, 0, 0, channelBudget);
     return;
   }
   const size_t targetCount = targetGrains * grainElems;
@@ -1767,7 +1771,7 @@ static ncclResult_t scheduleCollTasksToPlan(ncclComm_t comm, struct ncclKernelPl
       if (singleColl && head->algorithm == NCCL_ALGO_RING && head->protocol == NCCL_PROTO_LL128 &&
           (head->func == ncclFuncAllGather || head->func == ncclFuncReduceScatter)) {
         alignSingleLl128RingLayout(head, eltSize, trafficPerByte, std::min(channelLimit, head->nMaxChannels),
-            comm->buffSizes[NCCL_PROTO_LL128] / NCCL_STEPS, comm->ll128RingQuantum, layout);
+            comm->buffSizes[NCCL_PROTO_LL128] / NCCL_STEPS, comm->ll128RingQuantum, comm->nNodes == 1, layout);
       }
       const int nChannels = layout.nChannels;
       if (nChannels == 0) return ncclInternalError;
