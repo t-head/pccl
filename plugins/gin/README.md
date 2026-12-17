@@ -1,5 +1,10 @@
 # Bundled GIN plugins
 
+PCCL checks each library for `pcclGinPlugin_v15`, `pcclGinPlugin_v14`, then
+`pcclGinPlugin_v13`. New plugins can export `NCCL_GIN_PLUGIN_SYMBOL_V15` with
+type `ncclGin_v15_t` from `src/include/plugin/pccl_gin.h`. The unversioned
+aliases remain at v13 for existing plugins. External proxy plugins use v13.
+
 GIN host plugins are built with PCCL and placed in `build/lib/`.
 `troce/` and `eic/` export `pcclGinPlugin_v13` from
 `libpccl-gin-troce.so` and `libpccl-gin-eic.so`, respectively.

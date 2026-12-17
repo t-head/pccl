@@ -75,8 +75,12 @@ static void* openPluginLib(enum ncclPluginType type, const char* libName) {
     snprintf(libName_, MAX_STR_LEN, "%s.so", pluginPrefix[type]);
   }
 
-  libHandles[type] = tryOpenLib(libName_, &openErr, openErrStr);
-  if (libHandles[type]) {
+  void* handle = tryOpenLib(libName_, &openErr, openErrStr);
+  if (handle) {
+    // The GIN registry owns each handle separately and may have several
+    // providers open at once. Other plugin types use a single tracked slot.
+    if (type == ncclPluginTypeGin) return handle;
+    libHandles[type] = handle;
     libNames[type] = strdup(libName_);
     ncclPluginLibPaths[type] = getLibPath(libHandles[type]);
     return libHandles[type];
@@ -93,8 +97,10 @@ static void* openPluginLib(enum ncclPluginType type, const char* libName) {
        strncmp(libName + strlen(libName) - strlen(".so"), ".so", strlen(".so")))) {
     snprintf(libName_, MAX_STR_LEN, "%s-%s.so", pluginPrefix[type], libName);
 
-    libHandles[type] = tryOpenLib(libName_, &openErr, openErrStr);
-    if (libHandles[type]) {
+    handle = tryOpenLib(libName_, &openErr, openErrStr);
+    if (handle) {
+      if (type == ncclPluginTypeGin) return handle;
+      libHandles[type] = handle;
       libNames[type] = strdup(libName_);
       ncclPluginLibPaths[type] = getLibPath(libHandles[type]);
       return libHandles[type];

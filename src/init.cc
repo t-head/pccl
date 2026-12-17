@@ -491,7 +491,8 @@ static ncclResult_t commFree(ncclComm_t comm) {
   for (int channel=0; channel<MAXCHANNELS; channel++)
     NCCLCHECK(freeChannel(comm->channels+channel, comm->nRanks, comm));
 
-  if (hasSharedRes) NCCLCHECK(ncclGinHostFinalize(comm));
+  NCCLCHECK(ncclGinHostFinalize(comm));
+  NCCLCHECK(ncclGinFinalize(comm));
 
   int sharedResRefCount = 0;
   if (comm->sharedRes) {
@@ -575,9 +576,6 @@ static ncclResult_t commFree(ncclComm_t comm) {
   // Release the per-comm net plugin reference taken in commAlloc; skip comms
   // that failed before the reference was taken to keep load/unload paired.
   if (comm->netPluginRetained) NCCLCHECK(ncclNetFinalize(comm));
-  if (hasSharedRes && sharedResRefCount == 0) {
-    NCCLCHECK(ncclGinFinalize(comm));
-  }
 
   // Free any pending suspend/resume tasks
   while (!ncclIntruQueueEmpty(&comm->suspendTaskQueue)) {
@@ -722,12 +720,12 @@ static ncclResult_t commAlloc(ncclComm_t comm, ncclComm_t parentComm, int ndev, 
     NCCLCHECK(ncclStrongStreamConstruct(&comm->sharedRes->hostStream));
     HGGCCHECK(hggcEventCreateWithFlags(&comm->sharedRes->scratchEvent, hggcEventDisableTiming));
     comm->sharedRes->refCount = 1;
-    NCCLCHECK(ncclGinInit(comm));
   } else {
     comm->sharedRes = parentComm->sharedRes;
     ncclAtomicRefCountIncrement(&parentComm->sharedRes->refCount);
-    NCCLCHECK(ncclGinInitFromParent(comm, parentComm));
   }
+  // GIN connections and progress follow this communicator's rank space, including split communicators.
+  NCCLCHECK(ncclGinInit(comm));
 
   if (comm->topParentRanks == NULL) {
     NCCLCHECK(ncclCalloc(&comm->topParentRanks, comm->nRanks));
@@ -930,7 +928,14 @@ static ncclResult_t fillInfo(ncclComm_t comm, struct ncclPeerInfo* info, uint64_
   int cuMemGdrFlag = 0;
   HGCHECK(hgDeviceGetAttribute(&cuMemGdrFlag, HG_DEVICE_ATTRIBUTE_GPU_DIRECT_RDMA_WITH_HGGC_VMM_SUPPORTED, comm->hggcDev));
   info->cuMemGdrSupport = (cuMemGdrFlag == 1);
-  info->supportedGinType = comm->sharedRes->ginState.ginType;
+  info->supportedGinTypes = info->ginStrongSignals = info->ginVaSignals = 0;
+  for (int i = 0; i < comm->ginState.numActiveBackends; i++) {
+    const auto& backend = comm->ginState.backends[i];
+    uint64_t bit = UINT64_C(1) << backend.ginType;
+    info->supportedGinTypes |= bit;
+    if (backend.supportsStrongSignals) info->ginStrongSignals |= bit;
+    if (backend.supportsVASignals) info->ginVaSignals |= bit;
+  }
   info->rmaPlatformSupport = pcclHostRmaPlatformSupported(comm);
   INFO(NCCL_INIT, "Rank %d device %d Host RMA platform support %d (compCap %d icnRmtType %s)",
        comm->rank, comm->hggcDev, info->rmaPlatformSupport, comm->compCap, icnRmtTypeStr[comm->icnRmtType]);
@@ -1273,7 +1278,8 @@ static ncclResult_t initTransportsRank(ncclComm_t comm, ncclComm_t parent, uint6
   const bool inheritsProxyState = parent && parent->shareResources && !comm->isGrow;
   const bool mayShareProxyState = inheritsProxyState || comm->config.splitShare || comm->config.shrinkShare;
   int p2pLevel = -1;
-  bool globalGinSupport = false;
+  uint64_t globalGinSupport = 0;
+  uint64_t strongSignals = UINT64_MAX, vaSignals = UINT64_MAX;
   bool globalCrossNicSupport = true;
   bool globalCuMemGdrSupport = true;
   bool globalRmaPlatformSupport = true;
@@ -1317,7 +1323,7 @@ static ncclResult_t initTransportsRank(ncclComm_t comm, ncclComm_t parent, uint6
   globalOkiEnable = comm->peerInfo[0].okiEnable != 0;
 #endif
 
-  globalGinSupport = comm->sharedRes->ginState.ginType != NCCL_GIN_TYPE_NONE;
+  globalGinSupport = comm->peerInfo[rank].supportedGinTypes;
   comm->cuMemSupport = 1;
   for (int i = 0; i < nranks; i++) {
     if (comm->peerInfo[i].version != comm->peerInfo[rank].version) {
@@ -1329,7 +1335,9 @@ static ncclResult_t initTransportsRank(ncclComm_t comm, ncclComm_t parent, uint6
     if (comm->peerInfo[i].hostHash != comm->peerInfo[rank].hostHash) nNodes++;
     if (!comm->peerInfo[i].cuMemSupport) comm->cuMemSupport = 0;
     cuMemHostEnabled &= comm->peerInfo[i].cuMemHostSupport;
-    globalGinSupport &= (comm->peerInfo[i].supportedGinType == comm->sharedRes->ginState.ginType);
+    globalGinSupport &= comm->peerInfo[i].supportedGinTypes;
+    strongSignals &= comm->peerInfo[i].ginStrongSignals;
+    vaSignals &= comm->peerInfo[i].ginVaSignals;
     globalCrossNicSupport &= comm->peerInfo[i].crossNicSupport;
     globalCuMemGdrSupport &= comm->peerInfo[i].cuMemGdrSupport;
     globalRmaPlatformSupport &= comm->peerInfo[i].rmaPlatformSupport;
@@ -1772,6 +1780,13 @@ static ncclResult_t initTransportsRank(ncclComm_t comm, ncclComm_t parent, uint6
 
   NCCLCHECKGOTO(ncclCommSetIntraProc(comm), res, fail);
 
+  NCCLCHECKGOTO(ncclGinSetDefaultBackend(comm, globalGinSupport), res, fail);
+  for (int i = 0; i < comm->ginState.numActiveBackends; i++) {
+    auto& backend = comm->ginState.backends[i];
+    uint64_t bit = UINT64_C(1) << backend.ginType;
+    backend.supportsStrongSignals = (strongSignals & bit) != 0;
+    backend.supportsVASignals = (vaSignals & bit) != 0;
+  }
   comm->globalGinSupport = NCCL_GIN_CONNECTION_NONE;
   if (globalGinSupport && globalCuMemGdrSupport) {
     comm->globalGinSupport = globalCrossNicSupport ? NCCL_GIN_CONNECTION_FULL : NCCL_GIN_CONNECTION_RAIL;
@@ -3393,10 +3408,10 @@ ncclResult_t pcclCommGetAsyncError(ncclComm_t comm, ncclResult_t *asyncError) {
     *asyncError = __atomic_load_n(&comm->proxyState->asyncResult, __ATOMIC_ACQUIRE);
 
   /* Check gin status */
-  if (*asyncError == ncclSuccess && comm->sharedRes && comm->sharedRes->ginState.connected) {
-    struct pcclGinState* ginState = &comm->sharedRes->ginState;
+  if (*asyncError == ncclSuccess && comm->sharedRes && comm->ginState.connected) {
+    struct pcclGinState* ginState = &comm->ginState;
     // Gin progress thread status
-    if (ginState->needsProxyProgress) *asyncError = __atomic_load_n(&ginState->asyncResult, __ATOMIC_ACQUIRE);
+    *asyncError = __atomic_load_n(&ginState->asyncResult, __ATOMIC_ACQUIRE);
     // Gin side errors, also works when we have no GIN progress thread.
     if (*asyncError == ncclSuccess) {
       bool ginError;

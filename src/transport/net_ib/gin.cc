@@ -12,9 +12,12 @@
 #include "connect.h"
 #include "pccl_gin.h"
 #include "gin/gin_host.h"
+#include "gin/gin_host_proxy.h"
 #include "gin.h"
 #include "gdaki/gin_host_gdaki.h"
 #include "param.h"
+#include "compiler.h"
+#include <algorithm>
 #include <mutex>
 
 const int NCCL_GIN_IB_ALLGATHER_TAG = 0xa0;
@@ -26,9 +29,12 @@ extern int64_t ncclParamDmaBufEnable();
 // the GPU will support DMA-BUF.
 static ncclResult_t ncclGinIbGdrSupport(bool* gdrSupport, bool gdaki) {
   *gdrSupport = true;
-  bool peerMemSupport =
-      gdaki ? ncclIbPeerMemSupport() == ncclSuccess
-            : ncclIbGdrSupport() == ncclSuccess;
+  // The IB proxy uses NET registration, which requires peer-memory support.
+  if (!gdaki) {
+    *gdrSupport = ncclIbGdrSupport() == ncclSuccess;
+    return ncclSuccess;
+  }
+  bool peerMemSupport = ncclIbPeerMemSupport() == ncclSuccess;
   if (ncclParamDmaBufEnable() && ncclIbDmaBufSupport(0) == ncclSuccess) {
     INFO_ONCE(NCCL_INIT|NCCL_NET, "GIN prefers DMA-BUF over alixpu_peermem to map GPU memory for RDMA.");
   } else if (peerMemSupport) {
@@ -87,45 +93,43 @@ ncclResult_t ncclGinIbGdakiInit() {
   return ncclSuccess;
 }
 
-extern ncclGin_t ncclGinIb;
-extern ncclGin_t ncclGinIbGdaki;
-extern ncclGin_t ncclGinIbProxy;
+extern ncclGin_v13_t ncclGinIb;
+extern ncclGin_v13_t ncclGinIbGdaki_v13;
+extern ncclGin_v13_t ncclGinIbProxy;
 
 // Initialize GDAKI or PROXY backend. ginType can force a particular backend.
 // If provided, overwrite ginIb with the backend (generic ginIb case).
-ncclResult_t ncclGinIbInitType(void** ctx, uint64_t /*commId*/, ncclDebugLogger_t logFunction, int ginType, ncclGin_t* ginIb) {
-  NCCLCHECK(ncclIbInitDevices(logFunction, nullptr));
-  if (ncclNIbDevs == 0) return ncclInternalError;
-
-  if (ginType == NCCL_GIN_TYPE_GDAKI) goto try_gdaki;
-  if (ginType == NCCL_GIN_TYPE_PROXY) goto try_proxy;
-  if (ginType != -1) {
-    INFO(NCCL_INIT|NCCL_NET, "NET_IB: no support for GIN type %ld", ncclParamGinType());
-    return ncclInternalError;
-  }
-
-  bool gdrSupport;
-
-try_gdaki:
-  NCCLCHECK(ncclGinIbGdakiInit());
-  if (ncclGinIbGdakiNDevs == 0 && ginType == -1) goto try_proxy;
-  NCCLCHECK(ncclGinIbGdrSupport(&gdrSupport, /*gdaki*/ true));
-  if (!gdrSupport && ginType == -1) goto try_proxy;
-  if (!gdrSupport) return ncclInternalError;
-  if (ginIb) memcpy(ginIb, &ncclGinIbGdaki, sizeof(ncclGinIb));
-  goto end;
-
-try_proxy:
-  NCCLCHECK(ncclGinIbGdrSupport(&gdrSupport, /*gdaki*/ false));
-  if (!gdrSupport) return ncclInternalError;
-  if (ginIb) memcpy(ginIb, &ncclGinIbProxy, sizeof(ncclGinIb));
-
-end:
+ncclResult_t ncclGinIbInitType(void** ctx, uint64_t /*commId*/, ncclDebugLogger_t logFunction, int ginType, ncclGin_v13_t* ginIb) {
+  ncclResult_t ret = ncclSuccess;
   ncclNetCommConfig_t* netCommConfig = nullptr;
-  NCCLCHECK(ncclCalloc(&netCommConfig, 1));
+  bool gdrSupport = false;
+  ncclGin_v13_t* selected = nullptr;
+  *ctx = nullptr;
+  NCCLCHECK(ncclIbInitDevices(logFunction, nullptr));
+  if (ncclNIbDevs > 0 && (ginType == -1 || ginType == NCCL_GIN_TYPE_GDAKI)) {
+    NCCLCHECKGOTO(ncclGinIbGdakiInit(), ret, fail);
+    if (ncclGinIbGdakiNDevs > 0) {
+      NCCLCHECKGOTO(ncclGinIbGdrSupport(&gdrSupport, true), ret, fail);
+      if (gdrSupport) selected = &ncclGinIbGdaki_v13;
+    }
+  }
+  if (!selected && ncclNIbDevs > 0 && (ginType == -1 || ginType == NCCL_GIN_TYPE_PROXY)) {
+    NCCLCHECKGOTO(ncclGinIbGdrSupport(&gdrSupport, false), ret, fail);
+    if (gdrSupport) selected = &ncclGinIbProxy;
+  }
+  if (!selected) {
+    INFO(NCCL_INIT|NCCL_NET, "NET/IB: no supported devices for GIN type %d", ginType);
+    ret = ncclInternalError;
+    goto fail;
+  }
+  NCCLCHECKGOTO(ncclCalloc(&netCommConfig, 1), ret, fail);
   netCommConfig->trafficClass = NCCL_NET_TRAFFIC_CLASS_UNDEF;
   *ctx = netCommConfig;
+  if (ginIb) *ginIb = *selected;
   return ncclSuccess;
+fail:
+  NCCLCHECKIGNORE(ncclIbFinalizeDevices(), ret);
+  return ret;
 }
 
 ncclResult_t ncclGinIbInit(void** ctx, uint64_t commId, ncclDebugLogger_t logFunction) {
@@ -133,7 +137,7 @@ ncclResult_t ncclGinIbInit(void** ctx, uint64_t commId, ncclDebugLogger_t logFun
 }
 
 // GIN entry point, which will then morph into either the GDAKI or PROXY backend.
-ncclGin_t ncclGinIb = {
+ncclGin_v13_t ncclGinIb = {
   "GIN_IB",
   ncclGinIbInit,
   NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL
@@ -168,6 +172,10 @@ void ncclGinIbFillV12Properties(const ncclNetProperties_v6_t& src, ncclNetProper
   dst->planeId = NCCL_NET_ID_UNDEF;
 }
 
+static inline bool ncclGinIbAborted(volatile uint32_t* abortFlag) {
+  return abortFlag && COMPILER_ATOMIC_LOAD(abortFlag, std::memory_order_acquire) != 0;
+}
+
 static ncclResult_t ncclGinIbAllGather(struct ncclGinIbCollComm* cComm, void* srcBuf, void* recvBuf, size_t len) {
   ncclResult_t status = ncclSuccess;
   void* rMhandle = NULL;
@@ -195,6 +203,10 @@ static ncclResult_t ncclGinIbAllGather(struct ncclGinIbCollComm* cComm, void* sr
   for (int i = 0; i < cComm->nranks - 1; i++) {
     rpeer = (speer - 1 + cComm->nranks) % cComm->nranks;
     while (srequest == NULL || rrequest == NULL) {
+      if (ncclGinIbAborted(cComm->abortFlag)) {
+        status = ncclInternalError;
+        goto out;
+      }
       rbuf = (void*)((uintptr_t)recvBuf + rpeer * len);
       tag = NCCL_GIN_IB_ALLGATHER_TAG;
       if (srequest == NULL)
@@ -209,14 +221,18 @@ static ncclResult_t ncclGinIbAllGather(struct ncclGinIbCollComm* cComm, void* sr
       }
     }
     while (srequest || rrequest) {
-      if (rrequest)
-        NCCLCHECKGOTO(ncclNetIb.test(rrequest, &done, NULL),
-                      status, out);
-      if (done) rrequest = NULL;
-      if (srequest)
-        NCCLCHECKGOTO(ncclNetIb.test(srequest, &done, NULL),
-                      status, out);
-      if (done) srequest = NULL;
+      if (ncclGinIbAborted(cComm->abortFlag)) {
+        status = ncclInternalError;
+        goto out;
+      }
+      if (rrequest) {
+        NCCLCHECKGOTO(ncclNetIb.test(rrequest, &done, NULL), status, out);
+        if (done) rrequest = NULL;
+      }
+      if (srequest) {
+        NCCLCHECKGOTO(ncclNetIb.test(srequest, &done, NULL), status, out);
+        if (done) srequest = NULL;
+      }
     }
     speer = rpeer;
   }
@@ -247,9 +263,9 @@ out:
 ncclResult_t ncclGinIbP2PBarrier(struct ncclGinIbCollComm* cComm) {
   int* dummy;
   NCCLCHECK(ncclIbMalloc((void**)&dummy, cComm->nranks * sizeof(int)));
-  NCCLCHECK(ncclGinIbAllGather(cComm, dummy + cComm->rank, dummy, sizeof(int)));
+  ncclResult_t ret = ncclGinIbAllGather(cComm, dummy + cComm->rank, dummy, sizeof(int));
   free(dummy);
-  return ncclSuccess;
+  return ret;
 }
 
 static ncclResult_t ncclGinIbGetGidIndexAdapter(struct ibv_context* context, uint8_t portNum,
@@ -258,7 +274,7 @@ static ncclResult_t ncclGinIbGetGidIndexAdapter(struct ibv_context* context, uin
 }
 
 ncclResult_t ncclGinIbConnect(void* ctx, void* handles[], int nranks, int rank,
-                              void* listenComm, void** collComm) {
+                              void* listenComm, void** collComm, volatile uint32_t* abortFlag) {
   struct ncclIbListenComm* lComm = (struct ncclIbListenComm*)listenComm;
   struct ncclGinIbCollComm* cCommArray = nullptr;
   ncclResult_t ret = ncclSuccess;
@@ -270,11 +286,17 @@ ncclResult_t ncclGinIbConnect(void* ctx, void* handles[], int nranks, int rank,
 
   struct ncclGinIbCollComm* cComm = cCommArray;
   cComm->ctx = ctx;
+  cComm->abortFlag = abortFlag;
   cComm->nranks = nranks;
   cComm->rank = rank;
 
   next = (cComm->rank + 1) % nranks;
   do {
+    if (ncclGinIbAborted(abortFlag)) {
+      INFO(NCCL_NET, "NET/IB/GIN: connect aborted on rank %d/%d", rank, nranks);
+      ret = ncclInternalError;
+      goto fail;
+    }
     if (cComm->sendComm == NULL) {
       // Connect owns cleanup on failure; cancel only a successful pending call.
       pendingHandle = NULL;
@@ -305,6 +327,12 @@ fail:
     free(cCommArray);
   }
   return ret;
+}
+
+// Retain the original helper signature for out-of-tree IB GIN backends.
+ncclResult_t ncclGinIbConnect(void* ctx, void* handles[], int nranks, int rank,
+                              void* listenComm, void** collComm) {
+  return ncclGinIbConnect(ctx, handles, nranks, rank, listenComm, collComm, nullptr);
 }
 
 ncclResult_t ncclGinIbCloseColl(void* collComm) {
@@ -351,6 +379,10 @@ ncclResult_t ncclGinIbGdakiGetProperties(int dev, ncclNetProperties_v12_t* props
   ncclNetProperties_v6_t physProps = {};
   NCCLCHECK(ncclIbGetPhysProperties(ncclGinIbGdakiDevIndexes[dev], &physProps));
   ncclGinIbFillV12Properties(physProps, props);
+  // The v6 NET provider only advertises peer memory. GDAKI implements its
+  // own DMA-BUF registration, so report the physical NIC capability here.
+  if (ncclParamDmaBufEnable() && ncclIbDmaBufSupport(ncclGinIbGdakiDevIndexes[dev]) == ncclSuccess)
+    props->ptrSupport |= NCCL_PTR_DMABUF;
   props->netDeviceType = NCCL_NET_DEVICE_GIN_GDAKI;
   props->vProps.ndevs = 1;
   props->vProps.devs[0] = dev;
@@ -362,20 +394,60 @@ ncclResult_t ncclGinIbGdakiListen(void* /*ctx*/, int dev, void* opaqueHandle, vo
   return ncclNetIb.listen(ncclGinIbGdakiDevIndexes[dev], opaqueHandle, listenComm);
 }
 
+static ncclResult_t ncclGinIbGdakiGetGinProperties(ncclGinProperties_v15_t* props) {
+  props->supportsStrongSignals = true;
+  props->supportsVASignals = true;
+  props->barrierOptions = NCCL_GIN_BARRIER_DEFAULT;
+  return ncclSuccess;
+}
+
+static ncclResult_t ncclGinIbGdakiConnect_v15(void* ctx, void* handles[], int nranks, int rank,
+                                              void* listenComm, void** collComm, volatile uint32_t* abortFlag) {
+  NCCLCHECK(ncclGinIbGdrGpuSupport(ncclIbPeerMemSupport() == ncclSuccess));
+  return ncclGinIbConnect(ctx, handles, nranks, rank, listenComm, collComm, abortFlag);
+}
+
 ncclResult_t ncclGinIbGdakiConnect(void* ctx, void* handles[], int nranks, int rank,
                                    void* listenComm, void** collComm) {
-  NCCLCHECK(ncclGinIbGdrGpuSupport(ncclIbPeerMemSupport() == ncclSuccess));
-  NCCLCHECK(ncclGinIbConnect(ctx, handles, nranks, rank, listenComm, collComm));
+  return ncclGinIbGdakiConnect_v15(ctx, handles, nranks, rank, listenComm, collComm, nullptr);
+}
+
+static ncclResult_t ncclGinIbValidatePeers(const ncclGinConfig_v15_t* config, int nranks) {
+  if (config->nContexts <= 0 || config->peerArrayCount < 0 || config->peerArrayCount > nranks ||
+      (config->peerArrayCount > 0 && !config->peerArray)) return ncclInvalidArgument;
+  for (int i = 0; i < config->peerArrayCount; ++i) {
+    int peer = config->peerArray[i];
+    if (peer < 0 || peer >= nranks || (i && peer <= config->peerArray[i-1])) return ncclInvalidArgument;
+  }
   return ncclSuccess;
+}
+
+// v13 has no peer list. An empty v15 list means no peers, so synthesize
+// the full connected rank domain for legacy callers.
+static ncclResult_t ncclGinIbCreateLegacyContext(void* collComm, const ncclGinConfig_v13_t* config,
+                                                void** ginCtx, ncclNetDeviceHandle_v11_t** devHandle,
+                                                decltype(ncclGin_v15_t::createContext) create) {
+  int nranks = static_cast<ncclGinIbCollComm*>(collComm)->nranks;
+  ncclGinConfig_v15_t full = {config->nSignals, config->nCounters, config->nContexts, config->queueDepth,
+                              config->trafficClass, 1, nullptr, nranks};
+  NCCLCHECK(ncclCalloc(&full.peerArray, nranks));
+  for (int i = 0; i < nranks; ++i) full.peerArray[i] = i;
+  ncclResult_t ret = create(collComm, &full, ginCtx, devHandle);
+  free(full.peerArray);
+  return ret;
+}
+
+static ncclResult_t ncclGinIbGdakiCreateContext_v15(void* collComm, ncclGinConfig_v15_t* config,
+                                                    void** ginCtx, ncclNetDeviceHandle_v11_t** devHandle) {
+  auto* cComm = static_cast<ncclGinIbCollComm*>(collComm);
+  NCCLCHECK(ncclGinIbValidatePeers(config, cComm->nranks));
+  if (config->backendVersion != 1) return ncclInvalidArgument;
+  return ncclGinGdakiCreateContext(cComm, config, ginCtx, devHandle);
 }
 
 ncclResult_t ncclGinIbGdakiCreateContext(void* collComm, ncclGinConfig_v13_t* config,
                                          void** ginCtx, ncclNetDeviceHandle_v11_t** devHandle) {
-  struct ncclGinIbCollComm* cComm = (struct ncclGinIbCollComm*)collComm;
-  NCCLCHECK(ncclGinGdakiCreateContext(cComm, config->nSignals, config->nCounters,
-                                      config->nContexts, config->queueDepth,
-                                      config->trafficClass, ginCtx, devHandle));
-  return ncclSuccess;
+  return ncclGinIbCreateLegacyContext(collComm, config, ginCtx, devHandle, ncclGinIbGdakiCreateContext_v15);
 }
 
 ncclResult_t ncclGinIbGdakiRegMrSym(void* collComm, void* data, size_t size, int type,
@@ -408,7 +480,27 @@ ncclResult_t ncclGinIbCloseListen(void* listenComm) {
   return ret;
 }
 
-ncclGin_t ncclGinIbGdaki = {
+ncclGin_v15_t ncclGinIbGdaki = {
+  "GIN_IB_GDAKI",
+  ncclGinIbGdakiInit,
+  ncclGinIbGdakiDevices,
+  ncclGinIbGdakiGetGinProperties,
+  ncclGinIbGdakiGetProperties,
+  ncclGinIbGdakiListen,
+  ncclGinIbGdakiConnect_v15,
+  ncclGinIbGdakiCreateContext_v15,
+  ncclGinIbGdakiRegMrSym,
+  nullptr,
+  ncclGinIbGdakiDeregMrSym,
+  ncclGinIbGdakiDestroyContext,
+  ncclGinIbCloseColl,
+  ncclGinIbCloseListen,
+  ncclGinIbGdakiProgress,
+  ncclGinIbGdakiQueryLastError,
+  ncclGinIbFinalize
+};
+
+ncclGin_v13_t ncclGinIbGdaki_v13 = {
   "GIN_IB_GDAKI",
   ncclGinIbGdakiInit,
   ncclGinIbGdakiDevices,
@@ -460,15 +552,27 @@ ncclResult_t ncclGinIbProxyGetProperties(int dev, ncclNetProperties_v12_t* props
   return ncclSuccess;
 }
 
+bool ncclGinIbProxyUsesSignalOffsets(ncclGin_v13_t* backend, void* collComm) {
+  // SignalSet writes an absolute value, so its destination must use physical
+  // resets. Preserve that behavior for legacy external providers as well.
+  if (backend != &ncclGinIbProxy) return false;
+  int dev = static_cast<ncclGinIbCollComm*>(collComm)->dev;
+  return ncclIbDevs[dev].ibProvider != IB_PROVIDER_TROCE;
+}
+
 ncclResult_t ncclGinIbProxyListen(void* /*ctx*/, int dev, void* opaqueHandle, void** listenComm) {
   return ncclNetIb.listen(dev, opaqueHandle, listenComm);
 }
 
+ncclResult_t ncclGinIbProxyConnect_v15(void* ctx, void* handles[], int nranks, int rank, void* listenComm,
+                                       void** collComm, volatile uint32_t* abortFlag) {
+  NCCLCHECK(ncclGinIbGdrGpuSupport(ncclIbGdrSupport() == ncclSuccess));
+  return ncclGinIbConnect(ctx, handles, nranks, rank, listenComm, collComm, abortFlag);
+}
+
 ncclResult_t ncclGinIbProxyConnect(void* ctx, void* handles[], int nranks, int rank,
                                    void* listenComm, void** collComm) {
-  NCCLCHECK(ncclGinIbGdrGpuSupport(ncclIbGdrSupport() == ncclSuccess));
-  NCCLCHECK(ncclGinIbConnect(ctx, handles, nranks, rank, listenComm, collComm));
-  return ncclSuccess;
+  return ncclGinIbProxyConnect_v15(ctx, handles, nranks, rank, listenComm, collComm, nullptr);
 }
 
 struct ncclGinIbProxyCtx {
@@ -481,10 +585,11 @@ struct ncclGinIbProxyCtx {
 // Forward decl: ProxyDestroyContext is reused on ProxyCreateContext's error path.
 ncclResult_t ncclGinIbProxyDestroyContext(void* ginCtx);
 
-ncclResult_t ncclGinIbProxyCreateContext(void* collComm, ncclGinConfig_v13_t* config,
-                                         void** ginCtx, ncclNetDeviceHandle_v11_t** /*devHandle*/) {
+ncclResult_t ncclGinIbProxyCreateContext_v15(void* collComm, ncclGinConfig_v15_t* config,
+                                             void** ginCtx, ncclNetDeviceHandle_v11_t** /*devHandle*/) {
   ncclResult_t ret = ncclSuccess;
   struct ncclGinIbCollComm* cComm = (struct ncclGinIbCollComm*)collComm;
+  NCCLCHECK(ncclGinIbValidatePeers(config, cComm->nranks));
   ncclIbSetTrafficClass(cComm->ctx, config->trafficClass);
 
   if (config->queueDepth != 0) {
@@ -514,12 +619,25 @@ ncclResult_t ncclGinIbProxyCreateContext(void* collComm, ncclGinConfig_v13_t* co
     NCCLCHECKGOTO(ncclIbMalloc((void**)&gc->fullSendComm, sizeof(void*) * nranks), ret, end);
     NCCLCHECKGOTO(ncclIbMalloc((void**)&gc->fullRecvComm, sizeof(void*) * nranks), ret, end);
     gc->rank = cComm->rank;
+    gc->nranks = nranks;
+    auto connected = [&](int peer) {
+      // The local queue is also the flush target when self was not requested.
+      return peer == gc->rank || (config->peerArrayCount > 0 &&
+          std::binary_search(config->peerArray, config->peerArray + config->peerArrayCount, peer));
+    };
 
+    // All ranks enter every barrier, even with different peer counts.
     for (int i = 0; i < nranks; i++) {
       int connectPeer = (cComm->rank + i) % nranks;
       int acceptPeer = (cComm->rank - i + nranks) % nranks;
+      bool wantConnect = connected(connectPeer);
+      bool wantAccept = connected(acceptPeer);
       do {
-        if (gc->fullSendComm[connectPeer] == NULL) {
+        if (ncclGinIbAborted(cComm->abortFlag)) {
+          ret = ncclInternalError;
+          goto end;
+        }
+        if (wantConnect && gc->fullSendComm[connectPeer] == NULL) {
           pendingHandle = NULL;
           NCCLCHECKGOTO(ncclNetIb.connect(cComm->dev,
                                           handles + NCCL_NET_HANDLE_MAXSIZE * connectPeer,
@@ -528,15 +646,21 @@ ncclResult_t ncclGinIbProxyCreateContext(void* collComm, ncclGinConfig_v13_t* co
           if (gc->fullSendComm[connectPeer] == NULL)
             pendingHandle = handles + NCCL_NET_HANDLE_MAXSIZE * connectPeer;
         }
-        if (gc->fullRecvComm[acceptPeer] == NULL)
+        if (wantAccept && gc->fullRecvComm[acceptPeer] == NULL)
           NCCLCHECKGOTO(pcclIbAcceptForGin(lComm, &gc->fullRecvComm[acceptPeer]),
                         ret, end);
-      } while ((gc->fullSendComm[connectPeer] == NULL) ||
-               (gc->fullRecvComm[acceptPeer] == NULL));
-      while (((struct ncclIbSendComm*)gc->fullSendComm[connectPeer])->base.ready == 0)
-        NCCLCHECKGOTO(ncclSendCheck((struct ncclIbSendComm*)gc->fullSendComm[connectPeer]), ret, end);
-      while (((struct ncclIbRecvComm*)gc->fullRecvComm[acceptPeer])->base.ready == 0)
-        NCCLCHECKGOTO(ncclRecvCheck((struct ncclIbRecvComm*)gc->fullRecvComm[acceptPeer]), ret, end);
+      } while ((wantConnect && gc->fullSendComm[connectPeer] == NULL) ||
+               (wantAccept && gc->fullRecvComm[acceptPeer] == NULL));
+      auto* send = static_cast<ncclIbSendComm*>(gc->fullSendComm[connectPeer]);
+      auto* recv = static_cast<ncclIbRecvComm*>(gc->fullRecvComm[acceptPeer]);
+      while ((send && !send->base.ready) || (recv && !recv->base.ready)) {
+        if (ncclGinIbAborted(cComm->abortFlag)) {
+          ret = ncclInternalError;
+          goto end;
+        }
+        if (send && !send->base.ready) NCCLCHECKGOTO(ncclSendCheck(send), ret, end);
+        if (recv && !recv->base.ready) NCCLCHECKGOTO(ncclRecvCheck(recv), ret, end);
+      }
       NCCLCHECKGOTO(ncclGinIbP2PBarrier(cComm), ret, end);
     }
   }
@@ -551,6 +675,11 @@ end:
     *ginCtx = ginProxyCtx;
   }
   return ret;
+}
+
+ncclResult_t ncclGinIbProxyCreateContext(void* collComm, ncclGinConfig_v13_t* config,
+                                         void** ginCtx, ncclNetDeviceHandle_v11_t** devHandle) {
+  return ncclGinIbCreateLegacyContext(collComm, config, ginCtx, devHandle, ncclGinIbProxyCreateContext_v15);
 }
 
 ncclResult_t ncclGinIbProxyDestroyContext(void* ginCtx) {
@@ -640,6 +769,7 @@ ncclResult_t ncclGinIbProxyIPut(void* ginCtx, int context, uint64_t srcOff, void
   struct ncclIbGinProxyMrHandle* srcMrHandle = (struct ncclIbGinProxyMrHandle*)srcMhandle;
   struct ncclIbGinProxyMrHandle* dstMrHandle = (struct ncclIbGinProxyMrHandle*)dstMhandle;
 
+  if (rank >= (unsigned)ginProxyCtx->nranks || !ginProxyCtx->fullSendComm[rank]) return ncclInvalidUsage;
   void* srcPtr = (void*)(srcMrHandle->base_vas[ginProxyCtx->rank] + srcOff);
   void* dstPtr = (void*)(dstMrHandle->base_vas[rank] + dstOff);
   uint32_t lkey = srcMrHandle->lkey;
@@ -693,6 +823,7 @@ ncclResult_t ncclGinIbProxyIGet(void* ginCtx, int context, uint64_t remoteOffset
   struct ncclIbGinProxyMrHandle* remoteMrHandle = (struct ncclIbGinProxyMrHandle*)remoteMhandle;
   struct ncclIbGinProxyMrHandle* localMrHandle = (struct ncclIbGinProxyMrHandle*)localMhandle;
 
+  if (rank >= (unsigned)ginProxyCtx->nranks || !ginProxyCtx->fullSendComm[rank]) return ncclInvalidUsage;
   struct ncclIbSendComm* comm = (struct ncclIbSendComm*)ginProxyCtx->fullSendComm[rank];
   struct ibv_qp* qp = comm->base.qps[0];
 
@@ -753,6 +884,7 @@ ncclResult_t ncclGinIbProxyIPutSignal(void* ginCtx, int context, uint64_t srcOff
   struct ncclIbGinProxyMrHandle* dstMrHandle = (struct ncclIbGinProxyMrHandle*)dstMhandle;
   struct ncclIbGinProxyMrHandle* signalMrHandle = (struct ncclIbGinProxyMrHandle*)signalMhandle;
 
+  if (rank >= (unsigned)ginProxyCtx->nranks || !ginProxyCtx->fullSendComm[rank]) return ncclInvalidUsage;
   struct ncclIbSendComm* comm = (struct ncclIbSendComm*)ginProxyCtx->fullSendComm[rank];
   struct ibv_qp* qp = comm->base.qps[0];
 
@@ -885,41 +1017,24 @@ ncclResult_t ncclGinIbProxyTest(void* /*collComm*/, void* request, int* done) {
 
 ncclResult_t ncclGinIbProxyIFlush(void* ginCtx, int context, void* mhandle, uint32_t rank, void** request) {
   struct ncclGinIbProxyCtx* ginProxyCtx = &((struct ncclGinIbProxyCtx*)ginCtx)[context];
+  if (rank >= (unsigned)ginProxyCtx->nranks || !ginProxyCtx->fullRecvComm[rank]) return ncclInvalidUsage;
   struct ncclIbRecvComm* comm = (struct ncclIbRecvComm*)ginProxyCtx->fullRecvComm[rank];
   struct ncclIbGinProxyMrHandle* ginMrHandle = (struct ncclIbGinProxyMrHandle*)mhandle;
-  struct ibv_qp* qp = comm->gpuFlush.qp;
-
-  struct ncclIbRequest* req;
-  NCCLCHECK(ncclIbGetRequest(&comm->base, &req));
-  // See ncclGinIbProxyIPut.
-  req->events = 0;
-  req->type = NCCL_NET_IB_REQ_FLUSH;
-  req->sock = &comm->base.sock;
-  req->ginPeerRank = rank;
-  req->ginProxyCtx = ginProxyCtx;
-  req->devBase = &comm->dev.base;
-
-  struct ibv_send_wr wr;
-  memset(&wr, 0, sizeof(wr));
-  wr.wr_id = req - comm->base.reqs;
-
-  void* flushPtr = (void*)(ginMrHandle->base_vas[rank]);
-  wr.wr.rdma.remote_addr = (uint64_t)flushPtr;
-  wr.wr.rdma.rkey = ginMrHandle->rkeys[rank];
-  wr.sg_list = &comm->gpuFlush.sge;
-  wr.num_sge = 1;
-  wr.opcode = IBV_WR_RDMA_READ;
-  wr.send_flags = IBV_SEND_SIGNALED;
-
-  struct ibv_send_wr* bad_wr;
-  NCCLCHECK(wrap_ibv_post_send(qp, &wr, &bad_wr));
-
-  ncclIbAddEvent(req, 0);
-  *request = req;
+  // Use the transport's flush mode and let a disabled flush complete inline.
+  *request = nullptr;
+  if (!comm->gpuFlush.enabled) return ncclSuccess;
+  void* flushPtr = (void*)ginMrHandle->base_vas[rank];
+  int size = 1;
+  NCCLCHECK(ncclIbIflush(comm, 1, &flushPtr, &size, &ginMrHandle->mrHandle, request));
+  if (*request) {
+    auto* req = static_cast<ncclIbRequest*>(*request);
+    req->ginPeerRank = rank;
+    req->ginProxyCtx = ginProxyCtx;
+  }
   return ncclSuccess;
 }
 
-ncclGin_t ncclGinIbProxy = {
+ncclGin_v13_t ncclGinIbProxy = {
   "GIN_IB_PROXY",
   ncclGinIbProxyInit,
   ncclGinIbProxyDevices,

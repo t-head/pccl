@@ -12,7 +12,8 @@
 #include <stddef.h>
 
 #define PCCL_GIN_PROXY_VERSION 100
-#define PCCL_GIN_PROXY_GFD_VERSION 1
+#define PCCL_GIN_PROXY_GFD_SHORT_VERSION 3
+#define PCCL_GIN_PROXY_GFD_VERSION 3
 
 typedef enum {
   pcclGinProxyOpPut = 1 << 0,
@@ -130,8 +131,17 @@ typedef enum {
   pcclGinProxyGfdCompletion = 5,
   pcclGinProxyGfdSignalVal = 6,
   pcclGinProxyGfdHeaderExt = 7,
+  pcclGinProxyGfdShortQwords = 8,
   pcclGinProxyGfdQwords = 16,
 } pcclGinProxyGfdQwordIdx_t;
+
+// Keep the 128-byte slot stride for old kernels. New kernels publish only
+// the first eight qwords, which fit in a shared-memory descriptor.
+typedef struct __attribute__((packed, aligned(16))) {
+  pcclGinProxyQword_t qword[pcclGinProxyGfdShortQwords];
+} pcclGinProxyGfdShort_t;
+static_assert(pcclGinProxyGfdHeaderExt + 1 == pcclGinProxyGfdShortQwords, "invalid short GFD layout");
+static_assert(sizeof(pcclGinProxyGfdShort_t) == 64, "invalid short GFD size");
 
 // aligned(16): gin_proxy.h stores this as uint4. packed: the bitfield layouts need no padding.
 typedef struct __attribute__((packed, aligned(16))) {
@@ -140,6 +150,18 @@ typedef struct __attribute__((packed, aligned(16))) {
 static_assert(sizeof(pcclGinProxyGfd_t) == 128,
               "sizeof(pcclGinProxyGfd_t) != 128 - Backwards compat requires pcclGinProxyGfd to be 128 bytes!");
 static_assert(alignof(pcclGinProxyGfd_t) >= 16, "pcclGinProxyGfd_t must be at least 16-byte aligned");
+
+// Allocate new queue metadata behind the original producer indices. Older
+// device code indexes the same pis array and keeps the original context stride.
+enum pcclGinProxyIndex {
+  pcclGinProxyPi,
+  pcclGinProxyCachedCi,
+  pcclGinProxyIssuedGet,
+  pcclGinProxyVisibleGet,
+  pcclGinProxyIndexCount
+};
+// A 64-bit mode flag follows the per-peer indices and precedes the offsets.
+static_assert((pcclGinProxyIndexCount % 2) == 0, "signal offsets require 64-bit alignment");
 
 typedef struct {
   int nranks;

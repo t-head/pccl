@@ -17,6 +17,11 @@
 #include "gin/gin_host.h"
 #include "plugin/pccl_gin.h"
 
-ncclResult_t ncclGinProxyInit(ncclGin_t** proxyGin);
+bool ncclGinIbProxyUsesSignalOffsets(ncclGin_v13_t* backend, void* collComm);
+ncclResult_t ncclGinProxyConnect_v15(void* ctx, void* handles[], int nranks, int rank, void* listenComm,
+                                     void** collComm, volatile uint32_t* abortFlag);
+ncclResult_t ncclGinProxyCreateContext_v15(void* collComm, ncclGinConfig_v15_t* config, void** ginCtx,
+                                           ncclNetDeviceHandle_v11_t** devHandle);
+ncclResult_t ncclGinProxyInit(ncclGin_t** proxyGin, void** ginInstance);
 
 #endif

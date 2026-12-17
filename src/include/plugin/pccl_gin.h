@@ -29,12 +29,18 @@
 #define NCCL_NET_ID_UNDEF -1
 
 #include "gin/gin_v13.h"
-#include "gin/gin_v12.h"
-#include "gin/gin_v11.h"
+#include "gin/gin_v14.h"
+#include "gin/gin_v15.h"
 
+// Keep the unversioned source aliases for the bundled v13 plugins.
+// New plugins should use the versioned interface and matching export below.
 typedef ncclGin_v13_t ncclGin_t;
 typedef ncclGinConfig_v13_t ncclGinConfig_t;
+typedef ncclGinProperties_v15_t ncclGinProperties_t;
 
-#define NCCL_GIN_PLUGIN_SYMBOL pcclGinPlugin_v13
+#define NCCL_GIN_PLUGIN_SYMBOL_V13 pcclGinPlugin_v13
+#define NCCL_GIN_PLUGIN_SYMBOL_V14 pcclGinPlugin_v14
+#define NCCL_GIN_PLUGIN_SYMBOL_V15 pcclGinPlugin_v15
+#define NCCL_GIN_PLUGIN_SYMBOL NCCL_GIN_PLUGIN_SYMBOL_V13
 
 #endif // end include guard

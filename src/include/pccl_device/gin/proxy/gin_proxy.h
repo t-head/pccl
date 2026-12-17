@@ -27,6 +27,7 @@
 struct pcclGinCpuProxyRequest {
   int peer;
   uint32_t nextGfdIdx;
+  uint32_t issuedGets;
 };
 static_assert(sizeof(pcclGinCpuProxyRequest) <= sizeof(pcclGinRequest_t),
               "pcclGinCpuProxyRequest must fit in pcclGinRequest_t");
@@ -38,64 +39,106 @@ namespace proxy {
 // Chunk size for Gin Proxy GFD operations
 static constexpr size_t DataChunkSize = 1ULL << 30;  // 1 GB
 
-PCCL_DEVICE_INLINE void waitForGfdComplete(pcclGinProxyGpuCtx_t* proxyCtx, uint32_t pe, uint32_t nextGfdIdx, hggc::memory_order ord, uint32_t* abortFlag) {
-  using pccl::utility::loadConst;
-  using pccl::utility::rollingLessEq;
-  using pccl::utility::testAbort;
-  hggc::atomic_ref<uint32_t, hggc::thread_scope_system> ci(loadConst(&proxyCtx->cis)[pe]);
+PCCL_DEVICE_INLINE uint32_t* queueIndex(pcclGinProxyGpuCtx_t* ctx, pcclGinProxyIndex kind, int peer) {
+  return pccl::utility::loadConst(&ctx->pis) + kind * pccl::utility::loadConst(&ctx->nranks) + peer;
+}
+
+PCCL_DEVICE_INLINE uint64_t* signalMode(pcclGinProxyGpuCtx_t* ctx) {
+  return reinterpret_cast<uint64_t*>(queueIndex(ctx, pcclGinProxyIndexCount, 0));
+}
+
+PCCL_DEVICE_INLINE uint64_t* signalOffsets(pcclGinProxyGpuCtx_t* ctx) {
+  return signalMode(ctx) + 1;
+}
+
+template <bool Timed>
+PCCL_DEVICE_INLINE pcclResult_t waitForGfdComplete(pcclGinProxyGpuCtx_t* proxyCtx, uint32_t pe,
+                                                  uint32_t nextGfdIdx, hggc::memory_order ord, uint32_t* abortFlag,
+                                                  uint64_t start, uint64_t timeoutCycles) {
+  hggc::atomic_ref<uint32_t, hggc::thread_scope_system> ci(pccl::utility::loadConst(&proxyCtx->cis)[pe]);
   uint32_t steps = 0;
-  // The PI and CI can keep moving because of concurrent threads posting GFDs to this queue, and the CPU consuming them.
-  // Therefore, to prevent overflow issues in the while statement, we need to use a special comparison function.
 #pragma unroll 1
-  while (!rollingLessEq<uint32_t>(nextGfdIdx, ci.load(ord)) && !testAbort(abortFlag, steps)) continue;
+  while (!pccl::utility::rollingLessEq<uint32_t>(nextGfdIdx, ci.load(ord))) {
+    if (Timed && clock64() - start >= timeoutCycles) return pcclTimeout;
+    // Let the caller suppress follow-up flushes and visibility updates on abort.
+    if (pccl::utility::testAbort(abortFlag, steps)) return pcclInProgress;
+  }
+  return pcclSuccess;
 }
 
-PCCL_DEVICE_INLINE void flush(pcclGinProxyGpuCtx_t* proxyCtx, uint32_t pe, hggc::memory_order ord, uint32_t* abortFlag) {
-  using pccl::utility::loadConst;
-  hggc::atomic_ref<uint32_t, hggc::thread_scope_system> pi(loadConst(&proxyCtx->pis)[pe]);
-  hggc::atomic_ref<uint32_t, hggc::thread_scope_system> ci(loadConst(&proxyCtx->cis)[pe]);
-  uint32_t p = pi.load(hggc::memory_order_relaxed);
-  pccl::gin::proxy::waitForGfdComplete(proxyCtx, pe, p, ord, abortFlag);
-}
-
-template <typename Coop>
-PCCL_DEVICE_INLINE void postGfd(Coop coop, pcclGinProxyGpuCtx_t* proxyCtx, pcclGinProxyGfd_t* gfd,
-                                uint32_t pe, uint32_t* gfdIdx = nullptr) {
+template <typename Coop, bool Timed = false>
+PCCL_DEVICE_INLINE pcclResult_t postGfd(Coop coop, pcclGinProxyGpuCtx_t* proxyCtx, pcclGinProxyGfdShort_t* gfd,
+                                       uint32_t pe, bool extended, uint32_t* flushIdx = nullptr, bool isGet = false,
+                                       uint32_t* abortFlag = nullptr, uint64_t start = 0, uint64_t timeoutCycles = 0) {
   using pccl::utility::loadConst;
   hggc::atomic_ref<uint32_t, hggc::thread_scope_system> pi(loadConst(&proxyCtx->pis)[pe]);
   hggc::atomic_ref<uint32_t, hggc::thread_scope_system> ci(loadConst(&proxyCtx->cis)[pe]);
   pcclGinProxyGfd_t* q = &loadConst(&proxyCtx->queues)[pe * proxyCtx->queueSize];
   uint32_t queueSize = loadConst(&proxyCtx->queueSize);
   if (coop.thread_rank() == 0) {
-    // claim a slot in the gfd queue
-    uint32_t idx = pi.fetch_add(1, hggc::memory_order_relaxed);
-    if (gfdIdx != nullptr) {
-      *gfdIdx = idx;
+    uint32_t idx;
+    if (flushIdx) {
+      // A flush issued by wait must be cancellable while the local queue is
+      // full. Reserve only with a free slot, so timeout cannot leave a hole.
+      uint32_t steps = 0;
+      for (;;) {
+        idx = pi.load(hggc::memory_order_relaxed);
+        if (idx - ci.load(hggc::memory_order_acquire) < queueSize &&
+            pi.compare_exchange_strong(idx, idx + 1, hggc::memory_order_relaxed, hggc::memory_order_relaxed)) break;
+        if (Timed && clock64() - start >= timeoutCycles) return pcclTimeout;
+        if (pccl::utility::testAbort(abortFlag, steps)) return pcclInProgress;
+      }
+      *flushIdx = idx;
+    } else {
+      idx = pi.fetch_add(1, hggc::memory_order_relaxed);
+      if (extended) {
+        hggc::atomic_ref<uint32_t, hggc::thread_scope_device> cachedCi(*queueIndex(proxyCtx, pcclGinProxyCachedCi, pe));
+        uint32_t consumed = cachedCi.load(hggc::memory_order_acquire);
+        if (queueSize <= idx - consumed) {
+          do {
+            consumed = ci.load(hggc::memory_order_acquire);
+          } while (queueSize <= idx - consumed);
+          cachedCi.store(consumed, hggc::memory_order_release);
+        }
+      } else {
+        while (queueSize <= idx - ci.load(hggc::memory_order_acquire)) {}
+      }
     }
-    // wait for credits
-    while (queueSize <= idx - ci.load(hggc::memory_order_relaxed)) {
+    if (!extended) {
+      gfd->qword[pcclGinProxyGfdHeader].header.version = 1;
+      // Legacy progress threads wait for 16 valid qwords at the original stride.
+      uint4 valid = {1, 0, 1, 0};
+#pragma unroll
+      for (int i = sizeof(*gfd) / sizeof(uint4); i < sizeof(*q) / sizeof(uint4); ++i) {
+        __stwt((uint4*)&q[idx & (queueSize - 1)] + i, valid);
+      }
     }
     idx &= queueSize - 1;
 // 16 byte stores with the write-through cache hint
 #pragma unroll
-    for (uint8_t i = 0; i < sizeof(pcclGinProxyGfd_t) / sizeof(uint4); i++) {
+    for (uint8_t i = 0; i < sizeof(pcclGinProxyGfdShort_t) / sizeof(uint4); i++) {
       __stwt((uint4*)&q[idx] + i, ((uint4*)gfd)[i]);
     }
+    if (isGet && extended) {
+      hggc::atomic_ref<uint32_t, hggc::thread_scope_device> issued(*queueIndex(proxyCtx, pcclGinProxyIssuedGet, pe));
+      issued.fetch_add(1, hggc::memory_order_release);
+    }
   }
+  return pcclSuccess;
 }
 
 template <typename T>
 // Descriptor must be at least GWQ_GFD_SIZE bytes and it should be aligned
 // Assumes little-endian, which is okay.
-__device__ __forceinline__ void buildGfd(pcclGinProxyGfd_t* gfd, pcclGinProxyOp_t op, T srcVal,
+__device__ __forceinline__ void buildGfd(pcclGinProxyGfdShort_t* gfd, pcclGinProxyOp_t op, T srcVal,
                                          bool hasInline, size_t srcOff, pcclGinWindow_t srcHandle,
                                          size_t dstOff, pcclGinWindow_t dstHandle, size_t size,
                                          pcclGinCounter_t counterId, pcclGinSignal_t signalId,
                                          uint64_t signalVal, pcclGinWindow_t signalWindow,
                                          size_t signalOff) {
 
-  for (int i = 0; i < pcclGinProxyGfdQwords; i++) {
-    gfd->qword[i].flag.v = 1;
+  for (int i = 0; i < pcclGinProxyGfdShortQwords; i++) {
+    gfd->qword[i].raw = 1;
   }
 
   gfd->qword[pcclGinProxyGfdHeader].header.version = (uint64_t)PCCL_GIN_PROXY_GFD_VERSION;
@@ -178,10 +221,10 @@ __device__ __forceinline__ void constructProxyOp(pcclGinProxyOp_t& op, bool isGe
 }
 
 template <typename Coop>
-PCCL_DEVICE_INLINE void get(Coop coop, pcclGinProxyGpuCtx_t* proxyCtx,
+PCCL_DEVICE_INLINE void get(Coop coop, pcclGinProxyGpuCtx_t* proxyCtx, bool extended,
                             int peer, pcclGinWindow_t remoteWnd, size_t remoteOff,
                             pcclGinWindow_t localWnd, size_t localOff, size_t bytes,
-                            pcclGinProxyGfd_t* desc) {
+                            pcclGinProxyGfdShort_t* desc) {
   using pccl::gin::proxy::DataChunkSize;
   while (bytes > 0) {
     size_t sendSize = min(bytes, DataChunkSize);
@@ -190,7 +233,7 @@ PCCL_DEVICE_INLINE void get(Coop coop, pcclGinProxyGpuCtx_t* proxyCtx,
     pccl::gin::proxy::buildGfd(desc, op, /*srcVal*/0, /*hasInline*/false, remoteOff, remoteWnd,
                                localOff, localWnd, sendSize, /*counterId*/0, /*signalId*/0,
                                /*signalVal*/0, nullptr, 0);
-    pccl::gin::proxy::postGfd<Coop>(coop, proxyCtx, desc, peer);
+    pccl::gin::proxy::postGfd<Coop>(coop, proxyCtx, desc, peer, extended, nullptr, true);
     bytes -= sendSize;
     remoteOff += sendSize;
     localOff += sendSize;
@@ -198,7 +241,7 @@ PCCL_DEVICE_INLINE void get(Coop coop, pcclGinProxyGpuCtx_t* proxyCtx,
 }
 
 template <typename Coop, typename T>
-PCCL_DEVICE_INLINE void put(Coop coop, pcclGinProxyGfd_t* gfd, pcclGinProxyGpuCtx_t* proxyCtx,
+PCCL_DEVICE_INLINE void put(Coop coop, pcclGinProxyGfdShort_t* gfd, pcclGinProxyGpuCtx_t* proxyCtx, bool extended,
                             int peer, pcclGinWindow_t dstWnd, size_t dstOff, T srcVal,
                             bool hasInline, pcclGinWindow_t srcWnd, size_t srcOff, size_t bytes,
                             pcclGinSignalDescriptor signal, pcclGinSignalOp_t signalOp,
@@ -215,7 +258,7 @@ PCCL_DEVICE_INLINE void put(Coop coop, pcclGinProxyGfd_t* gfd, pcclGinProxyGpuCt
     pccl::gin::proxy::buildGfd(gfd, op, /*srcVal*/0, /*hasInline*/false, srcOff, srcWnd,
                                dstOff, dstWnd, DataChunkSize, /*counterId*/0, /*signalId*/0,
                                /*signalVal*/0, nullptr, 0);
-    pccl::gin::proxy::postGfd<Coop>(coop, proxyCtx, gfd, peer);
+    pccl::gin::proxy::postGfd<Coop>(coop, proxyCtx, gfd, peer, extended);
     bytes -= DataChunkSize;
     srcOff += DataChunkSize;
     dstOff += DataChunkSize;
@@ -244,7 +287,7 @@ PCCL_DEVICE_INLINE void put(Coop coop, pcclGinProxyGfd_t* gfd, pcclGinProxyGpuCt
     constructProxyOp(op, /*isGet*/false, /*isFlush*/false, hasInline, putSignalType, signalOp, hasCounter);
     pccl::gin::proxy::buildGfd(gfd, op, srcVal, hasInline, srcOff, srcWnd, dstOff, dstWnd, bytes,
                               hasCounter ? counterId : 0, putSignalId, putSignalVal, nullptr, 0);
-    pccl::gin::proxy::postGfd<Coop>(coop, proxyCtx, gfd, peer);
+    pccl::gin::proxy::postGfd<Coop>(coop, proxyCtx, gfd, peer, extended);
   }
 
   // Handle additional GFD for VA signals.
@@ -253,7 +296,7 @@ PCCL_DEVICE_INLINE void put(Coop coop, pcclGinProxyGfd_t* gfd, pcclGinProxyGpuCt
     constructProxyOp(op, /*isGet*/false, /*isFlush*/false, /*hasInline*/false, PCCL_GIN_SIGNAL_TYPE_VA, signalOp, /*hasCounter*/false);
     pccl::gin::proxy::buildGfd(gfd, op, /*srcVal*/0, /*hasInline*/false, 0, nullptr,
                                0, nullptr, 0, 0, 0, signalVal, signal.vaSignal.signalWindow, signal.vaSignal.signalOffset);
-    pccl::gin::proxy::postGfd<Coop>(coop, proxyCtx, gfd, peer);
+    pccl::gin::proxy::postGfd<Coop>(coop, proxyCtx, gfd, peer, extended);
   }
 }
 }  // namespace proxy
@@ -267,10 +310,10 @@ struct pcclGinApi_Get<PCCL_NET_DEVICE_GIN_PROXY> {
                                       pcclGinWindow_t localWin, size_t localOff, size_t bytes,
                                       bool hasDescriptor, pcclGinDescriptorSmem* descriptor,
                                       uint32_t optFlags) {
-    pcclGinProxyGfd_t tmpDesc;
-    pcclGinProxyGfd_t* desc = hasDescriptor ? (pcclGinProxyGfd_t*)descriptor : &tmpDesc;
+    pcclGinProxyGfdShort_t tmpDesc;
+    pcclGinProxyGfdShort_t* desc = hasDescriptor ? (pcclGinProxyGfdShort_t*)descriptor : &tmpDesc;
     pcclGinProxyGpuCtx_t* proxyCtx = &((pcclGinProxyGpuCtx_t*)ctx.handle)[ctx.contextId];
-    pccl::gin::proxy::get<Coop>(coop, proxyCtx, peer, remoteWin, remoteOff, localWin, localOff, bytes,desc);
+    pccl::gin::proxy::get<Coop>(coop, proxyCtx, ctx.ginExtendedContext, peer, remoteWin, remoteOff, localWin, localOff, bytes, desc);
   }
 };
 
@@ -282,27 +325,50 @@ struct pcclGinApi_FlushAsync<PCCL_NET_DEVICE_GIN_PROXY> {
     req->peer = peer;
     pcclGinProxyGpuCtx_t* proxyCtx = &((pcclGinProxyGpuCtx_t*)ctx.handle)[ctx.contextId];
     hggc::atomic_ref<uint32_t, hggc::thread_scope_system> pi(loadConst(&proxyCtx->pis)[peer]);
+    // Snapshot the GET count before the producer frontier to include all
+    // commands whose visibility we will claim on completion.
+    if (ctx.ginExtendedContext) {
+      hggc::atomic_ref<uint32_t, hggc::thread_scope_device> issued(
+          *pccl::gin::proxy::queueIndex(proxyCtx, pcclGinProxyIssuedGet, peer));
+      req->issuedGets = issued.load(hggc::memory_order_acquire);
+    }
     req->nextGfdIdx = pi.load(hggc::memory_order_relaxed);
   }
 };
 template <>
 struct pcclGinApi_Wait<PCCL_NET_DEVICE_GIN_PROXY> {
-  PCCL_DEVICE_INLINE static void call(pcclGinCtx ctx, pcclGinRequest_t& request, bool hasDescriptor,
-                                      pcclGinDescriptorSmem* descriptor, hggc::memory_order ord, uint32_t* abortFlag) {
-    pcclGinCpuProxyRequest& req = reinterpret_cast<pcclGinCpuProxyRequest&>(request);
-    pcclGinProxyGpuCtx_t* proxyCtx = &((pcclGinProxyGpuCtx_t*)ctx.handle)[ctx.contextId];
-    pccl::gin::proxy::waitForGfdComplete(proxyCtx, req.peer, req.nextGfdIdx, hggc::memory_order_relaxed, abortFlag);
+  template <bool Timed>
+  PCCL_DEVICE_INLINE static pcclResult_t wait(pcclGinCtx ctx, pcclGinRequest_t& request, hggc::memory_order ord,
+                                              uint32_t* abortFlag, uint64_t start, uint64_t timeoutCycles) {
+    using namespace pccl::gin::proxy;
+    auto& req = reinterpret_cast<pcclGinCpuProxyRequest&>(request);
+    auto* proxyCtx = &static_cast<pcclGinProxyGpuCtx_t*>(ctx.handle)[ctx.contextId];
+    pcclResult_t ret = waitForGfdComplete<Timed>(proxyCtx, req.peer, req.nextGfdIdx, ord, abortFlag, start, timeoutCycles);
+    if (ret != pcclSuccess) return ret == pcclInProgress ? pcclSuccess : ret;
+    using Index = hggc::atomic_ref<uint32_t, hggc::thread_scope_device>;
+    uint32_t* visible = ctx.ginExtendedContext ? queueIndex(proxyCtx, pcclGinProxyVisibleGet, req.peer) : nullptr;
+    if (!visible || pccl::utility::rollingLessThan<uint32_t>(Index(*visible).load(hggc::memory_order_acquire), req.issuedGets)) {
+      pcclGinProxyGfdShort_t desc;
+      uint32_t flushGfdIdx;
+      buildGfd(&desc, pcclGinProxyOpFlush, 0, false, 0, nullptr, 0, nullptr, 0, 0, 0, 0, nullptr, 0);
+      ret = postGfd<pcclCoopThread, Timed>(pcclCoopThread(), proxyCtx, &desc, ctx.rank, ctx.ginExtendedContext,
+                                          &flushGfdIdx, false, abortFlag, start, timeoutCycles);
+      if (ret != pcclSuccess) return ret == pcclInProgress ? pcclSuccess : ret;
+      ret = waitForGfdComplete<Timed>(proxyCtx, ctx.rank, flushGfdIdx + 1, ord, abortFlag, start, timeoutCycles);
+      if (visible && ret == pcclSuccess) Index(*visible).store(req.issuedGets, hggc::memory_order_release);
+    }
+    return ret == pcclInProgress ? pcclSuccess : ret;
+  }
 
-    // Ensure gets are visible by issuing a local flush
-    pcclGinProxyGfd_t tmpGfd;
-    pcclGinProxyGfd_t* desc = hasDescriptor ? (pcclGinProxyGfd_t*)descriptor : &tmpGfd;
-    pcclGinProxyOp_t op;
-    uint32_t flushGfdIdx;
-    pccl::gin::proxy::constructProxyOp(op, /*isGet*/false, /*isFlush*/true, /*hasInline*/false, PCCL_GIN_SIGNAL_TYPE_NONE, pcclGinSignalInc, /*hasCounter*/false);
-    pccl::gin::proxy::buildGfd(desc, op, /*srcVal*/0, /*hasInline*/false, 0, nullptr,
-                               0, nullptr, 0, 0, 0, 0, nullptr, 0);
-    pccl::gin::proxy::postGfd(pcclCoopThread(), proxyCtx, desc, ctx.rank, &flushGfdIdx);
-    pccl::gin::proxy::waitForGfdComplete(proxyCtx, ctx.rank, flushGfdIdx + 1, ord, abortFlag);
+  PCCL_DEVICE_INLINE static void call(pcclGinCtx ctx, pcclGinRequest_t& request, bool,
+                                      pcclGinDescriptorSmem*, hggc::memory_order ord, uint32_t* abortFlag) {
+    (void)wait<false>(ctx, request, ord, abortFlag, 0, 0);
+  }
+
+  PCCL_DEVICE_INLINE static pcclResult_t call(pcclGinCtx ctx, pcclGinRequest_t& request, bool,
+                                              pcclGinDescriptorSmem*, hggc::memory_order ord,
+                                              uint32_t* abortFlag, uint64_t timeoutCycles) {
+    return wait<true>(ctx, request, ord, abortFlag, clock64(), timeoutCycles);
   }
 };
 
@@ -326,10 +392,10 @@ struct pcclGinApi_ResetCounter<PCCL_NET_DEVICE_GIN_PROXY> {
 
 template <>
 struct pcclGinApi_GetSignalPtr<PCCL_NET_DEVICE_GIN_PROXY> {
-  PCCL_DEVICE_INLINE static uint64_t* call(pcclGinCtx ctx, pcclGinSignal_t signalId) {
+  PCCL_DEVICE_INLINE static pcclGinOffsetPtr call(pcclGinCtx ctx, pcclGinSignal_t signalId) {
     pcclGinProxyGpuCtx_t* proxyCtx = &((pcclGinProxyGpuCtx_t*)ctx.handle)[ctx.contextId];
     uint64_t* signal = pccl::utility::loadConst(&proxyCtx->signals) + signalId;
-    return signal;
+    return {signal, ctx.ginExtendedContext ? pccl::gin::proxy::signalOffsets(proxyCtx)[signalId] : 0};
   }
 };
 
@@ -338,24 +404,49 @@ struct pcclGinApi_ResetSignal<PCCL_NET_DEVICE_GIN_PROXY> {
   PCCL_DEVICE_INLINE static void call(pcclGinCtx ctx, pcclGinSignalDescriptor signal) {
     pcclGinProxyGpuCtx_t* proxyCtx = &((pcclGinProxyGpuCtx_t*)ctx.handle)[ctx.contextId];
     if (signal.type == PCCL_GIN_SIGNAL_TYPE_VA) {
-      uint64_t* signalPtr = (uint64_t*)pcclGetLocalPointer(signal.vaSignal.pcclWindow, signal.vaSignal.signalOffset);
+      auto window = signal.vaSignal.pcclWindow;
+      size_t offset = signal.vaSignal.signalOffset - 4096 * size_t(pccl::utility::loadConst(&window->ginOffset4K));
+      uint64_t* signalPtr = (uint64_t*)pcclGetLocalPointer(window, offset);
       *signalPtr = 0;
     } else {
-      pccl::utility::loadConst(&proxyCtx->signals)[signal.indexedSignal.signalId] = 0;
+      auto id = signal.indexedSignal.signalId;
+      uint64_t* ptr = pccl::utility::loadConst(&proxyCtx->signals) + id;
+      if (ctx.ginExtendedContext && pccl::utility::loadConst(pccl::gin::proxy::signalMode(proxyCtx))) {
+        pccl::gin::proxy::signalOffsets(proxyCtx)[id] = hggc::atomic_ref<uint64_t>{*ptr}.load(hggc::memory_order_relaxed);
+      } else {
+        *ptr = 0;
+      }
     }
   }
 };
 
 template <>
 struct pcclGinApi_Flush<PCCL_NET_DEVICE_GIN_PROXY> {
+  template <bool Timed, typename Coop>
+  PCCL_DEVICE_INLINE static pcclResult_t flush(pcclGinCtx ctx, Coop coop, hggc::memory_order ord,
+                                               uint32_t* abortFlag, uint64_t timeoutCycles) {
+    uint64_t start = Timed ? clock64() : 0;
+#pragma unroll 1
+    for (int i = coop.thread_rank(); i < ctx.peerCount(); i += coop.size()) {
+      int pe = ctx.peerAt(i);
+      pcclGinRequest_t request;
+      pcclGinApi_FlushAsync<PCCL_NET_DEVICE_GIN_PROXY>::call(ctx, pe, &request, pcclGinOptFlagsDefault);
+      pcclResult_t ret = pcclGinApi_Wait<PCCL_NET_DEVICE_GIN_PROXY>::wait<Timed>(
+          ctx, request, ord, abortFlag, start, timeoutCycles);
+      if (ret != pcclSuccess) return ret;
+    }
+    return pcclSuccess;
+  }
+
   template <typename Coop>
   PCCL_DEVICE_INLINE static void call(pcclGinCtx ctx, Coop coop, hggc::memory_order ord, uint32_t* abortFlag) {
-    pcclGinProxyGpuCtx_t* proxyCtx = &((pcclGinProxyGpuCtx_t*)ctx.handle)[ctx.contextId];
-    // wait for all GFDs to be completed
-#pragma unroll 1
-    for (int pe = coop.thread_rank(); pe < ctx.nRanks; pe += coop.size()) {
-      pccl::gin::proxy::flush(proxyCtx, pe, ord, abortFlag);
-    }
+    (void)flush<false>(ctx, coop, ord, abortFlag, 0);
+  }
+
+  template <typename Coop>
+  PCCL_DEVICE_INLINE static pcclResult_t call(pcclGinCtx ctx, Coop coop, hggc::memory_order ord,
+                                              uint32_t* abortFlag, uint64_t timeoutCycles) {
+    return flush<true>(ctx, coop, ord, abortFlag, timeoutCycles);
   }
 };
 
@@ -371,10 +462,10 @@ struct pcclGinApi_Put<PCCL_NET_DEVICE_GIN_PROXY> {
                                       pcclGinDescriptorSmem* descriptor,
                                       hggc::thread_scope required, hggc::thread_scope given,
                                       uint32_t optFlags = pcclGinOptFlagsDefault) {
-    pcclGinProxyGfd_t tmpDesc;
-    pcclGinProxyGfd_t* desc = hasDescriptor ? (pcclGinProxyGfd_t*)descriptor : &tmpDesc;
+    pcclGinProxyGfdShort_t tmpDesc;
+    pcclGinProxyGfdShort_t* desc = hasDescriptor ? (pcclGinProxyGfdShort_t*)descriptor : &tmpDesc;
     pcclGinProxyGpuCtx_t* proxyCtx = &((pcclGinProxyGpuCtx_t*)ctx.handle)[ctx.contextId];
-    pccl::gin::proxy::put<Coop, uint64_t>(coop, desc, proxyCtx, peer, dstWin, dstOff, 0, false,
+    pccl::gin::proxy::put<Coop, uint64_t>(coop, desc, proxyCtx, ctx.ginExtendedContext, peer, dstWin, dstOff, 0, false,
                                           srcWin, srcOff, bytes, signal, signalOp, signalOpArg,
                                           hasCounter, counterId, required, given);
   }
@@ -390,10 +481,10 @@ struct pcclGinApi_PutValue<PCCL_NET_DEVICE_GIN_PROXY> {
                                       pcclGinDescriptorSmem* descriptor,
                                       hggc::thread_scope required, hggc::thread_scope given,
                                       uint32_t optFlags = pcclGinOptFlagsDefault) {
-    pcclGinProxyGfd_t tmpDesc;
-    pcclGinProxyGfd_t* desc = hasDescriptor ? (pcclGinProxyGfd_t*)descriptor : &tmpDesc;
+    pcclGinProxyGfdShort_t tmpDesc;
+    pcclGinProxyGfdShort_t* desc = hasDescriptor ? (pcclGinProxyGfdShort_t*)descriptor : &tmpDesc;
     pcclGinProxyGpuCtx_t* proxyCtx = &((pcclGinProxyGpuCtx_t*)ctx.handle)[ctx.contextId];
-    pccl::gin::proxy::put<Coop, T>(coop, desc, proxyCtx, peer, dstWin,
+    pccl::gin::proxy::put<Coop, T>(coop, desc, proxyCtx, ctx.ginExtendedContext, peer, dstWin,
                                    dstOff, srcVal, true, nullptr, 0, sizeof(T), signal,
                                    signalOp, signalOpArg, false, 0, required, given);
   }

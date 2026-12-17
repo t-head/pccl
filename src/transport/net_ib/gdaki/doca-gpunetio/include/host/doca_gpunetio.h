@@ -396,7 +396,7 @@ doca_error_t doca_gpu_verbs_query_last_error(struct doca_gpu_verbs_qp *qp,
  * @param [in] gpu_dev
  * DOCA GPUNetIO handler.
  * @param [in] qps
- * QPs to export
+ * QPs to export. Null entries preserve the corresponding unused rank slots.
  * @param [in] num_qps
  * Number of QPs to export
  * @param [out] out_qp_gpus
@@ -418,7 +418,7 @@ doca_error_t doca_gpu_verbs_export_multi_qps_dev(struct doca_gpu *gpu_dev,
  * @param [in] gpu_dev
  * DOCA GPUNetIO handler.
  * @param [in] qps
- * QPs to unexport
+ * QPs to unexport, with the same null entries as the exported array.
  * @param [in] num_qps
  * Number of QPs to unexport
  * @param [in] qp_gpus

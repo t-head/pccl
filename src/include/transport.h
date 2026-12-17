@@ -56,7 +56,9 @@ struct ncclPeerInfo {
   hgmlGpuFabricInfoV_t fabricInfo;
   int cuMemSupport;
   int version;
-  ncclGinType_t supportedGinType;
+  uint64_t supportedGinTypes;
+  uint64_t ginStrongSignals;
+  uint64_t ginVaSignals;
   bool crossNicSupport;
   bool cuMemGdrSupport;
   bool rmaPlatformSupport;

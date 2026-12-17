@@ -7,6 +7,7 @@
  *************************************************************************/
 
 #include "net.h"
+#include "gin.h"
 #include "comm.h"
 #include "transport.h"
 #include "param.h"
@@ -17,6 +18,7 @@
 #include <strings.h>
 // #include <errno.h>
 #include <dlfcn.h>
+#include <link.h>
 //#include <sys/types.h>
 //#include <sys/stat.h>
 //#include <unistd.h>
@@ -126,6 +128,19 @@ enum {
 };
 
 static int netPluginStatus = netPluginLoadReady;
+
+// GIN owns a separate loader reference, independent of the NET communicator
+// count. Reopen only the library actually selected by the NET loader.
+void* ncclGinOpenNetPlugin() {
+  void* handle = nullptr;
+  pthread_mutex_lock(&netPluginLock);
+  struct link_map* map = nullptr;
+  if (netPluginLib && dlinfo(netPluginLib, RTLD_DI_LINKMAP, &map) == 0 && map && map->l_name) {
+    handle = dlopen(map->l_name, RTLD_NOW | RTLD_LOCAL | RTLD_NOLOAD);
+  }
+  pthread_mutex_unlock(&netPluginLock);
+  return handle;
+}
 
 PCCL_PARAM(NetPluginEnable, "NET_PLUGIN_ENABLE", 1);
 

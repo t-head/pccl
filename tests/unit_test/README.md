@@ -8,6 +8,7 @@ This directory contains unit tests for PCCL (PPU Collective Communication Librar
 - **Send/Recv Tests** (`sendRecvPcclUnitTest`): Test point-to-point communication with pcclSend/pcclRecv, supporting both single-thread and multi-threaded execution modes.
 - **HGGC Graph Tests** (`hggcGraphUnitTest`): Validate HGGC graph integration with PCCL collective operations, including graph capture, task composition, and event-based synchronization.
 - **Communicator Abort Tests** (`pcclCommAbortTest`): Test communicator lifecycle with abort functionality at different execution stages and memory leak detection.
+- **GIN Test** (`pcclGinTest`) verifies a shared GIN window with GDAKI and Proxy.
 - **Communicator Shrink Tests** (`pcclCommShrinkTest`): Test selective rank exclusion and communicator resizing with configurable resource sharing.
 - **Communicator Grow Tests** (`pcclCommGrowTest`): Verify `pcclCommGetUniqueId()`, communicator growth, and communication after parent destruction.
 - **Communicator Revoke Tests** (`pcclCommRevokeTest`): Verify revocation of idle or active communicators and recovery through shrink.
@@ -240,6 +241,18 @@ Type `./build/pcclCommMemManagerTest --help` to query all help information.
   - `-i,--iters=<INTEGER>` default `10`
 - number of leading cycles whose tables are printed; `0` disables them, values above `--iters` are capped
   - `-p,--print-cycles=<INTEGER>` default `1`
+
+### PCCL GIN Test
+
+Build with `MPI=1` and run with two ranks. Each rank uses its node-local MPI rank as the device index.
+The test skips environments without full GDAKI and Proxy connectivity.
+The test registers one window, checks that asymmetric peer lists fail on both ranks, then retries with a
+reciprocal peer list that excludes the local rank. It verifies the payload on the last context of each backend.
+When the headers provide `PCCL_WIN_GIN_ONLY`, the test also uses that registration mode.
+
+```bash
+PCCL_GIN_NCONNECTIONS=2 PCCL_GIN_PROXY_NTHREADS=2 mpirun -np 2 ./build/pcclGinTest
+```
 
 ### PCCL Communicator Grow Test
 

@@ -50,6 +50,7 @@ enum pcclGinOptFlags {
 enum pcclGinResourceSharingMode : uint8_t {
   PCCL_GIN_RESOURCE_SHARING_GPU = 0,
   PCCL_GIN_RESOURCE_SHARING_CTA = 1,
+  PCCL_GIN_RESOURCE_SHARING_THREAD = 2,
 };
 
 struct pcclGinCtx {
@@ -60,7 +61,24 @@ struct pcclGinCtx {
   void* handle;
   int contextId;
   uint8_t resourceSharingMode;
+  bool ginExtendedContext;
   uint32_t* abortFlag;
+  int const* peerArray;
+  int peerArrayCount;
+  int peerStride;
+
+#if PCCL_CHECK_HGGCCC
+  // A context may only have queues for a subset of [0, nRanks). This
+  // enumeration is for flush, never for renumbering a put or get target.
+  PCCL_DEVICE_INLINE int peerCount() const {
+    if (peerArrayCount != 0) return peerArrayCount < 0 ? 0 : peerArrayCount;
+    return peerStride <= 1 ? nRanks : nRanks / peerStride;
+  }
+  PCCL_DEVICE_INLINE int peerAt(int i) const {
+    if (peerArray) return peerArray[i];
+    return peerStride <= 1 ? i : rank % peerStride + i * peerStride;
+  }
+#endif
 };
 
 template <unsigned backendMask>
@@ -76,8 +94,14 @@ enum pcclGinSignalType {
   PCCL_GIN_SIGNAL_TYPE_INDEXED,
 };
 
+struct pcclGinOffsetPtr {
+  uint64_t* ptr;
+  uint64_t offset;
+};
+
 struct pcclGinSignalDescriptor {
   pcclGinSignalType type;
+  bool isStrong;
   union {
     struct {
       pcclGinWindow_t signalWindow;
@@ -96,6 +120,8 @@ template <pcclNetDeviceType backend>
 struct pcclGinApi_Wait {
   PCCL_DEVICE_INLINE static void call(pcclGinCtx, pcclGinRequest_t& outRequest, bool hasDescriptor,
                                       pcclGinDescriptorSmem* descriptor, hggc::memory_order ord, uint32_t* abortFlag);
+  PCCL_DEVICE_INLINE static pcclResult_t call(pcclGinCtx, pcclGinRequest_t&, bool, pcclGinDescriptorSmem*,
+                                              hggc::memory_order, uint32_t* abortFlag, uint64_t timeoutCycles);
 };
 
 template <pcclNetDeviceType backend>
@@ -140,12 +166,12 @@ struct pcclGinApi_PutValue {
 
 template <pcclNetDeviceType backend>
 struct pcclGinApi_GetSignalPtr {
-  PCCL_DEVICE_INLINE static uint64_t* call(pcclGinCtx, int peer, pcclGinSignal_t signalId);
+  PCCL_DEVICE_INLINE static pcclGinOffsetPtr call(pcclGinCtx, pcclGinSignal_t signalId);
 };
 
 template <pcclNetDeviceType backend>
 struct pcclGinApi_GetCounterPtr {
-  PCCL_DEVICE_INLINE static uint64_t* call(pcclGinCtx, int peer, pcclGinCounter_t counterId);
+  PCCL_DEVICE_INLINE static uint64_t* call(pcclGinCtx, pcclGinCounter_t counterId);
 };
 
 template <pcclNetDeviceType backend>
@@ -162,6 +188,9 @@ template <pcclNetDeviceType backend>
 struct pcclGinApi_Flush {
   template <typename Coop>
   PCCL_DEVICE_INLINE static void call(pcclGinCtx, Coop, hggc::memory_order ord, uint32_t* abortFlag);
+  template <typename Coop>
+  PCCL_DEVICE_INLINE static pcclResult_t call(pcclGinCtx, Coop, hggc::memory_order, uint32_t* abortFlag,
+                                              uint64_t timeoutCycles);
 };
 
 template <template <pcclNetDeviceType> class ApiFn, typename... Arg>
