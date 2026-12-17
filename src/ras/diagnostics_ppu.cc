@@ -17,6 +17,7 @@
 #include "cudawrap.h"
 #include "diagnostics_checks.h"
 #include "diagnostics_checks_common.h"
+#include "graph/xml.h"
 #include "nvmlwrap.h"
 
 // *************************************************************************
@@ -395,4 +396,186 @@ ncclResult_t rasDiagnosticsHggcRuntimeVersionSummarize(
   return rasDiagnosticsVersionSummarize(reporter, data, nData, "HGGC internal runtime version",
                                       sizeof(struct rasDiagnosticsHggcDriverVersionData),
                                       rasDiagnosticsHggcRuntimeVersionFormat);
+}
+
+// *************************************************************************
+// Per-ICNLink presence, operational state and speed check.
+// *************************************************************************
+extern int pcclGetFieldIdFromLinkId(int link);
+
+struct rasDiagnosticsIcnData {
+  uint8_t nLinks;
+  uint8_t nInactive;
+  uint32_t minSpeedMBps;
+  uint32_t maxSpeedMBps;
+};
+
+static ncclResult_t rasDiagnosticsIcnFillLocalData(const struct rasDiagnosticsCommSnapshot* comm, void* checkData) {
+  struct rasDiagnosticsIcnData* icnData = (struct rasDiagnosticsIcnData*)checkData;
+  hgmlFieldValue_t linkCount = {};
+  unsigned int nUnreadable = 0;
+  hgmlDevice_t device;
+
+  *icnData = {};
+
+  if (comm->hgmlDev >= 0 && comm->hgmlDev < pcclHgmlDeviceCount &&
+      pcclHgmlDeviceGetHandleByIndex((unsigned int)comm->hgmlDev, &device) == ncclSuccess) {
+    linkCount.fieldId = HGML_FI_DEV_ICNLINK_LINK_COUNT;
+    // Only check links covered by the topology speed field mapping.
+    if (pcclHgmlDeviceGetFieldValues(device, 1, &linkCount) == ncclSuccess && linkCount.hgmlReturn == HGML_SUCCESS)
+      icnData->nLinks = (uint8_t)std::min<unsigned int>(linkCount.value.uiVal, MAX_ICNLINK_SUBS);
+
+    for (unsigned int link = 0; link < icnData->nLinks; link++) {
+      hgmlEnableState_t state = HGML_FEATURE_DISABLED;
+      unsigned int speedMBps = 0;
+
+      // A link counts as up only where HGML confirms it enabled at a known, nonzero speed.
+      if (pcclHgmlDeviceGetIcnLinkState(device, link, &state) != ncclSuccess) {
+        nUnreadable++;
+      } else if (state == HGML_FEATURE_ENABLED) {
+        hgmlFieldValue_t speed = {};
+        speed.fieldId = pcclGetFieldIdFromLinkId(link);
+        speed.scopeId = link;
+        if (pcclHgmlDeviceGetFieldValues(device, 1, &speed) == ncclSuccess && speed.hgmlReturn == HGML_SUCCESS)
+          speedMBps = speed.value.uiVal;
+      }
+
+      if (speedMBps == 0) {
+        icnData->nInactive++;
+        continue;
+      }
+      if (icnData->minSpeedMBps == 0 || speedMBps < icnData->minSpeedMBps) icnData->minSpeedMBps = speedMBps;
+      if (speedMBps > icnData->maxSpeedMBps) icnData->maxSpeedMBps = speedMBps;
+    }
+    // Links whose state HGML cannot report leave nothing to check, so treat the device as having no ICN links.
+    if (nUnreadable == icnData->nLinks) *icnData = {};
+  }
+  return ncclSuccess;
+}
+
+ncclResult_t rasDiagnosticsIcnCollectLocal(const struct rasDiagnosticsContext* ctx,
+                                          struct rasDiagnosticsLocalData* data) {
+  NCCLCHECK(rasDiagnosticsCollectLocalRecords(ctx, sizeof(struct rasDiagnosticsIcnData),
+                                            rasDiagnosticsIcnFillLocalData, data));
+  return ncclSuccess;
+}
+
+static const struct rasDiagnosticsIcnData* rasDiagnosticsIcnDataFromRecord(const char* record) {
+  return (const struct rasDiagnosticsIcnData*)(record + sizeof(struct rasDiagnosticsRankHeader));
+}
+
+ncclResult_t rasDiagnosticsIcnSummarize(const struct rasDiagnosticsContext* ctx,
+                                       const struct rasDiagnosticsReporter* reporter, const char* data, int nData) {
+  ncclResult_t ret = ncclSuccess;
+  char* records = nullptr;
+  const size_t recordStride = rasDiagnosticsLocalRecordStride(sizeof(struct rasDiagnosticsIcnData));
+  int nRecords;
+
+  (void)ctx;
+
+  if (reporter == nullptr || reporter->emit == nullptr) {
+    WARN("RAS diagnostics ICN check received invalid reporter");
+    return ncclInternalError;
+  }
+  if (nData == 0) return ncclSuccess;
+  if (data == nullptr) {
+    WARN("RAS diagnostics ICN check received null data with size %d", nData);
+    return ncclInternalError;
+  }
+  if (nData < 0 || nData % (int)recordStride != 0) {
+    WARN("RAS diagnostics ICN check received malformed data size %d", nData);
+    return ncclInternalError;
+  }
+
+  nRecords = nData / (int)recordStride;
+  NCCLCHECK(ncclCalloc(&records, nData));
+  memcpy(records, data, nData);
+  qsort(records, nRecords, recordStride, rasDiagnosticsRankHeaderCompare);
+
+  for (int start = 0; start < nRecords;) {
+    const char* startRecord = records + start * recordStride;
+    const struct rasDiagnosticsRankHeader* startRank = rasDiagnosticsRankHeaderFromRecord(startRecord);
+    // Sorted by rank, so the group's first record is its lowest rank. Use it as the reference.
+    const struct rasDiagnosticsIcnData* refData = rasDiagnosticsIcnDataFromRecord(startRecord);
+    int commNRanks = startRank->commNRanks;
+    int countMismatchRanks[RAS_DIAG_RANK_SET_MAX];
+    int inactiveRanks[RAS_DIAG_RANK_SET_MAX];
+    int speedMismatchRanks[RAS_DIAG_RANK_SET_MAX];
+    int nCountMismatchStored = 0, nCountMismatch = 0;
+    int nInactiveStored = 0, nInactive = 0;
+    int nSpeedMismatchStored = 0, nSpeedMismatch = 0;
+    int nWithLinks = 0;
+    int end = start;
+
+    while (end < nRecords) {
+      const char* record = records + end * recordStride;
+      const struct rasDiagnosticsRankHeader* rank = rasDiagnosticsRankHeaderFromRecord(record);
+      const struct rasDiagnosticsIcnData* icnData;
+
+      if (end > start && rasDiagnosticsCommIdCompare(&startRank->commId, &rank->commId) != 0) break;
+      icnData = rasDiagnosticsIcnDataFromRecord(record);
+      if (icnData->nLinks > 0) nWithLinks++;
+      if (icnData->nLinks != refData->nLinks) {
+        if (nCountMismatchStored < RAS_DIAG_RANK_SET_MAX) countMismatchRanks[nCountMismatchStored++] = rank->commRank;
+        nCountMismatch++;
+      }
+      if (icnData->nInactive > 0) {
+        if (nInactiveStored < RAS_DIAG_RANK_SET_MAX) inactiveRanks[nInactiveStored++] = rank->commRank;
+        nInactive++;
+      }
+      // A rank with no link up reports no speed. The inactive-link report covers it instead.
+      if (icnData->minSpeedMBps != icnData->maxSpeedMBps ||
+          (icnData->maxSpeedMBps > 0 && refData->maxSpeedMBps > 0 && icnData->maxSpeedMBps != refData->maxSpeedMBps)) {
+        if (nSpeedMismatchStored < RAS_DIAG_RANK_SET_MAX) speedMismatchRanks[nSpeedMismatchStored++] = rank->commRank;
+        nSpeedMismatch++;
+      }
+      end++;
+    }
+
+    if (end - start != commNRanks) {
+      NCCLCHECKGOTO(rasDiagnosticsReportIncomplete(reporter, "ICN", startRank, end - start), ret, exit);
+    } else if (nWithLinks == 0) {
+      // Nothing to check if no device exposes ICN links (e.g. PCIe-only) or HGML cannot report them.
+    } else if (nCountMismatch == 0 && nInactive == 0 && nSpeedMismatch == 0) {
+      NCCLCHECKGOTO(rasDiagnosticsReport(reporter, RAS_DIAG_TAG_OK,
+                                         "ICN: %d links per PPU, all active at consistent speed across %d ranks "
+                                         "in comm 0x%lx",
+                                         refData->nLinks, commNRanks, startRank->commId.commHash),
+                    ret, exit);
+    } else {
+      if (nCountMismatch > 0) {
+        char rankSet[128];
+        rasDiagnosticsFormatRankSet(rankSet, sizeof(rankSet), countMismatchRanks, nCountMismatchStored, nCountMismatch);
+        NCCLCHECKGOTO(
+          rasDiagnosticsReport(
+            reporter, RAS_DIAG_TAG_INFO,
+            "ICN: link-count mismatch across %d ranks in comm 0x%lx, rank(s) %s differ from rank %d (%d)",
+            commNRanks, startRank->commId.commHash, rankSet, startRank->commRank, refData->nLinks),
+          ret, exit);
+      }
+      if (nInactive > 0) {
+        char rankSet[128];
+        rasDiagnosticsFormatRankSet(rankSet, sizeof(rankSet), inactiveRanks, nInactiveStored, nInactive);
+        NCCLCHECKGOTO(rasDiagnosticsReport(reporter, RAS_DIAG_TAG_INFO,
+                                           "ICN: inactive link(s) on rank(s) %s across %d ranks in comm 0x%lx",
+                                           rankSet, commNRanks, startRank->commId.commHash),
+                      ret, exit);
+      }
+      if (nSpeedMismatch > 0) {
+        char rankSet[128];
+        rasDiagnosticsFormatRankSet(rankSet, sizeof(rankSet), speedMismatchRanks, nSpeedMismatchStored, nSpeedMismatch);
+        NCCLCHECKGOTO(rasDiagnosticsReport(reporter, RAS_DIAG_TAG_INFO,
+                                           "ICN: inconsistent link speeds on rank(s) %s across %d ranks "
+                                           "in comm 0x%lx",
+                                           rankSet, commNRanks, startRank->commId.commHash),
+                      ret, exit);
+      }
+    }
+
+    start = end;
+  }
+
+exit:
+  free(records);
+  return ret;
 }
