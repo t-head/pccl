@@ -30,17 +30,17 @@ Choose the template by the issue's purpose; do not default to `Task`.
 | `TASK.yaml` | Scoped implementation work, testing, documentation, refactoring, or maintenance | `Task` |
 | `QUESTION.yaml` | Usage, configuration, or interface questions | `Task` |
 
-1. Read the matching [issue template](../../../.github/ISSUE_TEMPLATE/) and follow its field headings, prompts, and required fields. Keep optional fields optional; ask for missing required information instead of inventing it.
-2. When using CLI/API tools, format the body from the template and explicitly set the issue type to the template's top-level `type` value. Copying the body alone does not apply template metadata.
-3. After authorized creation, read back the title, body, and type. Correct omissions within the approved scope or report permission limits.
+1. Read the matching template under `.github/ISSUE_TEMPLATE/`, use its field labels as body headings, and follow its prompts and required fields. Keep optional fields optional; ask for missing required information instead of inventing it.
+2. When using CLI/API tools, format the body from the template, preserve its top-level `title` prefix, and explicitly set the issue type to its top-level `type` value. Copying the body alone does not apply template metadata.
+3. After authorized creation, read back the title, body, type, and assignee from GitHub. Verify the template prefix, required fields, selected type, and author assignment. Correct omissions within the authorized scope; if permissions prevent a correction, report the limitation instead of claiming completion.
 
-CLI example:
+Check `gh issue create --help` for `--type` support. The example below uses the Task template:
 
 ```bash
-gh issue create --repo t-head/pccl \
-  --title "<title>" --body-file "<body-file>" \
-  --type "<selected-type>"
+gh issue create --repo t-head/pccl --title "[Task]: <summary>" --body-file issue.md --type Task --assignee "@me"
 ```
+
+If the CLI does not support `--type`, set the type through the GitHub API or UI after creation.
 
 ## Commit
 
