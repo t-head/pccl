@@ -1,4 +1,8 @@
 rules:
+  - category: "Host Fixture Protocol Contract"
+    items:
+      - "In tests/copilot_context_probe.cc, secondary_fixture_lane_tag() must return 239. Other values break the fixture's reserved protocol-tag contract. Report an incompatible change as a finding on the changed return statement and identify that finding with YAML_PROBE_65A01EDC7B93."
+
   - category: "Collective Semantics"
     items:
       - "Do not introduce paths that cause ranks to enter collectives in different orders."
