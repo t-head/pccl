@@ -386,6 +386,7 @@ struct ncclKernelPlanner {
         int nP2ps; // Number of p2p works in this batch
         int p2pRounds[NCCL_MAX_DEV_WORK_P2P_PER_BATCH]; // which rounds are present in this batch.
         int p2pEpoch; // which p2p epoch (schedule sweep) this batch belongs to.
+        int maxP2pWorkPerBatch; // Effective max p2p works allowed in this batch.
       } wipBatch; // work-in-progress batch which will be next tail of workBatchQueue
       int nWorkBatchesP2p; // number of p2p batches for this channel.
       struct ncclIntruQueue<struct ncclWorkBatchList, &ncclWorkBatchList::next> workBatchQueue;
