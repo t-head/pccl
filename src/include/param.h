@@ -10,12 +10,19 @@
 #define NCCL_PARAM_H_
 
 #include <stdint.h>
+#include <string>
+#include "pccl.h"
 
 const char* userHomeDir();
-void setEnvFile(const char* fileName);
-void initEnv();
+pcclResult_t setEnvFile(const char* fileName);
+pcclResult_t initEnv();
+pcclResult_t initEnvFiles();
 const char *ncclGetEnv(const char *name);
 const char* pcclGetEnvWithDualPrefix(const char* name);
+const char* pcclGetEnvWithDualPrefix(const char* name, const char** source, std::string* storage = nullptr);
+pcclResult_t pcclGetEnvValue(const char* name, std::string& storage, bool* found);
+const char* pcclGetBootstrapEnv(const char* name, const char** source = nullptr);
+const char* pcclLookupEnv(const char* name, const char* (*getValue)(const char*), const char** source);
 
 int64_t ncclLoadParam(char const* env, int64_t deftVal, int64_t uninitialized, int64_t* cache, int8_t* noCache);
 

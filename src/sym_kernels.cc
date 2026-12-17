@@ -17,6 +17,7 @@
 #include "check_items.h" // pcclGetPpuDevInfo, PPU_TYPE
 #include <cmath>
 #include <cfloat>
+#include <string>
 
 constexpr char const* kernelName[] = {
   // Must align with enum ncclSymkKernelId definition in src/include/sym_kernels.h
@@ -59,11 +60,33 @@ static uint32_t kernelMask_coll(ncclFunc_t coll) {
 }
 
 PCCL_PARAM(SymKernelId, "SYM_KERNEL_ID", -1);
+
+struct SymkKernelEnv {
+  std::string value;
+  bool found = false;
+  ncclResult_t result = pcclGetEnvValue("PCCL_SYM_KERNEL", value, &found);
+};
+
+static const SymkKernelEnv& symkKernelEnv() {
+  // Keep kernel selection and per-task special cases on the same process setting.
+  static const SymkKernelEnv setting;
+  return setting;
+}
+
+ncclResult_t ncclSymkInitKernelEnv() {
+  return symkKernelEnv().result;
+}
+
+const char* ncclSymkKernelEnv() {
+  const auto& setting = symkKernelEnv();
+  return setting.found ? setting.value.c_str() : nullptr;
+}
+
 static uint32_t kernelMask_user() {
   static uint32_t cache = -1u;
   uint32_t got = COMPILER_ATOMIC_LOAD(&cache, std::memory_order_relaxed);
   if (got == -1u) {
-    char const* name = pcclGetEnvWithDualPrefix("PCCL_SYM_KERNEL");
+    char const* name = ncclSymkKernelEnv();
     if (name == nullptr || strcmp(name, "^") == 0) {
       static_assert((int)ncclSymkKernelId_Count < 32, "Use more than 32 bits");
       got = (1<<(int)ncclSymkKernelId_Count)-1;
@@ -361,8 +384,7 @@ static bool ncclSymkBeneficial(int nRanks, ncclFunc_t coll, bool isICNSTopo, siz
 
 static void ncclSymkApplySpecialCases(int nRanks, ncclFunc_t coll, bool isICNSTopo,
                                       size_t nBusBytes, uint32_t* kmask) {
-  char const* name = pcclGetEnvWithDualPrefix("PCCL_SYM_KERNEL");
-  bool isUserSetKernel = (name != nullptr || pcclParamSymKernelId() >= 0);
+  bool isUserSetKernel = (ncclSymkKernelEnv() != nullptr || pcclParamSymKernelId() >= 0);
   if (isUserSetKernel || !isICNSTopo) return;
 
   switch (coll) {

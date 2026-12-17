@@ -13,6 +13,8 @@
 #include "devcomm.h"
 #include "compiler.h"
 #include "bitops.h"
+#include <cstdlib>
+#include <cstring>
 #include <string>
 #include <pthread.h>
 
@@ -127,10 +129,11 @@ static pthread_once_t initOnceControl = PTHREAD_ONCE_INIT;
 static ncclResult_t initResult;
 
 static void initOnceFunc() {
-  do {
-    const char* val = ncclGetEnv("CUDA_LAUNCH_BLOCKING");
-    ncclCudaLaunchBlocking = val!=nullptr && val[0]!=0 && !(val[0]=='0' && val[1]==0);
-  } while (0);
+  // The runtime also reads this setting from the process environment.
+  initResult = initEnvFiles();
+  if (initResult != ncclSuccess) return;
+  const char* val = std::getenv("CUDA_LAUNCH_BLOCKING");
+  ncclCudaLaunchBlocking = val && *val && std::strcmp(val, "0") != 0;
 
   // Determine whether we support the cuMem APIs or not
   ncclHgMemSupported = ncclIsHgMemSupported();

@@ -131,7 +131,7 @@ private:
   // Core function to make sure value is loaded, check against all conditions including
   // PCCL_NO_CACHE
   std::unique_lock<std::mutex> ensureLoaded() {
-    if (PCCL_PARAM_COMPILER_EXPECT(loaded.load(std::memory_order_relaxed), true)) {
+    if (PCCL_PARAM_COMPILER_EXPECT(loaded.load(std::memory_order_acquire), true)) {
       if ((info.flags & PCCL_PARAM_FLAG_CACHED) &&
           PCCL_PARAM_COMPILER_EXPECT(!pcclParamIsCacheDisabled(info.key), true)) {
         // fast path for cached parameters
@@ -154,7 +154,8 @@ private:
   // Load value from environment variable via the PCCL_/NCCL_ dual prefix
   void loadValue() {
     const char* src = nullptr;
-    const char* envValue = pcclParamEnvGet(info.key, &src);
+    std::string storage;
+    const char* envValue = pcclParamEnvGet(info.key, &src, storage);
     if (envValue != nullptr) {
       T resolvedValue;
       pcclResult_t resolved = parser.resolve(envValue, resolvedValue);
@@ -187,7 +188,8 @@ inline const char* pcclParam<const char*>::operator()() {
 template <>
 inline void pcclParam<const char*>::loadValue() {
   const char* src = nullptr;
-  const char* envValue = pcclParamEnvGet(info.key, &src);
+  std::string storage;
+  const char* envValue = pcclParamEnvGet(info.key, &src, storage);
   if (envValue != nullptr) {
     cstrData = envValue;
     value = cstrData.c_str();

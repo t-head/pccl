@@ -152,6 +152,8 @@ const char* ncclSymkKernelIdToString(int kernelId);
 ncclResult_t ncclGetSymRegType(struct ncclDevrWindow* sendWin, struct ncclDevrWindow* recvWin, ncclSymRegType_t* winRegType);
 
 int ncclSymkLLKernelMask();
+ncclResult_t ncclSymkInitKernelEnv();
+const char* ncclSymkKernelEnv();
 
 // Ranks per group for the 2D (hierarchical) AllGather. One group maps to one
 // node; this is a functional constant, not a tuning knob. The kernel derives
