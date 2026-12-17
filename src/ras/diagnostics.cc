@@ -64,6 +64,7 @@ static const struct rasDiagnosticsCheck rasDiagnosticsChecks[RAS_DIAG_CHECK_COUN
   {RAS_DIAG_CHECK_PPU_MODEL, rasDiagnosticsPpuModelCollectLocal, rasDiagnosticsPpuModelSummarize},
   {RAS_DIAG_CHECK_HGGC_DRIVER_VERSION, rasDiagnosticsHggcDriverVersionCollectLocal,
    rasDiagnosticsHggcDriverVersionSummarize},
+  {RAS_DIAG_CHECK_ICN, rasDiagnosticsIcnCollectLocal, rasDiagnosticsIcnSummarize},
   {RAS_DIAG_CHECK_NCCL_ENV, rasDiagnosticsNcclEnvCollectLocal, rasDiagnosticsNcclEnvSummarize},
   {RAS_DIAG_CHECK_SYSTEM_DRIVER_VERSION, rasDiagnosticsSystemDriverVersionCollectLocal,
    rasDiagnosticsSystemDriverVersionSummarize},
