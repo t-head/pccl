@@ -32,7 +32,10 @@ namespace {
     ncclCollCbdPart(work, getShmemPtr(comm)->channelId, Proto::Id, sizeof(T), &size, &partOffset, &partCount, &plannedChunk);
     const ssize_t chunkSize = Proto::Id == NCCL_PROTO_LL128
         ? ll128PayloadBytes(comm->buffSizes[NCCL_PROTO_LL128] / NCCL_STEPS) / sizeof(T)
-        : plannedChunk;
+        : Proto::Id == NCCL_PROTO_LL
+            ? (comm->buffSizes[NCCL_PROTO_LL] / NCCL_STEPS / sizeof(union ncclLLFifoLine) *
+               sizeof(uint64_t) / ncclProtoGrainSize(NCCL_PROTO_LL)) * (ncclProtoGrainSize(NCCL_PROTO_LL) / sizeof(T))
+            : plannedChunk;
     const ssize_t loopSize = nranks * chunkSize;
 
     // Compute pointers
@@ -46,7 +49,7 @@ namespace {
       const ssize_t remaining = partCount - elemOffset;
       ssize_t chunkCount = chunkSize;
       if (remaining < loopSize) {
-        if (Proto::Id == NCCL_PROTO_LL128) {
+        if (Proto::Id == NCCL_PROTO_LL128 || Proto::Id == NCCL_PROTO_LL) {
           chunkCount = plannedChunk;
         } else {
           chunkCount = DIVUP(remaining, nranks);

@@ -1686,13 +1686,21 @@ static ncclCollChannelLayout ncclComputeCollChannelLayout(
 // Ring AllGather and ReduceScatter pass a channel's slice directly to the LL128 primitive.
 // Round the fair share to a complete LL128 payload grain within a FIFO chunk.
 static void alignSingleLl128RingLayout(const ncclTaskColl* task, size_t eltSize, size_t trafficPerByte,
-                                      int channelBudget, int fifoStepBytes, ncclCollChannelLayout& layout) {
+                                      int channelBudget, int fifoStepBytes, size_t quantum, ncclCollChannelLayout& layout) {
   const size_t elemsPerChunk = ll128PayloadBytes(fifoStepBytes) / eltSize;
   if (channelBudget <= 0 || task->count > size_t(channelBudget) * elemsPerChunk) return;
 
   // Each rank must derive the same channel boundaries from the protocol grain.
   const size_t grainElems = ncclProtoGrainSize(NCCL_PROTO_LL128) / eltSize;
   const size_t targetGrains = DIVUP(DIVUP(task->count, size_t(channelBudget)), grainElems);
+  // Keep shallow Ring channels on a shared LL128 payload quantum.
+  // The last active channel alone absorbs the fractional grain.
+  if (quantum > 1 && targetGrains <= quantum && quantum * grainElems <= elemsPerChunk) {
+    const size_t trafficPerGrain = grainElems * eltSize * trafficPerByte;
+    layout = ncclComputeCollChannelLayout(task->count, grainElems, trafficPerGrain,
+        quantum * trafficPerGrain, 0, 0, channelBudget);
+    return;
+  }
   const size_t targetCount = targetGrains * grainElems;
   const size_t busiestCount = std::max({layout.countLo, layout.countMid, layout.countHi});
   if (targetCount > elemsPerChunk || DIVUP(busiestCount, grainElems) <= targetGrains) return;
@@ -1759,7 +1767,7 @@ static ncclResult_t scheduleCollTasksToPlan(ncclComm_t comm, struct ncclKernelPl
       if (singleColl && head->algorithm == NCCL_ALGO_RING && head->protocol == NCCL_PROTO_LL128 &&
           (head->func == ncclFuncAllGather || head->func == ncclFuncReduceScatter)) {
         alignSingleLl128RingLayout(head, eltSize, trafficPerByte, std::min(channelLimit, head->nMaxChannels),
-            comm->buffSizes[NCCL_PROTO_LL128] / NCCL_STEPS, layout);
+            comm->buffSizes[NCCL_PROTO_LL128] / NCCL_STEPS, comm->ll128RingQuantum, layout);
       }
       const int nChannels = layout.nChannels;
       if (nChannels == 0) return ncclInternalError;
@@ -1792,6 +1800,12 @@ static ncclResult_t scheduleCollTasksToPlan(ncclComm_t comm, struct ncclKernelPl
         if (head->func == ncclFuncAllReduce && head->algorithm == NCCL_ALGO_RING &&
             head->protocol == NCCL_PROTO_LL128) {
           chunks[part] = ringTailGrains(partBytes, comm->nRanks, grainBytes, chunks[part], comm->ll128RingQuantum);
+        } else if (head->func == ncclFuncAllReduce && head->algorithm == NCCL_ALGO_RING &&
+                   head->protocol == NCCL_PROTO_LL) {
+          // One LL payload round at the minimum Ring width. The stride
+          // must agree across ranks even when their worker counts differ.
+          constexpr uint32_t quantum = 2 * WARP_SIZE * sizeof(uint64_t) / ncclProtoGrainSize(NCCL_PROTO_LL);
+          chunks[part] = ringTailGrains(partBytes, comm->nRanks, grainBytes, chunks[part], quantum);
         }
       }
       devWork->cbd.chunkGrainsLo = chunks[0];
