@@ -12,6 +12,8 @@ env:
   TESTS_SHA: f42f2e0af03ee0a0d2357a25998bd05a01f509d8
   HPN_SDK_URL: https://zone-ci.oss-cn-hangzhou.aliyuncs.com/hpn-sdk/2.1.3/hpnsdk2.1.3-ubuntu2404-202611121836-x86_64.bin
   BUILD_IMAGE: download.t-head.cn/docker_base/ubuntu:24.04
+  SDK_NAME: ppu_hggcrt3_ubuntu2404-2.2.2-eda543.run
+  SDK_BASE_URL: https://download.t-head.cn/artifactory/ptgai-generic-release/PPU_SDK/v2.2.2
   TEST_IMAGE: download.t-head.cn/docker_release/ppu:sdk2.2.2-hggcrt3-ubuntu24.04-py312-20261210
 jobs:
   build:
@@ -57,6 +59,7 @@ jobs:
           mkdir "$out"
           docker run --rm --user root -v "$GITHUB_WORKSPACE:/workspace/source" -w /workspace/source \
             -e source_home=/workspace/source -e "build_output=/workspace/source/$out" \
+            -e "sdk_name=$SDK_NAME" -e "sdk_url=$SDK_BASE_URL/$SDK_NAME" \
             -e pccl_tests_branch=main -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" \
             "$BUILD_IMAGE" bash -c '
               set -e
