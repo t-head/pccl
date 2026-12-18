@@ -5,6 +5,10 @@ on:
   # build-artifactory-ppu.yml dispatches this run immediately after uploading the for-test row.
   workflow_dispatch:
     inputs:
+      read_pr387_diagnostics:
+        description: Read existing AllGather and AllReduce logs without launching tests
+        type: boolean
+        default: false
       benchmark_pr387:
         description: Run the isolated PR 387 A/B benchmark on its benchmark branch
         type: boolean
@@ -75,12 +79,61 @@ env:
   REQUESTED_EXECUTION_TIMEOUT_MINUTES: ${{ inputs.execution_timeout_minutes }}
 
 jobs:
+  read-paired-diagnostics:
+    if: inputs.read_pr387_diagnostics && github.ref == 'refs/heads/bench/pr387-op-perf-ab'
+    name: Read existing paired benchmark diagnostics (${{ matrix.probe }})
+    runs-on: k8s-runner-group-cpu-thead
+    container:
+      image: ghcr.io/actions/actions-runner:latest
+    timeout-minutes: 6
+    strategy:
+      fail-fast: false
+      matrix:
+        probe: [1, 2, 3]
+    steps:
+      - name: Inspect the existing run without modifying it
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PYLOG'
+          import csv, re
+          from pathlib import Path
+          root = Path('/wl_nas/devops/50198348735-1/ab-results')
+          print(f'Existing run result directory accessible: {root.is_dir()}')
+          groups = {'cross-rack-2n': ('icn8', 16, 2), 'cross-rack-4n': ('icn16', 32, 4)}
+          error = re.compile(r'fail|error|cannot|denied|not found|unreachable|invalid|orted|sigsegv|segmentation|out of bounds|timed out|not enough', re.I)
+          secret = re.compile(r'password|secret|token|authorization|credential|^\s*ssh-', re.I)
+          for group, (icn, ranks, nodes) in groups.items():
+              for variant in (('1-A', '1-B') if nodes == 4 else ('1-A',)):
+                  case_root = root / group / variant
+                  print(group, variant, 'directory exists:', case_root.is_dir())
+                  for op in ('all_gather', 'all_reduce'):
+                      case = f'test_op_2_rack_{icn}_{op}_perf_ranks_{ranks}_nnodes{nodes}'
+                      path = case_root / f'pccl_shm_op_perf_2_rack_{icn}_plan' / f'op_perf_shm_2_rack_{icn}_suite' / case / 'raw.log'
+                      try:
+                          with (case_root / 'results.csv').open() as f:
+                              for row in csv.DictReader(f):
+                                  if row['name'] == case:
+                                      msg = row['error']
+                                      print(case, row['status'], row['return_code'], msg[:350] if not secret.search(msg) else '[redacted]')
+                      except OSError as exc:
+                          print('results.csv unavailable:', exc.strerror)
+                      try:
+                          with path.open(errors='replace') as f:
+                              text = f.read(262144)
+                          print(case, 'raw prefix bytes:', len(text), 'perf table:', 'out-of-place' in text)
+                          for n, l in [(n,l) for n,l in enumerate(text.splitlines(), 1) if (n <= 8 or error.search(l)) and not secret.search(l)][:28]:
+                              line = re.sub(r'[^ -~]', '?', l)
+                              print(f'  raw.log:{n}: {line[:360]}')
+                      except OSError as exc:
+                          print(case, 'raw.log unavailable:', exc.strerror)
+          PYLOG
   paired:
-    if: inputs.benchmark_pr387 && github.ref == 'refs/heads/bench/pr387-op-perf-ab'
+    if: inputs.benchmark_pr387 && !inputs.read_pr387_diagnostics && github.ref == 'refs/heads/bench/pr387-op-perf-ab'
     uses: ./.github/workflows/pccl-pr387-op-perf-ab.yml
     secrets: inherit
   bundle:
-    if: '!inputs.benchmark_pr387'
+    if: '!inputs.benchmark_pr387 && !inputs.read_pr387_diagnostics'
     name: Download and stage the for-test bundle
     runs-on: k8s-runner-group-cpu-thead
     container:
@@ -928,7 +981,7 @@ jobs:
   summary:
     name: Daily grouped result summary and NAS cleanup
     needs: [bundle, prepare, stage-cache, execute]
-    if: always() && !inputs.benchmark_pr387
+    if: always() && !inputs.benchmark_pr387 && !inputs.read_pr387_diagnostics
     env:
       HPN_SDK_URL: ${{ needs.prepare.outputs.hpn_sdk_url }}
     runs-on: k8s-runner-group-cpu-thead
