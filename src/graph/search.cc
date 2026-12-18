@@ -48,18 +48,33 @@ static float getTotalWidth(struct ncclTopoSystem* system, struct ncclTopoNode* g
 }
 
 ncclResult_t ncclTopoSearchInit(struct ncclTopoSystem* system) {
+  int inter = !system->icnFullyConnected;
   if (system->nodes[NVS].count) {
     // Build a separate index after trimming. Moving nodes would invalidate
     // link pointers and path-array indices. Device numbers are host-local.
     int ngpus = system->nodes[GPU].count;
     int* order = system->gpuOrder;
-    for (int g=0; g<ngpus; g++) order[g] = g;
-    std::sort(order, order+ngpus, [system](int a, int b) {
-      const struct ncclTopoNode* ga = system->nodes[GPU].nodes+a;
-      const struct ncclTopoNode* gb = system->nodes[GPU].nodes+b;
+    const struct ncclTopoNode* gpus = system->nodes[GPU].nodes;
+    int groupDev[NCCL_TOPO_MAX_NODES];
+    for (int g=0; g<ngpus; g++) {
+      order[g] = g;
+      groupDev[g] = gpus[g].gpu.dev;
+      if (!inter) continue;
+      // Keep GPUs sharing a NIC adjacent for Balanced Tree. The affinity ID
+      // includes the host, and the lowest dev preserves already grouped orders.
+      int64_t affinity = gpus[g].gpu.netAffinity;
+      if (NCCL_TOPO_ID_LOCAL_ID(affinity) == NCCL_TOPO_ID_LOCAL_ID_MASK) continue;
+      for (int p=0; p<ngpus; p++) {
+        if (gpus[p].gpu.netAffinity == affinity) groupDev[g] = std::min(groupDev[g], gpus[p].gpu.dev);
+      }
+    }
+    std::sort(order, order+ngpus, [gpus, &groupDev](int a, int b) {
+      const struct ncclTopoNode* ga = gpus+a;
+      const struct ncclTopoNode* gb = gpus+b;
       auto hostA = NCCL_TOPO_ID_SYSTEM_ID(ga->id);
       auto hostB = NCCL_TOPO_ID_SYSTEM_ID(gb->id);
       if (hostA != hostB) return hostA < hostB;
+      if (groupDev[a] != groupDev[b]) return groupDev[a] < groupDev[b];
       if (ga->gpu.dev != gb->gpu.dev) return ga->gpu.dev < gb->gpu.dev;
       if (ga->id != gb->id) return ga->id < gb->id;
       return a < b;
@@ -72,7 +87,6 @@ ncclResult_t ncclTopoSearchInit(struct ncclTopoSystem* system) {
   system->maxWidth = 0.0;
   system->totalWidth = 0.0;
   system->totalNetWidth = LOC_WIDTH; // for intra-node case
-  int inter = !system->icnFullyConnected;
   if (inter == 0 && system->nodes[GPU].count == 1) {
     system->maxWidth = LOC_WIDTH;
     system->totalWidth = LOC_WIDTH;
