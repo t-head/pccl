@@ -101,7 +101,7 @@ jobs:
           root = Path('/wl_nas/devops/50198348735-1/ab-results')
           print(f'Existing run result directory accessible: {root.is_dir()}')
           groups = {'cross-rack-2n': ('icn8', 16, 2), 'cross-rack-4n': ('icn16', 32, 4)}
-          error = re.compile(r'fail|error|cannot|denied|not found|unreachable|invalid|orted|sigsegv|segmentation|out of bounds|timed out|not enough', re.I)
+          error = re.compile(r'mixed_address_family|ibv_modify_qp failed|GID auto-selection|No usable .* GID|NET/IB.*GID|sigsegv|segmentation|out of bounds|timed out|PCCL ERROR', re.I)
           secret = re.compile(r'password|secret|token|authorization|credential|^\s*ssh-', re.I)
           for group, (icn, ranks, nodes) in groups.items():
               for variant in (('1-A', '1-B') if nodes == 4 else ('1-A',)):
@@ -120,9 +120,13 @@ jobs:
                           print('results.csv unavailable:', exc.strerror)
                       try:
                           with path.open(errors='replace') as f:
-                              text = f.read(262144)
+                              text = f.read(8 * 1024 * 1024)
                           print(case, 'raw prefix bytes:', len(text), 'perf table:', 'out-of-place' in text)
-                          for n, l in [(n,l) for n,l in enumerate(text.splitlines(), 1) if (n <= 8 or error.search(l)) and not secret.search(l)][:28]:
+                          lines = list(enumerate(text.splitlines(), 1))
+                          selected = [(n, l) for n, l in lines if error.search(l) and not secret.search(l)]
+                          gid = [(n, l) for n, l in selected if 'GID auto-selection' in l or 'No usable' in l]
+                          failures = [(n, l) for n, l in selected if (n, l) not in gid]
+                          for n, l in gid[:10] + failures[:14]:
                               line = re.sub(r'[^ -~]', '?', l)
                               print(f'  raw.log:{n}: {line[:360]}')
                       except OSError as exc:
