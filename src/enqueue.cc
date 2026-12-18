@@ -1752,6 +1752,8 @@ static ncclResult_t scheduleCollTasksToPlan(ncclComm_t comm, struct ncclKernelPl
     struct ncclDevWorkColl* devWork = (struct ncclDevWorkColl*)(workNode+1);
     if (!plan->usingExtKernel) {
       int channelLimit = head->algorithm == NCCL_ALGO_FC ? comm->fcnChannels : comm->nChannels;
+      // Keep a partial final cell within the tuned budget. Grouped tasks share channels.
+      if (singleColl) channelLimit = std::min(channelLimit, head->nMaxChannels);
 #ifdef KERNEL_LOOPBACK
       if (comm->nRanks == 1) channelLimit = 1;
 #endif
@@ -1770,7 +1772,7 @@ static ncclResult_t scheduleCollTasksToPlan(ncclComm_t comm, struct ncclKernelPl
           cellBytes * trafficPerByte, trafficPerChannel, currentTraffic, channelId, channelLimit);
       if (singleColl && head->algorithm == NCCL_ALGO_RING && head->protocol == NCCL_PROTO_LL128 &&
           (head->func == ncclFuncAllGather || head->func == ncclFuncReduceScatter)) {
-        alignSingleLl128RingLayout(head, eltSize, trafficPerByte, std::min(channelLimit, head->nMaxChannels),
+        alignSingleLl128RingLayout(head, eltSize, trafficPerByte, channelLimit,
             comm->buffSizes[NCCL_PROTO_LL128] / NCCL_STEPS, comm->ll128RingQuantum, comm->nNodes == 1, layout);
       }
       const int nChannels = layout.nChannels;
