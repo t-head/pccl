@@ -12,14 +12,15 @@
 #include "comm.h"
 #include "register.h"
 
-static inline ncclResult_t ncclRegFind(ncclComm_t comm, const void* data, size_t size, struct ncclReg** outReg) {
+static inline ncclResult_t ncclRegFind(ncclComm_t comm, const void* data, size_t size, struct ncclReg** outReg, bool localOnly = false) {
   struct ncclRegCache* cache = &comm->regCache;
   *outReg = NULL;
   for (int slot=0; /*true*/; slot++) {
     if (slot == cache->population) return ncclSuccess;
     struct ncclReg *reg = cache->slots[slot];
     if ((uintptr_t)data < reg->begAddr) return ncclSuccess;
-    if ((uintptr_t)data + size <= reg->endAddr) {
+    // A graph-only registration can cover a later, explicitly registered slice.
+    if ((uintptr_t)data + size <= reg->endAddr && (!localOnly || reg->localRefs > 0)) {
       *outReg = reg;
       return ncclSuccess;
     }

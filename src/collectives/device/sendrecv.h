@@ -15,6 +15,7 @@ namespace {
 // Per-direction runners. Proto is the actual proto used for this direction — caller passes either
 // the plan-wide base proto or ProtoLL after the per-pair LL upgrade. Pulled out so the dispatch
 // site is a single ternary instead of two near-identical 12-line blocks.
+// SIMPLE must match the proxy's chunk boundaries even when only one peer registers its buffer.
 template<class FUNC, typename T, typename Proto>
 __device__ __forceinline__ void runRecv(
     int tid, int nt, int peer, T* recvbuff, ssize_t recvCount, int chunkSize,
@@ -97,7 +98,7 @@ __device__ __forceinline__ void runSendRecv(struct ncclDevWorkP2p* work) {
     const bool recvLL = kAllowLLSwitch && work->recvProtoLL;
     const bool sendLL = kAllowLLSwitch && work->sendProtoLL;
     if ((tid < nThreadsSplit) && recvCount >= 0) {
-      const int chunkSize = work->recvRegUsed ? NCCL_MAX_NET_SIZE : work->recvChunkSize/sizeof(T);
+      const int chunkSize = work->recvIpcReg ? NCCL_MAX_NET_SIZE : work->recvChunkSize/sizeof(T);
       int peer = work->recvRank;
       int nt = nThreadsSplit;
       if (recvLL) {
@@ -107,7 +108,7 @@ __device__ __forceinline__ void runSendRecv(struct ncclDevWorkP2p* work) {
       }
     }
     if ((tid >= nThreadsSplit) && sendCount >= 0) {
-      const int chunkSize = work->sendRegUsed ? NCCL_MAX_NET_SIZE : work->sendChunkSize/sizeof(T);
+      const int chunkSize = work->sendIpcReg ? NCCL_MAX_NET_SIZE : work->sendChunkSize/sizeof(T);
       int peer = work->sendRank;
       int nt = sendLL ? (nThreadsSegment - nThreadsSplit) : (nThreads - nThreadsSplit);
       if (sendLL) {

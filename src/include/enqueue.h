@@ -38,6 +38,7 @@ static inline bool ncclCeSupported(ncclComm_t comm) {
   return (comm->symmetricSupport && comm->nNodes == 1 && comm->config.CTAPolicy == PCCL_CTA_POLICY_ZERO);
 }
 
-ncclResult_t ncclAddProxyOpIfNeeded(ncclComm_t comm, struct ncclProxyOp* op);
+ncclResult_t ncclAddProxyOpIfNeeded(ncclComm_t comm, struct ncclProxyOp* op, const RingAlgorithm* ringAlgo = nullptr);
+void ncclReclaimProxyOps(ncclComm_t comm, struct ncclIntruQueue<ncclProxyOp, &ncclProxyOp::enqNext>* queue);
 
 #endif // End include guard
