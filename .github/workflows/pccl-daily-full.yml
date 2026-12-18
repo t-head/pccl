@@ -100,6 +100,36 @@ jobs:
           from pathlib import Path
           root = Path('/wl_nas/devops/50198348735-1/ab-results')
           print(f'Existing run result directory accessible: {root.is_dir()}')
+          from collections import Counter
+          suite = 'op_perf_rdma_shm_multi_nodes2_suite'
+          plan = 'pccl_shm_op_perf_rdma_multi_node2_plan'
+          ops = ('all_gather', 'all_reduce', 'alltoall', 'broadcast', 'gather',
+                 'reduce', 'reduce_scatter', 'scatter', 'sendrecv')
+          for variant in ('1-A', '1-B', '2-B', '2-A', '3-A', '3-B'):
+              directory = root / 'same-rack-2n' / variant
+              outcomes = Counter()
+              try:
+                  with (directory / 'results.csv').open() as stream:
+                      rows = [r for r in csv.DictReader(stream) if r['suite'] == suite]
+                  for row in rows:
+                      outcomes[row['status']] += 1
+                      if row['status'] != 'PASSED' and row['name'] in {f'test_op_rdma_{op}_perf_ranks_16_nnodes2' for op in ops}:
+                          print('RDMA non-pass:', variant, row['name'], row['status'], row['return_code'])
+                  print('RDMA completed:', variant, dict(outcomes))
+              except OSError:
+                  print('RDMA live:', variant, 'results.csv not available')
+              for op in ops:
+                  case = f'test_op_rdma_{op}_perf_ranks_16_nnodes2'
+                  path = directory / plan / suite / case / 'raw.log'
+                  try:
+                      with path.open(errors='replace') as stream:
+                          text = stream.read(8 * 1024 * 1024)
+                  except OSError:
+                      continue
+                  good = bool(re.search(r'^#\s*Out of bounds values\s*:\s*0\s+OK\s*$', text, re.M))
+                  mixed = len(re.findall('mixed_address_family', text))
+                  qp = len(re.findall('ibv_modify_qp failed', text))
+                  print('RDMA raw:', variant, op, 'check_ok=', good, 'GID_mixed=', mixed, 'QP_failed=', qp)
           groups = {'cross-rack-2n': ('icn8', 16, 2), 'cross-rack-4n': ('icn16', 32, 4)}
           error = re.compile(r'mixed_address_family|ibv_modify_qp failed|GID auto-selection|No usable .* GID|NET/IB.*GID|sigsegv|segmentation|out of bounds|timed out|PCCL ERROR', re.I)
           secret = re.compile(r'password|secret|token|authorization|credential|^\s*ssh-', re.I)
