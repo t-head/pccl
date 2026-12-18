@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
 """Generate a comparison from same-allocation benchmark logs."""
+import argparse
 import csv
 import math
 import statistics
@@ -31,12 +32,12 @@ def write_csv(path, header, rows):
         writer.writerows(rows)
 
 
-def collect(root):
+def collect(root, groups=GROUPS):
     points = defaultdict(dict)
     anomaly = []
     counts = {}
     raw_readings = []
-    for group, expected in GROUPS.items():
+    for group, expected in groups.items():
         for pair, variant in VERSIONS:
             directory = root / group / f'{pair}-{variant}'
             manifest = directory / 'results.csv'
@@ -82,9 +83,11 @@ def collect(root):
     return points, raw_readings, anomaly, counts
 
 
-def main(root, output):
+def main(root, output, cross_rack_only=False):
+    groups = {g: count for g, count in GROUPS.items()
+              if not cross_rack_only or g.startswith('cross-rack-')}
     output.mkdir(parents=True, exist_ok=True)
-    points, readings, anomalies, counts = collect(root)
+    points, readings, anomalies, counts = collect(root, groups)
     header = ('group', 'suite', 'case', *KEYS)
     write_csv(output / 'measurements.csv', (*header, 'pair', 'variant', *METRICS), readings)
     write_csv(output / 'anomalies.csv', ('group', 'pair', 'variant', 'suite', 'case', 'detail'), anomalies)
@@ -113,7 +116,7 @@ def main(root, output):
            'A：`892120f`；B：`330c5b9`（同一基线仅叠加 #387）。',
            '每个分组顺序为 A→B、B→A、A→B。逐点以三次中位数对比，变化率为 `(B/A - 1) × 100%`。耗时为负表示更快。', '',
            '| 分组 | 每版用例 | A1 / A2 / A3 有效用例 | B1 / B2 / B3 有效用例 |', '|---|---:|---:|---:|']
-    for g, count in GROUPS.items():
+    for g, count in groups.items():
         values = [' / '.join(str(counts[g, p, v]['PASS']) for p in (1, 2, 3)) for v in ('A', 'B')]
         out.append(f'| {g} | {count} | {values[0]} | {values[1]} |')
     out += ['', f'完整配对点 **{len(compared)}**；样本不足点 **{len(incomplete)}**；用例或分组异常 **{len(anomalies)}**。',
@@ -129,4 +132,8 @@ def main(root, output):
 
 
 if __name__ == '__main__':
-    main(*(Path(x) for x in sys.argv[1:]))
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('root', type=Path)
+    parser.add_argument('output', type=Path)
+    parser.add_argument('--cross-rack-only', action='store_true')
+    main(**vars(parser.parse_args()))

@@ -29,8 +29,11 @@ args=()
 if [ "$nodes" != 1 ]; then
   test "$(wc -l < "$CLUSTER_HOSTS_FILE")" -eq "$nodes"
   args+=(--hostfile "$CLUSTER_HOSTS_FILE")
-  cp "$CLUSTER_HOSTS_FILE" "$results/hosts.txt"
-  test ! -f "$CLUSTER_NODES_FILE" || cp "$CLUSTER_NODES_FILE" "$results/nodes.txt"
+  # The runtime files are 0600. Copy the contents, not the private file mode.
+  cat "$CLUSTER_HOSTS_FILE" > "$results/hosts.txt"
+  if [ -f "$CLUSTER_NODES_FILE" ]; then
+    cat "$CLUSTER_NODES_FILE" > "$results/nodes.txt"
+  fi
 fi
 {
   hostname

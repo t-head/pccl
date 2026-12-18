@@ -1,10 +1,15 @@
 name: PCCL PR 387 paired Op Perf
-on: [workflow_call]
+on:
+  workflow_call:
+    inputs:
+      cross_rack_retry:
+        type: boolean
+        default: false
 permissions:
   contents: read
   actions: read
 concurrency:
-  group: pccl-pr387-op-perf-ab
+  group: pccl-pr387-op-perf-ab-${{ inputs.cross_rack_retry && 'cross-rack-retry' || 'full' }}
   cancel-in-progress: false
 env:
   BASE_SHA: 892120f85f94efd1f9ef84c81e97545404398540
@@ -17,6 +22,7 @@ env:
   TEST_IMAGE: download.t-head.cn/docker_release/ppu:sdk2.2.2-hggcrt3-ubuntu24.04-py312-20261210
 jobs:
   build:
+    if: ${{ !inputs.cross_rack_retry }}
     name: Build ${{ matrix.variant }} for-test bundle
     runs-on: x86-ubuntu2404-8-32
     timeout-minutes: 240
@@ -84,6 +90,9 @@ jobs:
           retention-days: 14
   stage:
     needs: build
+    if: ${{ !cancelled() && (needs.build.result == 'success' || (inputs.cross_rack_retry && needs.build.result == 'skipped')) }}
+    outputs:
+      matrix: ${{ steps.matrix.outputs.matrix }}
     runs-on: k8s-runner-group-cpu-thead
     container:
       image: ghcr.io/actions/actions-runner:latest
@@ -94,9 +103,28 @@ jobs:
           path: pccl
           persist-credentials: false
       - uses: actions/download-artifact@v4
+        if: ${{ !inputs.cross_rack_retry }}
         with:
           pattern: pr387-bundle-*
           path: bundles
+      - name: Download the original baseline bundle
+        if: inputs.cross_rack_retry
+        uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 50198348735
+          artifact-ids: 17187781285
+          merge-multiple: true
+          path: bundles/pr387-bundle-A
+      - name: Download the original patched bundle
+        if: inputs.cross_rack_retry
+        uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 50198348735
+          artifact-ids: 17186512305
+          merge-multiple: true
+          path: bundles/pr387-bundle-B
       - name: Verify input identities and stage both bundles on NAS
         shell: bash
         run: |
@@ -120,6 +148,25 @@ jobs:
             chmod a+r "$root/ab-digest-$variant"
             printf '%s %s %s\n' "$variant" "$sha" "$digest" >> "$GITHUB_STEP_SUMMARY"
           done
+      - name: Select allocations for this run
+        id: matrix
+        shell: bash
+        env:
+          CROSS_RACK_RETRY: ${{ inputs.cross_rack_retry }}
+        run: |
+          python3 - <<'PY'
+          import json, os
+          all_groups = [
+              dict(group='single', pods=0, launch='each-node', policy='', rack_count=''),
+              dict(group='same-rack-2n', pods=2, launch='master', policy='same', rack_count=''),
+              dict(group='cross-rack-2n', pods=2, launch='master', policy='spread', rack_count='2'),
+              dict(group='cross-rack-4n', pods=4, launch='master', policy='spread', rack_count='2'),
+          ]
+          if os.environ['CROSS_RACK_RETRY'] == 'true':
+              all_groups = [g for g in all_groups if g['policy'] == 'spread']
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as f:
+              print('matrix=' + json.dumps({'include': all_groups}, separators=(',', ':')), file=f)
+          PY
   benchmark:
     name: Paired Op Perf (${{ matrix.group }})
     needs: stage
@@ -129,12 +176,7 @@ jobs:
     timeout-minutes: 420
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - {group: single, pods: 0, launch: each-node, policy: '', rack_count: ''}
-          - {group: same-rack-2n, pods: 2, launch: master, policy: same, rack_count: ''}
-          - {group: cross-rack-2n, pods: 2, launch: master, policy: spread, rack_count: '2'}
-          - {group: cross-rack-4n, pods: 4, launch: master, policy: spread, rack_count: '2'}
+      matrix: ${{ fromJSON(needs.stage.outputs.matrix) }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -219,9 +261,14 @@ jobs:
           persist-credentials: false
       - name: Compare A/B performance and retain case anomalies
         shell: bash
+        env:
+          CROSS_RACK_RETRY: ${{ inputs.cross_rack_retry }}
         run: |
+          set -eu
+          report_scope=()
+          if [ "$CROSS_RACK_RETRY" = true ]; then report_scope=(--cross-rack-only); fi
           python3 -S -B pccl/.github/benchmarks/pr387-report.py \
-            "/wl_nas/devops/$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT/ab-results" report
+            "/wl_nas/devops/$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT/ab-results" report "${report_scope[@]}"
           cat report/report.md >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         with:
