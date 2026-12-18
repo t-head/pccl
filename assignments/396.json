@@ -1,0 +1,21 @@
+{
+  "classification": {
+    "base_ref": "main",
+    "head_sha": "f6969154455bc4a27df85e9c9aa167c033a41e55",
+    "input_fingerprint": "332db79f825b0d93dcd4c6f59efe7937b1428df9e9a426248b61a5dbc7efb2bb",
+    "omitted_patches": [],
+    "pr_number": 396,
+    "proposal": {
+      "additional_modules": [],
+      "modules": [
+        "eic"
+      ],
+      "reason": "plugins/gin/eic/gin_host_eic.cc and src/include/pccl_device/gin/eic/gin_eic.h implement the core fix: EIC-specific per-QP doorbell synchronization, dual-endpoint CQ matching/error handling, and GET readback visibility before wait/flush completion; this is EIC/FIC2 GIN backend behavior owned by eic. src/include/pccl_device/gin/eic/gin_eic_device_host_common.h bumps PCCLX_GIN_EIC_VERSION to 102 and adds EIC readback/target fields, confirming an EIC device-ABI contract update requiring eic review."
+    },
+    "run_number": 740
+  },
+  "pending_run_id": 50259026437,
+  "reviewers": {
+    "eic": 341353320
+  }
+}
