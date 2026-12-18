@@ -81,8 +81,8 @@ ncclResult_t dumpTreeToFile(FILE* file, struct ncclTree* tree, int indentLevel) 
 ncclResult_t dumpP2pWorkToFile(FILE* file, struct ncclDevWorkP2p* work, uint16_t index, int indentLevel) {
   const char* indentStr = getIndentStr(indentLevel);
   fprintf(file, "%s%d: ", indentStr, index);
-  fprintf(file, "sendRegUsed:%d, recvRegUsed:%d sendbuff %p recvbuff %p ",
-    work->sendRegUsed, work->recvRegUsed, work->sendbuff, work->recvbuff);
+  fprintf(file, "sendIpcReg:%d, recvIpcReg:%d sendbuff %p recvbuff %p ",
+    work->sendIpcReg, work->recvIpcReg, work->sendbuff, work->recvbuff);
   fprintf(file, "p2p, ");
   fprintf(file, "sendRank:%d, recvRank:%d, sendCount:%ld, recvCount:%ld, sendChunkSize:%d, recvChunkSize:%d, ",
     work->sendRank, work->recvRank, work->sendCount, work->recvCount, work->sendChunkSize, work->recvChunkSize);
@@ -95,8 +95,8 @@ ncclResult_t dumpCollWorkToFile(FILE* file, struct ncclDevWorkColl* work, uint16
   const char* indentStr = getIndentStr(indentLevel);
   fprintf(file, "%s%d: ", indentStr, index);
   fprintf(file, "work nWarps:%d ", work->nWarps);
-  fprintf(file, "sendRegUsed:%d, recvRegUsed:%d sendbuff %p recvbuff %p ",
-    work->sendRegUsed, work->recvRegUsed, work->sendbuff, work->recvbuff);
+  fprintf(file, "regUsed:%d sendbuff %p recvbuff %p ",
+    work->regUsed, work->sendbuff, work->recvbuff);
   fprintf(file, "coll, count:%ld, lastChunkSize:%ld, root:%d, startChannelId:%d, nChannels:%d, commNChannels:%d, ",
     work->count, work->lastChunkSize, work->root, work->startChannelId, work->nChannels, work->commNChannels);
   fprintf(file, "\n");

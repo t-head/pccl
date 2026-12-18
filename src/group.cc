@@ -362,15 +362,14 @@ static void groupCleanup(ncclComm_t* groupCommHeadPtr, struct ncclIntruQueue<str
         comm->preconnectNext = reinterpret_cast<ncclComm_t>(0x1);
         // Reclaim abandoned kernel plan memory. Note ncclWork structs were already
         // reclaimed by a `ncclMemoryStackPop(&comm->memScoped)` during `ncclGroupCommLeave()`.
+        for (auto& channel : comm->planner.wipPlan.channels)
+          ncclReclaimProxyOps(comm, &channel.proxyOpQueue);
         while (!ncclIntruQueueEmpty(&comm->planner.planQueue)) {
           struct ncclKernelPlan* plan = ncclIntruQueueDequeue(&comm->planner.planQueue);
           // Persistent plans will be reclaimed via the callbackQueue when the
           // graph drops its UserObject reference.
           if (!plan->persistent) {
-            while (!ncclIntruQueueEmpty(&plan->proxyOpQueue)) {
-              struct ncclProxyOp* pxop = ncclIntruQueueDequeue(&plan->proxyOpQueue);
-              ncclMemoryPoolFree(&comm->memPool_ncclProxyOp, pxop);
-            }
+            ncclReclaimProxyOps(comm, &plan->proxyOpQueue);
             while (!ncclIntruQueueEmpty(&plan->rmaTaskQueueCe)) {
               ncclMemoryPoolFree(&comm->memPool_ncclTaskRma, ncclIntruQueueDequeue(&plan->rmaTaskQueueCe));
             }
@@ -378,6 +377,10 @@ static void groupCleanup(ncclComm_t* groupCommHeadPtr, struct ncclIntruQueue<str
           }
         }
 
+        while (!ncclIntruQueueEmpty(&comm->planner.collCleanupQueue)) {
+          struct ncclCommCallback* cb = ncclIntruQueueDequeue(&comm->planner.collCleanupQueue);
+          NCCLCHECKIGNORE(cb->fn(comm, cb), error);
+        }
         { // Reset comm->planner to empty.
           ncclKernelPlanner::Peer* tmp = comm->planner.peers;
           ncclIntruQueue<struct ncclTaskRma, &ncclTaskRma::next>* tmpRmaQueues = comm->planner.rmaTaskQueues;
