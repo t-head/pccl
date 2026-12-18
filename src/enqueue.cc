@@ -1198,10 +1198,9 @@ static ncclResult_t reclaimPlan(ncclComm_t comm, struct ncclCommCallback* me) {
   }
   NCCLCHECK(result);
 
-  // Multi-task path pool-allocates 4KB args; fast-path uses memScoped.
+  // Symk always owns a 4 KiB pool slot, even when the launch uses a shorter prefix.
   if (plan->isSymColl && plan->workStorageType == ncclDevWorkStorageTypeArgs
-      && plan->kernelSymkArgs != nullptr
-      && plan->kernelArgsSize == sizeof(pcclSymkDevWorkArgs4K)) {
+      && plan->kernelSymkArgs != nullptr) {
     ncclMemoryPoolFree<pcclSymkDevWorkArgs4K>(&comm->memPool_kernelSymkArgs,
         reinterpret_cast<pcclSymkDevWorkArgs4K*>(plan->kernelSymkArgs));
     plan->kernelSymkArgs = nullptr;
@@ -1914,7 +1913,14 @@ ncclResult_t ncclLaunchPrepare(ncclComm_t comm) {
         nPlans += 1;
       } else {
         if (!ncclIntruQueueEmpty(&planner->collSymTaskQueue)) {
-          NCCLCHECKGOTO(ncclSymmetricTaskScheduler(comm, &planner->collSymTaskQueue, plan), result, failure);
+          result = ncclSymmetricTaskScheduler(comm, &planner->collSymTaskQueue, plan);
+          if (result != ncclSuccess || plan->workBytes == 0) {
+            // This plan never reached the queue or acquired a graph reference.
+            plan->persistent = false;
+            NCCLCHECKIGNORE(reclaimPlan(comm, &plan->reclaimer), result);
+            if (result != ncclSuccess) goto failure;
+            continue;
+          }
         }
         else {
           if (planner->isExtKernel) {
@@ -1995,12 +2001,18 @@ ncclResult_t ncclLaunchPrepare(ncclComm_t comm) {
   }
 
   if (persistent) {
+    NCCLCHECKGOTO(ncclCudaGraphAddDestructor(planner->capturingGraph, persistentDestructor, (void*)planHead), result, failure);
     comm->sharedRes->persistentRefs += nPlans;
     comm->localPersistentRefs += nPlans;
-    NCCLCHECKGOTO(ncclCudaGraphAddDestructor(planner->capturingGraph, persistentDestructor, (void*)planHead), result, failure);
   }
 
 failure:
+  if (persistent) {
+    // groupCleanup skips graph-owned persistent plans. The failure label is
+    // reachable only before graph ownership has been transferred.
+    for (struct ncclKernelPlan* plan = ncclIntruQueueHead(&planner->planQueue);
+         plan != nullptr; plan = plan->next) plan->persistent = false;
+  }
   return result;
 }
 

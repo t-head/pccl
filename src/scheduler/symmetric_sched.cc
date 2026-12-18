@@ -9,6 +9,7 @@
 
 #include "scheduler.h"
 #include "sym_kernels.h"
+#include "check_items.h"
 #include "dev_runtime.h"
 #include "comm.h"
 #include "core.h"
@@ -16,13 +17,12 @@
 #include "bitops.h"
 #include "profiler.h"
 #include "allocator.h"
+#include "transport.h"
 #include <cstring>
 
 #include <hggc_fp16.h>
 
 NCCL_PARAM(SymNoWinEnable, "SYM_NOWIN_ENABLE", 0);
-
-PCCL_PARAM(SymkUseMultiTask, "SYMK_USE_MULTI_TASK", 0);
 
 extern int64_t pcclParamSymOpAccPrecisionInc();
 
@@ -88,6 +88,9 @@ ncclResult_t ncclMakeSymmetricTaskList(
   memset(tasksSymByFnOpTy, 0, sizeof(tasksSymByFnOpTy));
   *remainTasksHead = nullptr;
 
+  // Keep the ordinary queue intact if the budget cannot fit one Symk work.
+  if (comm->workArgsBytes < pcclSymkDevWorkArgs::calcArgsSize(MAXCHANNELS, 1)) return ncclSuccess;
+
   if (!ncclIntruQueueEmpty(collTaskQueue)) {
     NCCLCHECK(ncclDevrInitOnce(comm));
   }
@@ -102,7 +105,12 @@ ncclResult_t ncclMakeSymmetricTaskList(
       NCCLCHECK(ncclDevrFindWindow(comm, task->sendbuff, &task->sendWin));
       NCCLCHECK(ncclDevrFindWindow(comm, task->recvbuff, &task->recvWin));
       NCCLCHECK(ncclGetSymRegType(task->sendWin, task->recvWin, &task->winRegType));
+      // LSA kernels cannot dereference sysmem segments.
+      symAvailable = !ncclDevrWindowHasSysmemSegment(task->sendWin) &&
+                     !ncclDevrWindowHasSysmemSegment(task->recvWin);
+    }
 
+    if (symAvailable) {
       int index = (((int)task->func * ncclNumDevRedOps + symkOp) * ncclNumTypes + (int)task->datatype) * ncclNumSymRegTypes + (int)task->winRegType;
       if (tasksSymByFnOpTy[index] == nullptr) fnOpTySymIndices[fnOpTySymCount++] = index;
       task->next = tasksSymByFnOpTy[index];
@@ -121,18 +129,8 @@ ncclResult_t ncclMakeSymmetricTaskList(
   }
   if (!foundSymm) goto exit;
 
-  if (pcclParamSymkUseMultiTask() &&
-      comm->workArgsBytes < pcclSymkDevWorkArgs::calcArgsSize(MAXCHANNELS, 1)) {
-    WARN("workArgsBytes (%u) too small for symmetric kernel args", comm->workArgsBytes);
-    ret = ncclInternalError;
-    goto exit;
-  }
-
-  // Group tasks by (func, op, type, regType). Fast-path mode emits one plan
-  // per task (nWorks=1); multi-task mode batches until args-buffer is full.
   for (int cursor = 0; cursor < fnOpTySymCount; cursor++) {
     struct ncclTaskColl* task = tasksSymByFnOpTy[fnOpTySymIndices[cursor]];
-    bool useMulti = pcclParamSymkUseMultiTask() != 0;
     while (task != nullptr) {
       ncclSymkKernelId kernelId = ncclSymkKernelId_Count;
       int nChannels = MAXCHANNELS;
@@ -151,8 +149,9 @@ ncclResult_t ncclMakeSymmetricTaskList(
         count = alignUp(task->count, cellCount);
         countTotal += count;
         if (count > countMax) countMax = count;
-        bool overflow = useMulti && (pcclSymkDevWorkArgs::calcArgsSize(MAXCHANNELS, nWorks + 1) > comm->workArgsBytes);
-        if (!useMulti || overflow || task->next == nullptr) {
+        bool overflow = pcclSymkDevWorkArgs::calcArgsSize(MAXCHANNELS, nWorks + 1) > comm->workArgsBytes;
+        // Empty tasks have no cells to share with a multi-work channel range.
+        if (overflow || task->count == 0 || task->next == nullptr || task->next->count == 0) {
           task->isSymLast = 1;
           break;
         }
@@ -181,13 +180,6 @@ ncclResult_t ncclMakeSymmetricTaskList(
         if (!needFallback && !forced) {
           needFallback = !ncclParamSymNoWinEnable() && headTask->winRegType == ncclSymSendNonregRecvNonreg;
         }
-      }
-
-      // Override fallback when buffers contain sysmem segments
-      if (!needFallback) {
-        bool hasSysmemSegment = ncclDevrWindowHasSysmemSegment(headTask->sendWin) ||
-                                ncclDevrWindowHasSysmemSegment(headTask->recvWin);
-        needFallback = hasSysmemSegment;
       }
 
       if (kernelId == ncclSymkKernelId_Count || needFallback) {
@@ -233,81 +225,7 @@ exit:
   return ret;
 }
 
-static ncclResult_t ncclSymmetricTaskSchedulerFast(
-    struct pcclComm* comm,
-    struct ncclIntruQueue<struct ncclTaskColl, &ncclTaskColl::next>* symTaskQueue,
-    struct ncclKernelPlan* plan
-  ) {
-  struct ncclTaskColl* task = ncclIntruQueueDequeue(symTaskQueue);
-  ncclSymkKernelId kernelId = (ncclSymkKernelId)task->devFuncId;
-  int kernelIndex = ncclSymkGetKernelIndex(kernelId, task->opDev.op, task->datatype);
-
-  plan->isSymColl = true;
-  plan->threadPerBlock = task->nWarps * WARP_SIZE;
-  plan->hasProxyOps = false;
-  plan->symFuncIndex = (uint16_t)kernelId;
-  plan->kernelFn = ncclSymkKernelList_fast[kernelIndex];
-
-  plan->kernelArgsSize = sizeof(ncclSymDevArgs);
-
-  struct pcclSymkDevWork devWork = {};
-  ncclResult_t ret = ncclSymkMakeDevWork(comm, task, &devWork);
-  if (ret != ncclSuccess) {
-    ncclMemoryPoolFree(&comm->memPool_ncclTaskColl, task);
-    return ret;
-  }
-
-  // Resolve LSA-flat base on host (shadow pool gives the host copy of vidmem).
-  // NonregNonreg LL path: windows are NULL, fall back to raw user pointers
-  // and use symk window stride4G.
-  struct ncclWindow_vidmem* inWinHost = nullptr;
-  struct ncclWindow_vidmem* outWinHost = nullptr;
-  if (devWork.inputWin)
-    NCCLCHECK(ncclShadowPoolToHost(&comm->devrState.shadows, devWork.inputWin, &inWinHost));
-  if (devWork.outputWin)
-    NCCLCHECK(ncclShadowPoolToHost(&comm->devrState.shadows, devWork.outputWin, &outWinHost));
-
-  uint32_t stride4G = inWinHost  ? inWinHost->stride4G
-                    : outWinHost ? outWinHost->stride4G
-                    : (uint32_t)(comm->devrState.bigSize >> 32);
-
-  auto* args = ncclMemoryStackAlloc<ncclSymDevArgs>(&comm->memScoped);
-  args->comm.base         = comm->symkState.kcomm.base;
-  args->comm.stride4G     = stride4G;
-  args->comm.nRanks       = comm->symkState.kcomm.devComm.lsaSize;
-  args->comm.rank         = comm->symkState.kcomm.devComm.lsaRank;
-  args->comm.nRanks_rcp32 = comm->symkState.kcomm.devComm.lsaSize_rcp32;
-  args->rootRank          = devWork.rootRank;
-  args->nBlocks           = task->nMaxChannels;
-  args->redOpArg          = devWork.redOpArg;
-  args->nElts             = devWork.nElts;
-  args->input  = inWinHost
-                 ? (char*)::add4G((void*)inWinHost->lsaFlatBase,
-                                  (int)(args->comm.rank * inWinHost->stride4G)) + devWork.inputOff
-                 : (char*)devWork.inputOff;
-  args->output = outWinHost
-                 ? (char*)::add4G((void*)outWinHost->lsaFlatBase,
-                                  (int)(args->comm.rank * outWinHost->stride4G)) + devWork.outputOff
-                 : (char*)devWork.outputOff;
-  args->incPrecision = pcclParamSymOpAccPrecisionInc();
-
-  plan->kernelSymkArgs = (void*)args;
-  plan->workStorageType = ncclDevWorkStorageTypeArgs;
-  plan->workBytes = devWork.nElts * ncclTypeSize(task->datatype);
-  plan->channelMask = uint64_t(-1) >> (64 - task->nMaxChannels);
-  plan->groupApiEventHandle = task->groupApiEventHandle;
-
-  if (comm->rank == 0) {
-    INFO(NCCL_TUNING, "%s [Symmetric]: %ld Bytes -> Kernel %s nchannels %d nthreads %d",
-         ncclFuncToString(task->func), (long)(task->count * ncclTypeSize(task->datatype)),
-         ncclSymkKernelIdToString(task->devFuncId), task->nMaxChannels, plan->threadPerBlock);
-  }
-
-  ncclMemoryPoolFree(&comm->memPool_ncclTaskColl, task);
-  return ncclSuccess;
-}
-
-static ncclResult_t ncclSymmetricTaskSchedulerMulti(
+ncclResult_t ncclSymmetricTaskScheduler(
     struct pcclComm* comm,
     struct ncclIntruQueue<struct ncclTaskColl, &ncclTaskColl::next>* symTaskQueue,
     struct ncclKernelPlan* plan
@@ -324,7 +242,9 @@ static ncclResult_t ncclSymmetricTaskSchedulerMulti(
   ncclResult_t ret = ncclSuccess;
   int curChannel = 0;
   int curChannelWork = 0;
+  int launchChannels;
   int nMaxChannels = headTask->nMaxChannels;
+  ncclDataType_t datatype = headTask->datatype;
   struct pcclSymkDevWork* workBufPtr = nullptr;
   struct pcclSymkChannelWorkRange* workRangePtr = nullptr;
   const char* funcName = ncclFuncToString(headTask->func);
@@ -355,7 +275,8 @@ static ncclResult_t ncclSymmetricTaskSchedulerMulti(
          actualSize, nMaxChannels, workCount);
     return ncclInternalError;
   }
-  plan->kernelArgsSize = sizeof(pcclSymkDevWorkArgs4K);
+  // Used payload prefix; the pool capacity and by-value signature remain 4 KiB.
+  plan->kernelArgsSize = actualSize;
   argsBuf = (struct pcclSymkDevWorkArgs*)
       ncclMemoryPoolAlloc<pcclSymkDevWorkArgs4K>(&comm->memPool_kernelSymkArgs, &comm->memPermanent);
   if (!argsBuf) {
@@ -367,6 +288,7 @@ static ncclResult_t ncclSymmetricTaskSchedulerMulti(
   workRangePtr = argsBuf->getWorkRange();
   workBufPtr = argsBuf->getWorks(nMaxChannels);
   argsBuf->nMaxChannels = nMaxChannels;
+  argsBuf->maxDynamicSmem = 0;
 
   while (!ncclIntruQueueEmpty(symTaskQueue)) {
     struct pcclSymkDevWork devWork = {};
@@ -378,7 +300,12 @@ static ncclResult_t ncclSymmetricTaskSchedulerMulti(
     task = ncclIntruQueueDequeue(symTaskQueue);
     isSymLast = task->isSymLast;
 
-    NCCLCHECKGOTO(ncclSymkMakeDevWork(comm, task, &devWork), ret, fail);
+    ret = ncclSymkMakeDevWork(comm, task, &devWork);
+    if (ret != ncclSuccess) {
+      ncclMemoryPoolFree(&comm->memPool_ncclTaskColl, task);
+      goto fail;
+    }
+    devWork.flags = pcclParamSymOpAccPrecisionInc() != 0 ? pcclSymkWorkFlagIncPrecision : 0;
 
     cellLeft = taskCell = DIVUP(task->count, cellCount);
     for (; curChannel < nMaxChannels;) {
@@ -429,21 +356,59 @@ static ncclResult_t ncclSymmetricTaskSchedulerMulti(
     if (curChannel == nMaxChannels) {
       WARN("pcclSymmetricTaskScheduler ran out of channel space (nMaxChannels=%d, workCount=%d, workIndex=%d)",
            nMaxChannels, workCount, workIndex);
+      ret = ncclInternalError;
       goto fail;
     }
   }
   if (remainCell < cellPerChannel) curChannel++;
+  argsBuf->wholeWork = workIndex == 1 && curChannel != 0 && workBufPtr[0].sChannelId == 0 &&
+                       workBufPtr[0].nChannels == curChannel && workRangePtr[curChannel-1].fracHi == 0xffff;
 
   memcpy(&argsBuf->kcomm, &comm->symkState.kcomm, sizeof(comm->symkState.kcomm));
-  plan->workBytes = totalCount * ncclTypeSize(headTask->datatype);
-  plan->channelMask = uint64_t(-1) >> (64 - curChannel);
+  plan->workBytes = totalCount * ncclTypeSize(datatype);
+  launchChannels = curChannel;
+  // Keep the tuned parallelism for a single cell on a multi-node LSA team.
+  if (kernelId == ncclSymkKernelId_ReduceScatter_LL && comm->MNNVL &&
+      workIndex == 1 && curChannel == 1 && logCount == (ssize_t)cellCount && nMaxChannels > 1) {
+    // The fabric clique can be a single topology node across physical hosts.
+    const uint64_t host = comm->peerInfo[comm->rank].hostHash;
+    for (int rank = 0; rank < comm->nRanks; rank++) {
+      if (comm->peerInfo[rank].hostHash != host) {
+        launchChannels = nMaxChannels;
+        break;
+      }
+    }
+  }
+  // A 1 KiB cell can require several RS_LL send passes on Zhenwu 810E. Use at most
+  // the tuned CTA budget, and keep the regular table when one pass suffices.
+  if (comm->compCap == 80 && kernelId == ncclSymkKernelId_ReduceScatter_LL &&
+      workIndex == 1 && curChannel > 0 && curChannel < nMaxChannels &&
+      size_t(totalCount) == size_t(curChannel)*cellCount) {
+    const size_t packs = DIVUP(size_t(logCount)*ncclTypeSize(datatype), size_t(8));
+    auto const* device = pcclGetPpuDevInfo();
+    if (device && device->ppuType == _PPU_ZW810E) {
+      const int blocks = int(DIVUP(packs*comm->nRanks, size_t(plan->threadPerBlock)));
+      launchChannels = std::max(launchChannels, std::min(blocks, nMaxChannels));
+    }
+    if (launchChannels > curChannel) {
+      // Rewrite every launched channel, including any fabric expansion above.
+      // At most 64 cells (8192 packs) fit here, so 16-bit fractions decode exactly.
+      for (int c=0; c < launchChannels; ++c) {
+        const size_t end = (c+1)*packs/launchChannels;
+        workRangePtr[c].workHi = 0;
+        workRangePtr[c].fracHi = uint16_t(DIVUP(end*65536, packs)-1);
+      }
+      workBufPtr[0].nChannels = launchChannels;
+    }
+  }
+  plan->channelMask = launchChannels == 0 ? 0 : uint64_t(-1) >> (64 - launchChannels);
   plan->kernelSymkArgs = (void*)argsBuf;
   plan->workStorageType = ncclDevWorkStorageTypeArgs;
 
   if (comm->rank == 0) {
     INFO(NCCL_TUNING, "%s [Symmetric]: %ld Bytes -> Kernel %s nchannels %d nthreads %d nWorks %d",
-         funcName, (long)(logCount * ncclTypeSize(headTask->datatype)),
-         kName, curChannel, plan->threadPerBlock, workCount);
+         funcName, (long)(logCount * ncclTypeSize(datatype)),
+         kName, launchChannels, plan->threadPerBlock, workCount);
   }
 
 exit:
@@ -454,14 +419,4 @@ fail:
         reinterpret_cast<pcclSymkDevWorkArgs4K*>(argsBuf));
   }
   goto exit;
-}
-
-ncclResult_t ncclSymmetricTaskScheduler(
-    struct pcclComm* comm,
-    struct ncclIntruQueue<struct ncclTaskColl, &ncclTaskColl::next>* symTaskQueue,
-    struct ncclKernelPlan* plan
-  ) {
-  if (pcclParamSymkUseMultiTask())
-    return ncclSymmetricTaskSchedulerMulti(comm, symTaskQueue, plan);
-  return ncclSymmetricTaskSchedulerFast(comm, symTaskQueue, plan);
 }
