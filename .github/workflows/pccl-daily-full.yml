@@ -1,5 +1,5 @@
 name: PCCL dual-platform daily grouped execution
-run-name: ${{ inputs.recover_pr387_rack_local && 'PCCL PR 387 recover rack-local report' || inputs.rebuild_pr387_cross_rack && 'PCCL PR 387 cross-rack ICN8 and ICN16 rebuild' || inputs.rerun_pr387_cross_rack && 'PCCL PR 387 cross-rack ICN8 and ICN16 retry' || inputs.benchmark_pr387 && 'PCCL PR 387 paired Op Perf (ICN and RDMA)' || format('PCCL {0} test · build artifact {1}', inputs.dataset, inputs.build_artifact_id) }}
+run-name: ${{ inputs.recover_pr387_rack_local && 'PCCL PR 387 recover rack-local report' || inputs.rerun_pr387_rack_local && 'PCCL PR 387 rack-local Op Perf A/B rerun' || inputs.rebuild_pr387_cross_rack && 'PCCL PR 387 cross-rack ICN8 and ICN16 rebuild' || inputs.rerun_pr387_cross_rack && 'PCCL PR 387 cross-rack ICN8 and ICN16 retry' || inputs.benchmark_pr387 && 'PCCL PR 387 paired Op Perf (ICN and RDMA)' || format('PCCL {0} test · build artifact {1}', inputs.dataset, inputs.build_artifact_id) }}
 
 on:
   # build-artifactory-ppu.yml dispatches this run immediately after uploading the for-test row.
@@ -15,6 +15,10 @@ on:
         default: false
       rerun_pr387_cross_rack:
         description: Reuse the original PR 387 bundles and rerun only ICN8 and ICN16
+        type: boolean
+        default: false
+      rerun_pr387_rack_local:
+        description: Reuse the original PR 387 bundles and rerun rack-local single-node, two-node, and two-node RDMA Op Perf
         type: boolean
         default: false
       rebuild_pr387_cross_rack:
@@ -79,7 +83,7 @@ permissions:
   actions: read
 
 concurrency:
-  group: pccl-full-${{ inputs.build_artifact_id }}
+  group: pccl-full-${{ inputs.build_artifact_id }}${{ inputs.rerun_pr387_rack_local && '-pr387-rack-local' || '' }}
   cancel-in-progress: false
 
 env:
@@ -205,14 +209,15 @@ jobs:
                           print(case, 'raw.log unavailable:', exc.strerror)
           PYLOG
   paired:
-    if: (inputs.benchmark_pr387 || inputs.rerun_pr387_cross_rack || inputs.rebuild_pr387_cross_rack) && !inputs.read_pr387_diagnostics && !inputs.recover_pr387_rack_local && github.ref == 'refs/heads/bench/pr387-op-perf-ab'
+    if: (inputs.benchmark_pr387 || inputs.rerun_pr387_cross_rack || inputs.rebuild_pr387_cross_rack || inputs.rerun_pr387_rack_local) && !inputs.read_pr387_diagnostics && !inputs.recover_pr387_rack_local && github.ref == 'refs/heads/bench/pr387-op-perf-ab'
     uses: ./.github/workflows/pccl-pr387-op-perf-ab.yml
     with:
-      cross_rack_only: ${{ inputs.rerun_pr387_cross_rack || inputs.rebuild_pr387_cross_rack }}
-      reuse_bundles: ${{ inputs.rerun_pr387_cross_rack && !inputs.rebuild_pr387_cross_rack }}
+      cross_rack_only: ${{ !inputs.rerun_pr387_rack_local && (inputs.rerun_pr387_cross_rack || inputs.rebuild_pr387_cross_rack) }}
+      rack_local_only: ${{ inputs.rerun_pr387_rack_local }}
+      reuse_bundles: ${{ inputs.rerun_pr387_rack_local || (inputs.rerun_pr387_cross_rack && !inputs.rebuild_pr387_cross_rack) }}
     secrets: inherit
   bundle:
-    if: '!inputs.benchmark_pr387 && !inputs.read_pr387_diagnostics && !inputs.recover_pr387_rack_local && !inputs.rerun_pr387_cross_rack && !inputs.rebuild_pr387_cross_rack'
+    if: '!inputs.benchmark_pr387 && !inputs.read_pr387_diagnostics && !inputs.recover_pr387_rack_local && !inputs.rerun_pr387_cross_rack && !inputs.rebuild_pr387_cross_rack && !inputs.rerun_pr387_rack_local'
     name: Download and stage the for-test bundle
     runs-on: k8s-runner-group-cpu-thead
     container:
@@ -1060,7 +1065,7 @@ jobs:
   summary:
     name: Daily grouped result summary and NAS cleanup
     needs: [bundle, prepare, stage-cache, execute]
-    if: always() && !inputs.benchmark_pr387 && !inputs.read_pr387_diagnostics && !inputs.recover_pr387_rack_local && !inputs.rerun_pr387_cross_rack && !inputs.rebuild_pr387_cross_rack
+    if: always() && !inputs.benchmark_pr387 && !inputs.read_pr387_diagnostics && !inputs.recover_pr387_rack_local && !inputs.rerun_pr387_cross_rack && !inputs.rebuild_pr387_cross_rack && !inputs.rerun_pr387_rack_local
     env:
       HPN_SDK_URL: ${{ needs.prepare.outputs.hpn_sdk_url }}
     runs-on: k8s-runner-group-cpu-thead

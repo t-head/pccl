@@ -5,6 +5,9 @@ on:
       cross_rack_only:
         type: boolean
         default: false
+      rack_local_only:
+        type: boolean
+        default: false
       reuse_bundles:
         type: boolean
         default: false
@@ -12,7 +15,7 @@ permissions:
   contents: read
   actions: read
 concurrency:
-  group: pccl-pr387-op-perf-ab-${{ inputs.cross_rack_only && 'cross-rack-retry' || 'full' }}
+  group: pccl-pr387-op-perf-ab-${{ inputs.rack_local_only && 'rack-local' || inputs.cross_rack_only && 'cross-rack-retry' || 'full' }}
   cancel-in-progress: false
 env:
   BASE_SHA: 892120f85f94efd1f9ef84c81e97545404398540
@@ -139,6 +142,7 @@ jobs:
         shell: bash
         env:
           CROSS_RACK_ONLY: ${{ inputs.cross_rack_only }}
+          RACK_LOCAL_ONLY: ${{ inputs.rack_local_only }}
         run: |
           python3 - <<'PY'
           import json, os
@@ -150,6 +154,8 @@ jobs:
           ]
           if os.environ['CROSS_RACK_ONLY'] == 'true':
               all_groups = [g for g in all_groups if g['policy'] == 'spread']
+          elif os.environ['RACK_LOCAL_ONLY'] == 'true':
+              all_groups = [g for g in all_groups if g['policy'] != 'spread']
           with open(os.environ['GITHUB_OUTPUT'], 'a') as f:
               print('matrix=' + json.dumps({'include': all_groups}, separators=(',', ':')), file=f)
           PY
@@ -251,29 +257,44 @@ jobs:
         shell: bash
         env:
           CROSS_RACK_ONLY: ${{ inputs.cross_rack_only }}
+          RACK_LOCAL_ONLY: ${{ inputs.rack_local_only }}
         run: |
           set -eu
           report_scope=()
           if [ "$CROSS_RACK_ONLY" = true ]; then report_scope=(--cross-rack-only); fi
+          if [ "$RACK_LOCAL_ONLY" = true ]; then report_scope=(--rack-local-only); fi
           python3 -S -B pccl/.github/benchmarks/pr387-report.py \
             "/wl_nas/devops/$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT/ab-results" report "${report_scope[@]}"
           cat report/report.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Generate standalone rack-local A/B comparison HTML
+        if: inputs.rack_local_only
+        shell: bash
+        env:
+          BENCHMARK_RESULT: ${{ needs.benchmark.result }}
+        run: |
+          python3 -S -B pccl/.github/benchmarks/pr387-rack-local-html.py report \
+            "report/pccl-pr387-rack-local-$GITHUB_RUN_ID.html" --run-id "$GITHUB_RUN_ID" \
+            --run-url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
+            --benchmark-result "$BENCHMARK_RESULT" --base-sha "$BASE_SHA" --patch-sha "$PATCH_SHA"
       - uses: actions/upload-artifact@v4
         with:
           name: pr387-op-perf-comparison
           path: report/
           if-no-files-found: error
           retention-days: 90
-      - name: Require cross-rack retry results from both allocations
-        if: always() && inputs.cross_rack_only
+      - name: Require results from both requested allocations
+        if: always() && (inputs.cross_rack_only || inputs.rack_local_only)
         shell: bash
         env:
           BENCHMARK_RESULT: ${{ needs.benchmark.result }}
+          RACK_LOCAL_ONLY: ${{ inputs.rack_local_only }}
         run: |
           set -euo pipefail
           root="/wl_nas/devops/$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT/ab-results"
           test "$BENCHMARK_RESULT" = success
-          for group in cross-rack-2n cross-rack-4n; do
+          groups=(cross-rack-2n cross-rack-4n)
+          if [ "$RACK_LOCAL_ONLY" = true ]; then groups=(single same-rack-2n); fi
+          for group in "${groups[@]}"; do
             for pair in 1 2 3; do
               for variant in A B; do test -s "$root/$group/$pair-$variant/results.csv"; done
             done
