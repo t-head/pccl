@@ -454,6 +454,7 @@ struct pcclComm {
   // All-rank agreement on SM89+, ICNS presence and no explicit algorithm/kernel selection.
   bool ceAutoAllGatherEligible;
   uint8_t ll128RingQuantum; // Common number of payload grains for Ring AllReduce tails.
+  bool ll128HalfWidth; // All ranks use the half-width LL128 thread budget.
   PPU_TYPE ppuType; // PPU model type
   pcclICNRemoteDeviceType_t icnRmtType; // ICN remote device type
   int64_t busId;   // my PCI bus ID in int format
@@ -797,6 +798,8 @@ inline ncclResult_t ncclCommSetAsyncError(ncclComm_t comm, ncclResult_t nextStat
   __atomic_store_n(&comm->asyncResult, nextState, __ATOMIC_RELEASE);
   return ncclSuccess;
 }
+
+bool ncclPreferFewerWarps(ncclComm_t comm, int nNodes);
 
 bool pcclEnableGlobalIcnP2pThroughSwitchOpt(ncclComm_t comm);
 

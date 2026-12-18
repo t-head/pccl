@@ -1261,7 +1261,8 @@ static ncclResult_t initTransportsRank(ncclComm_t comm, ncclComm_t parent, uint6
     int p2pnChannelsPerPeer;
     int p2pMaxPeers;
     int ceAutoAllGatherEligible;
-    int ll128RingQuantum;
+    uint8_t ll128RingQuantum;
+    bool ll128HalfWidth;
     struct graphInfo graphInfo[NCCL_ALGO_RING + 1];
     struct ncclTopoRanks topoRanks;
   } ;
@@ -1499,7 +1500,12 @@ static ncclResult_t initTransportsRank(ncclComm_t comm, ncclComm_t parent, uint6
 
   allGather3Data[rank].nChannels = comm->nChannels;
   allGather3Data[rank].nGraphChannels = comm->nGraphChannels;
-  allGather3Data[rank].ll128RingQuantum = ll128RingQuantum(ncclParamLl128Nthreads());
+  {
+    const int64_t nt = ncclParamLl128Nthreads();
+    allGather3Data[rank].ll128RingQuantum = ll128RingQuantum(nt);
+    allGather3Data[rank].ll128HalfWidth = nt > 0 ? nt == NCCL_LL128_MAX_NTHREADS / 2
+                                                : ncclPreferFewerWarps(comm, nNodes);
+  }
   allGather3Data[rank].ceAutoAllGatherEligible =
       minCompCap >= 89 && algoStr == nullptr &&
       pcclGetEnvWithDualPrefix("PCCL_SYM_KERNEL") == nullptr && pcclParamSymKernelId() < 0 &&
@@ -1510,9 +1516,11 @@ static ncclResult_t initTransportsRank(ncclComm_t comm, ncclComm_t parent, uint6
   // All ranks must agree before any collective can switch between CE and kernels.
   comm->ceAutoAllGatherEligible = true;
   comm->ll128RingQuantum = allGather3Data[0].ll128RingQuantum;
+  comm->ll128HalfWidth = true;
   for (int r = 0; r < nranks; r++) {
     // A local tuner override must never change the boundaries independently.
     if (allGather3Data[r].ll128RingQuantum != comm->ll128RingQuantum) comm->ll128RingQuantum = 1;
+    comm->ll128HalfWidth &= allGather3Data[r].ll128HalfWidth;
     comm->ceAutoAllGatherEligible &= allGather3Data[r].ceAutoAllGatherEligible != 0;
   }
 

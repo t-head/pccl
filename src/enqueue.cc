@@ -1770,6 +1770,24 @@ static ncclResult_t scheduleCollTasksToPlan(ncclComm_t comm, struct ncclKernelPl
       const size_t cellBytes = ROUNDUP(DIVUP(ncclMinTrafficPerChannel, trafficPerByte), size_t(16));
       ncclCollChannelLayout layout = ncclComputeCollChannelLayout(head->count, cellBytes / eltSize,
           cellBytes * trafficPerByte, trafficPerChannel, currentTraffic, channelId, channelLimit);
+      uint32_t arQuantum = comm->ll128RingQuantum;
+      if (singleColl && comm->nNodes == 1 && comm->ll128HalfWidth && head->func == ncclFuncAllReduce &&
+          head->algorithm == NCCL_ALGO_RING && head->protocol == NCCL_PROTO_LL128 && arQuantum > 1) {
+        // Within one Ring loop, balance channels in payload grains.
+        // Use a half-round minimum stride. Beyond the first worker round,
+        // keep half-round alignment to avoid short extra iterations.
+        const size_t grainElems = ncclProtoGrainSize(NCCL_PROTO_LL128) / eltSize;
+        const size_t grains = DIVUP(DIVUP(head->count, size_t(channelLimit)), grainElems);
+        const size_t perRank = DIVUP(grains, size_t(comm->nRanks));
+        const size_t capacity = ll128PayloadBytes(comm->buffSizes[NCCL_PROTO_LL128] / NCCL_STEPS);
+        if (perRank <= capacity / ncclProtoGrainSize(NCCL_PROTO_LL128)) {
+          const uint32_t halfRound = arQuantum / 2;
+          arQuantum = perRank <= arQuantum ? std::max(halfRound, uint32_t(perRank)) : halfRound;
+          const size_t traffic = grainElems * eltSize * trafficPerByte;
+          layout = ncclComputeCollChannelLayout(head->count, grainElems, traffic,
+              grains * traffic, 0, 0, channelLimit);
+        }
+      }
       if (singleColl && head->algorithm == NCCL_ALGO_RING && head->protocol == NCCL_PROTO_LL128 &&
           (head->func == ncclFuncAllGather || head->func == ncclFuncReduceScatter)) {
         alignSingleLl128RingLayout(head, eltSize, trafficPerByte, channelLimit,
@@ -1805,7 +1823,7 @@ static ncclResult_t scheduleCollTasksToPlan(ncclComm_t comm, struct ncclKernelPl
         chunks[part] = chunkSize / grainBytes;
         if (head->func == ncclFuncAllReduce && head->algorithm == NCCL_ALGO_RING &&
             head->protocol == NCCL_PROTO_LL128) {
-          chunks[part] = ringTailGrains(partBytes, comm->nRanks, grainBytes, chunks[part], comm->ll128RingQuantum);
+          chunks[part] = ringTailGrains(partBytes, comm->nRanks, grainBytes, chunks[part], arQuantum);
         } else if (head->func == ncclFuncAllReduce && head->algorithm == NCCL_ALGO_RING &&
                    head->protocol == NCCL_PROTO_LL) {
           // One LL payload round at the minimum Ring width. The stride

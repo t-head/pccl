@@ -236,10 +236,14 @@ int pcclPatEnable(ncclComm_t comm) {
   return 1;
 }
 
+bool ncclPreferFewerWarps(ncclComm_t comm, int nNodes) {
+  // Use the same default during bootstrap and model tuning.
+  return comm->ppuType == _PPU_ZW810E && comm->nRanks == 16 && nNodes == 1;
+}
+
 ncclResult_t ncclTopoTuneModel(ncclComm_t comm, int minCompCap, int maxCompCap, struct ncclTopoGraph* treeGraph,
     struct ncclTopoGraph* ringGraph, struct ncclTopoGraph* fcGraph) {
-  // on 810e single node tp16 scenario, use less warps for simplebulk/ll128 proto when use ring algo will achieve better performance.
-  bool lessWarps = comm->ppuType == _PPU_ZW810E && comm->nRanks == 16 && comm->nNodes == 1;
+  const bool lessWarps = ncclPreferFewerWarps(comm, comm->nNodes);
   int simpleDefaultThreads = ((ringGraph->speedIntra*ringGraph->nChannels <= PCI_WIDTH) || lessWarps) ? NCCL_SIMPLE_MAX_NTHREADS/2 : NCCL_SIMPLE_MAX_NTHREADS;
   // SIMPLE_BULK_AR
   comm->maxThreads[NCCL_ALGO_RING][NCCL_PROTO_SIMPLE_BULK_AR] =
