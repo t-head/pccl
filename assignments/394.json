@@ -1,0 +1,21 @@
+{
+  "classification": {
+    "base_ref": "main",
+    "head_sha": "1666a8fed8c69415b3d93a27f93bc58d8b2345cd",
+    "input_fingerprint": "466adce51f11e00eae9f8e31f5d5db121ba0f43202da6687bafbf10bb75e58b5",
+    "omitted_patches": [],
+    "pr_number": 394,
+    "proposal": {
+      "additional_modules": [],
+      "modules": [
+        "copy-engine"
+      ],
+      "reason": "The main behavioral change is CE/DMA collective synchronization for SHM paths: src/ce_coll/ce_coll_shm.cc introduces non-kernel barrier protocols (ceShmWrite64/ceShmMemcpy), phase-specific ready/forward/complete sync, and replaces ncclMemOpSync calls across SHM CE collective ops with ceShmSync. Related edits in src/ce_coll.cc and src/include/ce_coll.h allocate/manage CE sync slots and mode state, while init.cc only negotiates that CE mode across ranks and gates eligibility; these are feature-specific wiring for CE execution, so copy-engine is the most specific owner over broader communicator/init modules."
+    },
+    "run_number": 732
+  },
+  "pending_run_id": 50216849293,
+  "reviewers": {
+    "copy-engine": 341341178
+  }
+}
