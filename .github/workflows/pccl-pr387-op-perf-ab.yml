@@ -170,6 +170,8 @@ jobs:
   benchmark:
     name: Paired Op Perf (${{ matrix.group }})
     needs: stage
+    # In artifact-reuse mode the skipped build is an ancestor of stage.
+    if: ${{ !cancelled() && needs.stage.result == 'success' && needs.stage.outputs.matrix != '' }}
     runs-on: k8s-runner-group-cpu-thead
     container:
       image: ghcr.io/actions/actions-runner:latest
@@ -276,3 +278,17 @@ jobs:
           path: report/
           if-no-files-found: error
           retention-days: 90
+      - name: Require cross-rack retry results from both allocations
+        if: always() && inputs.cross_rack_retry
+        shell: bash
+        env:
+          BENCHMARK_RESULT: ${{ needs.benchmark.result }}
+        run: |
+          set -euo pipefail
+          root="/wl_nas/devops/$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT/ab-results"
+          test "$BENCHMARK_RESULT" = success
+          for group in cross-rack-2n cross-rack-4n; do
+            for pair in 1 2 3; do
+              for variant in A B; do test -s "$root/$group/$pair-$variant/results.csv"; done
+            done
+          done

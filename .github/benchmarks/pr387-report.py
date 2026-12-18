@@ -64,6 +64,11 @@ def collect(root, groups=GROUPS):
                     for r in parse_performance(log, allow_unsupported=True, skip_malformed=True):
                         if r['wrong'] == 'N/A':
                             continue
+                        # These are actual byte counts, not the nominal -b/-f sweep.
+                        # Small requested sizes can round down to the same zero payload.
+                        if int(r['size']) == 0 and int(r['count']) == 0:
+                            counts[group, pair, variant]['ZERO_SIZE_POINTS_EXCLUDED'] += 1
+                            continue
                         key = (group, suite, case, *(r[k] for k in KEYS))
                         values = tuple(float(r[k]) for k in METRICS)
                         if key in seen or not all(math.isfinite(x) for x in values) or values[0] <= 0 or any(x < 0 for x in values):
@@ -83,9 +88,10 @@ def collect(root, groups=GROUPS):
     return points, raw_readings, anomaly, counts
 
 
-def main(root, output, cross_rack_only=False):
+def main(root, output, cross_rack_only=False, rack_local_only=False):
     groups = {g: count for g, count in GROUPS.items()
-              if not cross_rack_only or g.startswith('cross-rack-')}
+              if (not cross_rack_only or g.startswith('cross-rack-'))
+              and (not rack_local_only or not g.startswith('cross-rack-'))}
     output.mkdir(parents=True, exist_ok=True)
     points, readings, anomalies, counts = collect(root, groups)
     header = ('group', 'suite', 'case', *KEYS)
@@ -119,7 +125,9 @@ def main(root, output, cross_rack_only=False):
     for g, count in groups.items():
         values = [' / '.join(str(counts[g, p, v]['PASS']) for p in (1, 2, 3)) for v in ('A', 'B')]
         out.append(f'| {g} | {count} | {values[0]} | {values[1]} |')
-    out += ['', f'完整配对点 **{len(compared)}**；样本不足点 **{len(incomplete)}**；用例或分组异常 **{len(anomalies)}**。',
+    zero_points = sum(c['ZERO_SIZE_POINTS_EXCLUDED'] for c in counts.values())
+    out += ['', f'已排除 {zero_points} 条原始 0 B 测量记录（不映射为非零实测数据）。',
+            '', f'完整配对点 **{len(compared)}**；样本不足点 **{len(incomplete)}**；用例或分组异常 **{len(anomalies)}**。',
             '', '| 场景 | 内存布局 | 配对点数 | 耗时变化点位中位数 | 至少快 5% | 至少慢 5% |', '|---|---|---:|---:|---:|---:|']
     for (suite, placement), values in sorted(rollup.items()):
         out.append(f'| {SUITES.get(suite, suite)} | {placement} | {len(values)} | {statistics.median(values):+.2f}% | '
@@ -135,5 +143,7 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('root', type=Path)
     parser.add_argument('output', type=Path)
-    parser.add_argument('--cross-rack-only', action='store_true')
+    scope = parser.add_mutually_exclusive_group()
+    scope.add_argument('--cross-rack-only', action='store_true')
+    scope.add_argument('--rack-local-only', action='store_true')
     main(**vars(parser.parse_args()))

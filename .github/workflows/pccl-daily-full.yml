@@ -1,10 +1,14 @@
 name: PCCL dual-platform daily grouped execution
-run-name: ${{ inputs.rerun_pr387_cross_rack && 'PCCL PR 387 cross-rack ICN8 and ICN16 retry' || inputs.benchmark_pr387 && 'PCCL PR 387 paired Op Perf (ICN and RDMA)' || format('PCCL {0} test · build artifact {1}', inputs.dataset, inputs.build_artifact_id) }}
+run-name: ${{ inputs.recover_pr387_rack_local && 'PCCL PR 387 recover rack-local report' || inputs.rerun_pr387_cross_rack && 'PCCL PR 387 cross-rack ICN8 and ICN16 retry' || inputs.benchmark_pr387 && 'PCCL PR 387 paired Op Perf (ICN and RDMA)' || format('PCCL {0} test · build artifact {1}', inputs.dataset, inputs.build_artifact_id) }}
 
 on:
   # build-artifactory-ppu.yml dispatches this run immediately after uploading the for-test row.
   workflow_dispatch:
     inputs:
+      recover_pr387_rack_local:
+        description: Regenerate the rack-local report using only retained NAS results
+        type: boolean
+        default: false
       read_pr387_diagnostics:
         description: Read existing AllGather and AllReduce logs without launching tests
         type: boolean
@@ -83,6 +87,36 @@ env:
   REQUESTED_EXECUTION_TIMEOUT_MINUTES: ${{ inputs.execution_timeout_minutes }}
 
 jobs:
+  recover-paired-rack-local:
+    if: inputs.recover_pr387_rack_local && github.ref == 'refs/heads/bench/pr387-op-perf-ab'
+    name: Regenerate retained rack-local results
+    runs-on: k8s-runner-group-cpu-thead
+    container:
+      image: ghcr.io/actions/actions-runner:latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: pccl
+          persist-credentials: false
+      - name: Compute paired measurements without re-running tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          root=/wl_nas/devops/50198348735-1/ab-results
+          for group in single same-rack-2n; do
+            for pair in 1 2 3; do
+              for variant in A B; do test -s "$root/$group/$pair-$variant/results.csv"; done
+            done
+          done
+          python3 -S -B pccl/.github/benchmarks/pr387-report.py "$root" report --rack-local-only
+          cat report/report.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pr387-rack-local-recovered-report
+          path: report/
+          if-no-files-found: error
+          retention-days: 90
   read-paired-diagnostics:
     if: inputs.read_pr387_diagnostics && github.ref == 'refs/heads/bench/pr387-op-perf-ab'
     name: Read existing paired benchmark diagnostics (${{ matrix.probe }})
@@ -167,13 +201,13 @@ jobs:
                           print(case, 'raw.log unavailable:', exc.strerror)
           PYLOG
   paired:
-    if: (inputs.benchmark_pr387 || inputs.rerun_pr387_cross_rack) && !inputs.read_pr387_diagnostics && github.ref == 'refs/heads/bench/pr387-op-perf-ab'
+    if: (inputs.benchmark_pr387 || inputs.rerun_pr387_cross_rack) && !inputs.read_pr387_diagnostics && !inputs.recover_pr387_rack_local && github.ref == 'refs/heads/bench/pr387-op-perf-ab'
     uses: ./.github/workflows/pccl-pr387-op-perf-ab.yml
     with:
       cross_rack_retry: ${{ inputs.rerun_pr387_cross_rack }}
     secrets: inherit
   bundle:
-    if: '!inputs.benchmark_pr387 && !inputs.read_pr387_diagnostics && !inputs.rerun_pr387_cross_rack'
+    if: '!inputs.benchmark_pr387 && !inputs.read_pr387_diagnostics && !inputs.recover_pr387_rack_local && !inputs.rerun_pr387_cross_rack'
     name: Download and stage the for-test bundle
     runs-on: k8s-runner-group-cpu-thead
     container:
@@ -1021,7 +1055,7 @@ jobs:
   summary:
     name: Daily grouped result summary and NAS cleanup
     needs: [bundle, prepare, stage-cache, execute]
-    if: always() && !inputs.benchmark_pr387 && !inputs.read_pr387_diagnostics && !inputs.rerun_pr387_cross_rack
+    if: always() && !inputs.benchmark_pr387 && !inputs.read_pr387_diagnostics && !inputs.recover_pr387_rack_local && !inputs.rerun_pr387_cross_rack
     env:
       HPN_SDK_URL: ${{ needs.prepare.outputs.hpn_sdk_url }}
     runs-on: k8s-runner-group-cpu-thead
