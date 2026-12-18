@@ -11,7 +11,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define PCCLX_GIN_EIC_VERSION 100
+#define PCCLX_GIN_EIC_VERSION 102
 
 // The stock SOE GPU MTT holds 16384 4 KiB pages. Allow for one extra
 // page if the beginning of a memory registration is not page-aligned.
@@ -22,7 +22,7 @@ static constexpr size_t pcclxGinEicMaxTransferBytes = 32u * 1024u * 1024u;
 struct pcclxGinEicMrAddress {
   uint64_t base;
   uint32_t key;
-  uint32_t reserved;
+  uint32_t localRkey;  // Used only in the local segment table.
 };
 
 struct pcclxGinEicMemHandle {
@@ -30,15 +30,60 @@ struct pcclxGinEicMemHandle {
   const pcclxGinEicMrAddress* remote;  // [peer][segment]
   size_t bytes;
   size_t segments;
+  uint16_t target;  // Local memory only. Host = 0, device = owning ordinal + 1.
 };
 
-// One zero-initialized slot per issue QP. The NOFETCH_ADD response SGE
-// covers only atomicResponse. The two software frontiers last as long as the QP.
+struct pcclxGinEicQp;
+
+// The producer tags only application GETs. The poller owns the two independent
+// masks, indexed by SQ ticket and physical CQ pair respectively.
+struct pcclxGinEicGetSlot {
+  uint64_t end;
+  uint32_t rkey;
+  uint16_t target;
+  uint8_t doneMask;
+  uint8_t seenMask;
+};
+static_assert(sizeof(pcclxGinEicGetSlot) == 16, "EIC completion slot stride");
+
+struct pcclxGinEicReadTarget {
+  uint64_t first;
+  uint64_t address;
+  uint32_t rkey;
+  uint16_t target;
+};
+
+struct pcclxGinEicReadback {
+  pcclxGinEicQp* self;
+  pcclxGinEicGetSlot* slots;
+  uint64_t hostByte;
+  uint32_t hostLkey;
+  int lock;
+  // Under pollLock, one entry per destination, ordered by first retired GET.
+  pcclxGinEicReadTarget* pending;
+  uint32_t count;
+  uint32_t capacity;
+  uint16_t home;
+  unsigned long long otherGetEnd;
+  uint64_t last;
+  // lock protects the outstanding self READ, including across an aborted wait.
+  // Contending waiters may acquire-load its first GET ticket independently.
+  uint64_t inFlightFirst;
+  uint64_t inFlightLast;
+  uint64_t ticket;
+};
+
+// One slot per issue QP. Only atomicResponse is a NOFETCH_ADD response SGE.
+// The v100 host zeroed the last five words.
 struct pcclxGinEicQpSink {
   uint64_t atomicResponse;
   unsigned long long requested;
   unsigned long long acknowledged;
-  uint64_t reserved[5];
+  unsigned long long postedGetEnd;
+  pcclxGinEicReadback* readback;
+  unsigned long long visibleGetEnd;
+  uint64_t trackedEnd;  // Under pollLock, high water mark for non-empty masks.
+  uint64_t version;
 };
 static_assert(sizeof(pcclxGinEicQpSink) == 64, "EIC v100 QP sink stride");
 static_assert(offsetof(pcclxGinEicQpSink, atomicResponse) == 0, "EIC atomic response offset");

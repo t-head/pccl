@@ -36,6 +36,22 @@ A positive `ginQueueDepth` overrides the environment. Zero selects
 default of 1024. Valid requested depths are 1 through 32768. The allocated
 send queue has at least 128 slots and rounds up to a power of two.
 
+## EIC doorbell ordering
+
+Within a warp, lanes reserving slots together on one QP for PUT, PutValue
+or signal fill their WQEs in parallel. After each writer fences its stores,
+the group synchronizes and one lane publishes the contiguous batch. It rings
+only through the last explicitly requested position. The group synchronizes
+again before continuing to the next segment. GET retains per-lane publication.
+
+Other QPs can ring their doorbells concurrently. A QP's posting lock orders its SQ
+and CQ writes across warps. A submitter can cover a newer published request
+from another warp, but aggregate-only WQEs remain deferred until a submit,
+flush or credit wait covers them. Acknowledgement follows the MMIO store.
+
+CQ waiters on the same QP share the furthest wait target. Each QP's leader
+can poll and return its own CQ credits independently.
+
 ## EIC traffic class and service level
 
 `PCCL_IB_TC` and `PCCL_IB_SL` each default to 0. Set either to `-1` to
@@ -48,9 +64,25 @@ values select slot 0. The packet marking depends on the NIC's slot values.
 Service level is passed to verbs as `ah_attr.sl`. GPU slot selection uses
 the traffic class and requires the updated plugin and rebuilt device code.
 
-## EIC completion errors
+## EIC completions
 
-When the GPU observes a complete EIC send CQE with an error status, it prints
+EIC uses the default hardware path selection. Each WQE produces a completion
+on each endpoint. The device matches each endpoint's CQEs to SQ tickets by
+request ID, even when the endpoints report requests in different orders.
+Only a continuous prefix of fully completed WQEs can retire. The CQ doorbell
+advances over consecutive consumed physical slots. New submissions need
+space in both rings.
+
+For GETs, `wait` and synchronous `flush` also wait for a one-byte loopback
+RDMA READ per pending local destination. GETs to the same PPU can share one
+READ across windows and MRs. Host memory is tracked separately. Each READ
+uses the context's self QP to copy one byte from the last GET address for
+that destination to registered host memory. The device only publishes
+visibility through the first GET still awaiting a readback, exclusive.
+Update the EIC plugin and device headers together and rebuild cached kernels.
+
+When either endpoint publishes an error CQE, the GPU checks the error
+without waiting for the other endpoint. It prints
 the hardware status and reason, QP and CQ numbers, CQ index, request ID and
 opcode, then traps the kernel. Unknown statuses retain their raw hexadecimal
 value. The host can observe the launch failure at GPU synchronization.
