@@ -1,0 +1,21 @@
+{
+  "classification": {
+    "base_ref": "main",
+    "head_sha": "4f62c46d297d3eb9bde39b093102a011cf843f59",
+    "input_fingerprint": "b2a6fce968d2599f1f7594e56bb23adeb8a2160f75e4f99299c47a64179e7bbf",
+    "omitted_patches": [],
+    "pr_number": 390,
+    "proposal": {
+      "additional_modules": [],
+      "modules": [
+        "ras"
+      ],
+      "reason": "src/ras/diagnostics_ppu.cc adds the new ICN diagnostic implementation (rasDiagnosticsIcnFillLocalData/CollectLocal/Summarize) and src/ras/diagnostics.cc/.h register RAS_DIAG_CHECK_ICN in the diagnostics check pipeline, changing hang/health diagnostic behavior and report semantics owned by the ras module."
+    },
+    "run_number": 730
+  },
+  "pending_run_id": 50212390760,
+  "reviewers": {
+    "ras": 341751581
+  }
+}
