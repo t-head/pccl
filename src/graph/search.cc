@@ -744,6 +744,34 @@ ncclResult_t ncclTopoSearchParams(struct ncclTopoSystem* system, int pattern, in
   return ncclSuccess;
 }
 
+// Lower bound on the busiest GPU's send load, in units of channel speed.
+static ncclResult_t ncclTopoGraphMaxGpuLoad(struct ncclTopoSystem* system, const struct ncclTopoGraph* graph, int* load) {
+  switch (graph->pattern) {
+  case NCCL_TOPO_PATTERN_RING:
+  case NCCL_TOPO_PATTERN_TREE:
+  case NCCL_TOPO_PATTERN_BALANCED_TREE:
+  case NCCL_TOPO_PATTERN_SPLIT_TREE: {
+    int ngpus = system->nodes[GPU].count;
+    int minChannels = graph->minChannels;
+    if (ngpus <= 1) {
+      *load = minChannels;
+      break;
+    }
+    int backToNet, backToFirstRank;
+    NCCLCHECK(ncclTopoSearchParams(system, graph->pattern, &backToNet, &backToFirstRank));
+    // Only a closed ring sends from every GPU. On an open chain, some GPU
+    // is last in at most floor(minChannels / ngpus) channels.
+    *load = backToFirstRank != -1 ? minChannels : minChannels - minChannels / ngpus;
+    break;
+  }
+  default:
+    // Skip load-based pruning for patterns without a known bound.
+    *load = 0;
+    break;
+  }
+  return ncclSuccess;
+}
+
 ncclResult_t ncclTopoSearchRec(struct ncclTopoSystem* system, struct ncclTopoGraph* graph, struct ncclTopoGraph* saveGraph, int* time) {
   int backToNet, backToFirstRank;
   NCCLCHECK(ncclTopoSearchParams(system, graph->pattern, &backToNet, &backToFirstRank));
@@ -1122,11 +1150,10 @@ ncclResult_t ncclTopoCompute(ncclTopoSystem* system, struct ncclTopoGraph* graph
   // First try crossnic, then decrease speed and finally increase speedIntra.
   int pass = 1;
   int speedIndex = 0;
-  float totalWidth = system->totalWidth;
-  // A tree uses ngpus-1 edges, while a ring uses ngpus edges.
-  if (ngpus > 1 && graph->pattern != NCCL_TOPO_PATTERN_RING) totalWidth *= ngpus*1.0/(ngpus-1);
+  int maxGpuLoad;
+  NCCLCHECK(ncclTopoGraphMaxGpuLoad(system, graph, &maxGpuLoad));
   while ((speedArray[speedIndex] > system->maxWidth ||
-          speedArray[speedIndex]*graph->minChannels > totalWidth) && speedIndex < nSpeeds-1) speedIndex++;
+          speedArray[speedIndex]*maxGpuLoad > system->totalWidth) && speedIndex < nSpeeds-1) speedIndex++;
   tmpGraph.speedIntra = tmpGraph.speedInter = speedArray[speedIndex];
   int64_t globalTimeout = NCCL_SEARCH_GLOBAL_TIMEOUT;
 
@@ -1226,12 +1253,9 @@ done:
     if (time != 0 && graph->pattern != NCCL_TOPO_PATTERN_RING &&
         tmpGraph.speedIntra == graph->speedIntra && tmpGraph.speedIntra < tmpGraph.speedInter*2 &&
         speedIndex > 0) {
-      // In an intra-node chain, some GPU is last in at most minChannels/ngpus
-      // channels. Do not retry a speed that exceeds that GPU's total bandwidth.
-      // Keep inter-node searches unchanged: they also account for NET paths.
-      int maxGpuLoad = tmpGraph.minChannels - tmpGraph.minChannels/ngpus;
-      if (!system->icnFullyConnected || ngpus == 1 ||
-          speedArray[speedIndex-1]*maxGpuLoad <= system->totalWidth) {
+      // Pass 2 must sustain the channel count found in Pass 1.
+      NCCLCHECK(ncclTopoGraphMaxGpuLoad(system, &tmpGraph, &maxGpuLoad));
+      if (ngpus <= 1 || speedArray[speedIndex-1]*maxGpuLoad <= system->totalWidth) {
         tmpGraph.speedIntra = speedArray[--speedIndex];
         goto search;
       }
