@@ -3396,7 +3396,8 @@ ncclResult_t pcclCommGetAsyncError(ncclComm_t comm, ncclResult_t *asyncError) {
   if (*asyncError == ncclSuccess && comm->sharedRes && comm->sharedRes->ginState.connected) {
     struct pcclGinState* ginState = &comm->sharedRes->ginState;
     // Gin progress thread status
-    if (ginState->needsProxyProgress) *asyncError = __atomic_load_n(&ginState->asyncResult, __ATOMIC_ACQUIRE);
+    if (__atomic_load_n(&ginState->needsProxyProgress, __ATOMIC_ACQUIRE))
+      *asyncError = __atomic_load_n(&ginState->asyncResult, __ATOMIC_ACQUIRE);
     // Gin side errors, also works when we have no GIN progress thread.
     if (*asyncError == ncclSuccess) {
       bool ginError;

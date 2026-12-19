@@ -266,7 +266,7 @@ fail:
 }
 
 ncclResult_t ncclGinDevCommSetup(struct pcclComm* comm, struct ncclDevCommRequirements const* reqs,
-    struct ncclDevComm* devComm) {
+    struct ncclDevComm* devComm, struct pcclGinStateDevComm** out) {
   struct pcclGinState* ginState = &comm->sharedRes->ginState;
 
   devComm->ginSignalCount = reqs->ginSignalCount;
@@ -307,34 +307,40 @@ ncclResult_t ncclGinDevCommSetup(struct pcclComm* comm, struct ncclDevCommRequir
                   ret, end);
     devComm->ginNetDeviceTypes[n] = ginStateDevComm->devHandles[n]->netDeviceType;
     devComm->ginHandles[n] = ginStateDevComm->devHandles[n]->handle;
-    if (ginStateDevComm->devHandles[n]->needsProxyProgress) ginState->needsProxyProgress = 1;
   }
-
-  if (ginState->needsProxyProgress && ginState->ginProgress == 0) {
-    ginState->ginProgress = 1;
-    ginState->thread = std::thread(ncclGinProgress, ginState);
-    ncclSetThreadName(ginState->thread, "PCCL GIN Progress%2d", comm->hggcDev);
-  }
-
-  {
-    std::unique_lock<std::mutex> lock(ginState->mutex);
-    struct pcclGinStateDevComm* last = ginState->devComms;
-    if (last) {
-      while (last->next) last = last->next;
-      last->next = ginStateDevComm;
-    } else {
-      ginState->devComms = ginStateDevComm;
-    }
-  }
+  *out = ginStateDevComm;
 
 end:
-  if (ret != ncclSuccess) {
+  if (ret != ncclSuccess) NCCLCHECKIGNORE(pcclGinDevCommDestroy(comm, ginStateDevComm), ret);
+  return ret;
+}
+
+void pcclGinDevCommPublish(struct pcclComm* comm, struct pcclGinStateDevComm* dc) {
+  struct pcclGinState* ginState = &comm->sharedRes->ginState;
+  std::lock_guard<std::mutex> lock(ginState->mutex);
+  if (ginState->ginProgress == 0) {
     for (int n = 0; n < ginState->ginCommCount; n++) {
-      if (ginStateDevComm->ginCtx[n])
-        ginState->ncclGin->destroyContext(ginStateDevComm->ginCtx[n]);
+      if (!dc->devHandles[n]->needsProxyProgress) continue;
+      ginState->ginProgress = 1;
+      ginState->thread = std::thread(ncclGinProgress, ginState);
+      ncclSetThreadName(ginState->thread, "PCCL GIN Progress%2d", comm->hggcDev);
+      COMPILER_ATOMIC_STORE(&ginState->needsProxyProgress, 1, std::memory_order_release);
+      break;
     }
-    free(ginStateDevComm);
   }
+
+  struct pcclGinStateDevComm** next = &ginState->devComms;
+  while (*next) next = &(*next)->next;
+  COMPILER_ATOMIC_STORE(next, dc, std::memory_order_release);
+}
+
+ncclResult_t pcclGinDevCommDestroy(struct pcclComm* comm, struct pcclGinStateDevComm* dc) {
+  struct pcclGinState* ginState = &comm->sharedRes->ginState;
+  ncclResult_t ret = ncclSuccess;
+  for (int n = 0; n < ginState->ginCommCount; n++) {
+    if (dc->ginCtx[n]) NCCLCHECKIGNORE(ginState->ncclGin->destroyContext(dc->ginCtx[n]), ret);
+  }
+  free(dc);
   return ret;
 }
 
@@ -357,11 +363,7 @@ ncclResult_t ncclGinDevCommFree(struct pcclComm* comm, struct ncclDevComm const*
   else ginState->devComms = dc->next;
   lock.unlock();
 
-  for (int n = 0; n < ginState->ginCommCount; n++) {
-    NCCLCHECK(ginState->ncclGin->destroyContext(dc->ginCtx[n]));
-  }
-  free(dc);
-  return ncclSuccess;
+  return pcclGinDevCommDestroy(comm, dc);
 }
 
 ncclResult_t ncclGinHostFinalize(struct pcclComm* comm) {
@@ -423,13 +425,13 @@ ncclResult_t ncclGinDeregister(struct pcclComm* comm, void* ginHostWins[NCCL_GIN
 
 ncclResult_t ncclGinQueryLastError(struct pcclGinState* ginState, bool* hasError) {
   *hasError = false;
-  struct pcclGinStateDevComm* dc = ginState->devComms;
+  struct pcclGinStateDevComm* dc = COMPILER_ATOMIC_LOAD(&ginState->devComms, std::memory_order_acquire);
   while (dc) {
     for (int n = 0; n < ginState->ginCommCount; n++) {
       NCCLCHECK(ginState->ncclGin->queryLastError(dc->ginCtx[n], hasError));
       if (*hasError) return ncclSuccess;
     }
-    dc = dc->next;
+    dc = COMPILER_ATOMIC_LOAD(&dc->next, std::memory_order_acquire);
   }
   return ncclSuccess;
 }
