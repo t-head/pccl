@@ -1891,7 +1891,10 @@ void* ncclProxyService(void* _args) {
   } else if (hggcSetDevice(proxyState->hggcDev) != hggcSuccess) {
     WARN("[Proxy Service] Failed to set HGGC device %d", proxyState->hggcDev);
   }
-  if (CPU_COUNT(&proxyState->ownerComm->cpuAffinity)) sched_setaffinity(0, sizeof(cpu_set_t), &proxyState->ownerComm->cpuAffinity);
+  if (CPU_COUNT(&proxyState->ownerComm->cpuAffinity) &&
+      sched_setaffinity(0, sizeof(cpu_set_t), &proxyState->ownerComm->cpuAffinity) != 0) {
+    proxyState->numaId = -1;
+  }
 
   // Prepare poll descriptor
   struct ncclProxyConnectionPool connectionPool;
@@ -2181,6 +2184,7 @@ ncclResult_t ncclProxyCreate(ncclComm_t comm) {
     proxyState->tpnRanks = comm->nRanks;
     proxyState->tpLocalnRanks = comm->localRanks;
     proxyState->hggcDev = comm->hggcDev;
+    proxyState->numaId = comm->numaId;
     proxyState->abortFlag = comm->abortFlag;
     proxyState->p2pnChannels = comm->p2pnChannels;
     proxyState->nChannels = comm->nChannels;

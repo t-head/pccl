@@ -457,6 +457,7 @@ struct pcclComm {
   PPU_TYPE ppuType; // PPU model type
   pcclICNRemoteDeviceType_t icnRmtType; // ICN remote device type
   int64_t busId;   // my PCI bus ID in int format
+  int numaId;
   cpu_set_t cpuAffinity; // CPU affinity of the GPU
   int hgmlDeviceCount;
   int node;
