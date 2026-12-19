@@ -1073,7 +1073,7 @@ class CsvRunnerTests(unittest.TestCase):
         result = self.root / 'output-1/plan/suite/case_0/result.json'
         self.assertEqual(json.loads(result.read_text()), rows[0])
 
-    def test_remote_recovery_faults_are_unsafe_and_controller_pid_is_forwarded(self):
+    def test_remote_recovery_faults_are_unsafe_and_controller_forwards_seal_flag(self):
         script = self.root / 'remote_recovery.py'
         completed = mock.Mock(stdout='{"safe": true}\n', stderr='', returncode=0)
         with mock.patch.object(run_cases.subprocess, 'run', return_value=completed) as invoke:
@@ -1081,6 +1081,10 @@ class CsvRunnerTests(unittest.TestCase):
         self.assertTrue(result['safe'])
         command = invoke.call_args.args[0]
         self.assertEqual(command[-2:], ['--case-id', 'a' * 32])
+        self.assertNotIn('--seal-only', command)
+        with mock.patch.object(run_cases.subprocess, 'run', return_value=completed) as invoke:
+            self.assertTrue(run_cases._remote_recovery('worker-a', script, 'a' * 32, seal_only=True)['safe'])
+        self.assertEqual(invoke.call_args.args[0], [*command, '--seal-only'])
         for result_value in (
                 mock.Mock(stdout='not-json\n', stderr='', returncode=0),
                 mock.Mock(stdout='{"safe": false, "errors": ["worker failed"]}\n',
@@ -1119,6 +1123,34 @@ class CsvRunnerTests(unittest.TestCase):
                                                                            {'safe': True}, {'safe': True}]) as remote:
             self.assertFalse(run_cases._recover_multinode(case, runtime))
             self.assertEqual(remote.call_count, 4)
+
+    def test_seal_transport_errors_do_not_skip_worker_drains(self):
+        output = self.root / 'recovery-output'
+        directory = output / 'plan/suite/case_0'
+        directory.mkdir(parents=True)
+        case = self.inputs([{'cmd': 'true'}], nodes=2)['cases'][0]
+        runtime = {'workers': ('worker-a', 'worker-b'), 'test_root': self.test_root,
+                   'output': output, 'recovery_id': 'a' * 32}
+        calls = []
+
+        def transport(command, **kwargs):
+            host, sealing = command[5], '--seal-only' in command
+            calls.append((host, sealing))
+            if not sealing:
+                return subprocess.CompletedProcess(command, 0, '{"safe": true}\n', '')
+            if host == 'worker-a':
+                raise UnicodeDecodeError('utf-8', b'\xff', 0, 1, 'invalid SSH diagnostic')
+            raise OSError('SSH unavailable')
+
+        with mock.patch.object(subprocess, 'run', side_effect=transport):
+            self.assertFalse(run_cases._recover_multinode(case, runtime))
+        self.assertCountEqual(calls[:2], [('worker-a', True), ('worker-b', True)])
+        self.assertCountEqual(calls[2:], [('worker-a', False), ('worker-b', False)])
+        report = json.loads((directory / 'recovery.json').read_text())
+        self.assertFalse(report['safe'])
+        self.assertIn('invalid SSH diagnostic', report['admission']['worker-a']['errors'][0])
+        self.assertIn('SSH unavailable', report['admission']['worker-b']['errors'][0])
+        self.assertTrue(all(worker['safe'] for worker in report['workers'].values()))
 
     def test_environment_is_data_not_a_shell_script(self):
         marker = self.root / 'env-was-executed'

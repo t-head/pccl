@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import signal
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest import mock
@@ -279,6 +280,29 @@ class RemoteRecoveryTests(unittest.TestCase):
         report = self.recover('invalid')
         self.assertFalse(report['safe'])
         self.assertIn('Invalid recovery Case ID', report['errors'])
+
+    def test_seal_only_cli_reports_success_and_rejects_late_launch(self):
+        helper = self.root / 'remote_recovery.py'
+        helper.write_text(Path(remote_recovery.__file__).read_text().replace(
+            '"/tmp/pccl-case-admission"', repr(str(self.state))))
+        command = [sys.executable, '-B', str(helper), '--cgroup-root', str(self.root), '--case-id']
+        self.create_cgroup('123\n', '1')
+        sealed = subprocess.run([*command, CASE_ID, '--seal-only'], capture_output=True, text=True, timeout=5)
+        self.assertEqual(sealed.returncode, 0, sealed.stderr)
+        self.assertEqual(json.loads(sealed.stdout), {'safe': True})
+        self.assertEqual((self.cgroup / 'cgroup.procs').read_text(), '123\n')
+        self.remove_cgroup(self.cgroup)
+        marker = self.root / 'late-command-ran'
+        late = subprocess.run([*command, CASE_ID, f'--launch=touch "{marker}"'],
+                              capture_output=True, text=True, timeout=5)
+        self.assertEqual(late.returncode, 1)
+        self.assertIn('Case admission is sealed', late.stderr)
+        self.assertFalse(marker.exists())
+        self.assertFalse(self.cgroup.exists())
+
+        invalid = subprocess.run([*command, 'invalid', '--seal-only'], capture_output=True, text=True, timeout=5)
+        self.assertEqual(invalid.returncode, 1)
+        self.assertEqual(json.loads(invalid.stdout), {'safe': False, 'errors': ['Invalid recovery Case ID']})
 
     def test_controller_launch_joins_case_cgroup_before_exec(self):
         self.create_cgroup()

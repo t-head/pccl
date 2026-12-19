@@ -783,7 +783,7 @@ def _remote_recovery(host, script, case_id, *, seal_only=False):
     try:
         result = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True,
                                 text=True, timeout=15)
-    except (OSError, subprocess.TimeoutExpired) as error:
+    except (OSError, subprocess.SubprocessError, UnicodeError) as error:
         return {"safe": False, "errors": [str(error)]}
     lines = [line for line in result.stdout.splitlines() if line.strip()]
     try:
