@@ -34,7 +34,7 @@ NCCL_PARAM(IbQpsPerConn, "IB_QPS_PER_CONNECTION", 2);
 NCCL_PARAM(IbEceEnable, "IB_ECE_ENABLE", 1);
 extern int64_t ncclParamIbOooRq();
 
-ncclResult_t ncclIbInitCommDevBase(int ibDevN, struct ncclIbNetCommDevBase* base, void* cq_context) {
+ncclResult_t ncclIbInitCommDevBase(int ibDevN, struct ncclIbNetCommDevBase* base, void* cq_context, int nqps) {
   base->ibDevN = ibDevN;
   ncclIbDev* ibDev = ncclIbDevs + ibDevN;
   {
@@ -46,7 +46,7 @@ ncclResult_t ncclIbInitCommDevBase(int ibDevN, struct ncclIbNetCommDevBase* base
     base->pd = ibDev->pd;
   }
   // Recv requests can generate 2 completions (one for the post FIFO, one for the Recv).
-  NCCLCHECK(wrap_ibv_create_cq(&base->cq, ncclIbDevs[ibDevN].context, 2*NET_IB_MAX_REQUESTS*ncclParamIbQpsPerConn(), cq_context, NULL, 0));
+  NCCLCHECK(wrap_ibv_create_cq(&base->cq, ncclIbDevs[ibDevN].context, 2*NET_IB_MAX_REQUESTS*nqps, cq_context, NULL, 0));
   return ncclSuccess;
 }
 
@@ -534,7 +534,8 @@ int ncclIbGidIndexFromDevice(int netDev) {
   return gidIndex;
 }
 
-ncclResult_t ncclIbConnect(int dev, void* opaqueHandle, void** sendComm) {
+static ncclResult_t ncclIbConnectInternal(int dev, void* opaqueHandle, void** sendComm, bool isGin) {
+  const int nqps = isGin ? 1 : ncclParamIbQpsPerConn();
   ncclResult_t res = ncclSuccess;
   struct ncclIbHandle* handle = (struct ncclIbHandle*) opaqueHandle;
   struct ncclIbCommStage* stage = &handle->stage;
@@ -572,10 +573,10 @@ ib_connect_check:
 
   // IB Setup
   ctx = ncclIbDevs[dev].context;
-  NCCLCHECKGOTO(ncclIbInitCommDevBase(dev, &comm->dev.base, &comm->base.stats), res, fail);
+  NCCLCHECKGOTO(ncclIbInitCommDevBase(dev, &comm->dev.base, &comm->base.stats, nqps), res, fail);
   comm->ar = ncclIbDevs[dev].ar;
   ib_port = ncclIbDevs[dev].port;
-  comm->base.nqps = ncclParamIbQpsPerConn();
+  comm->base.nqps = nqps;
   comm->base.qpIndex = 0;
   for (int q = 0; q < comm->base.nqps; q++) {
     NCCLCHECKGOTO(ncclIbCreateQp(ib_port, &comm->dev.base, IBV_ACCESS_REMOTE_WRITE, comm->base.oooRq,
@@ -659,6 +660,14 @@ fail:
   goto exit;
 }
 
+ncclResult_t ncclIbConnect(int dev, void* opaqueHandle, void** sendComm) {
+  return ncclIbConnectInternal(dev, opaqueHandle, sendComm, false);
+}
+
+ncclResult_t pcclIbConnectForGin(int dev, void* opaqueHandle, void** sendComm) {
+  return ncclIbConnectInternal(dev, opaqueHandle, sendComm, true);
+}
+
 NCCL_PARAM(IbGdrFlushDisable, "GDR_FLUSH_DISABLE", 0);
 PCCL_PARAM(IbGdrFlushWrite, "GDR_FLUSH_WRITE", 0);
 PCCL_PARAM(IbGdrFlushMaxRdAtomic, "GDR_FLUSH_MAX_RD_ATOMIC", 8);
@@ -675,7 +684,57 @@ static int ncclIbGetFlushReadDepth(const struct ncclIbDev* dev) {
   return (int)requested;
 }
 
-static ncclResult_t ncclIbAcceptInternal(void* listenComm, void** recvComm, bool useFifoTc) {
+static ncclResult_t ncclIbSetupFlushQp(struct ncclIbRecvComm* rComm, const struct ibv_port_attr* portAttr,
+                                       const union ibv_gid* gid, const struct ncclIbConnectionMetadata* remMeta) {
+  const int dev = rComm->dev.base.ibDevN;
+  const uint8_t ib_port = ncclIbDevs[dev].port;
+  // Allocate Flush dummy buffer for GPU Direct RDMA
+  rComm->gpuFlush.enabled = (ncclIbGdrSupport() == 0) && (ncclParamIbGdrFlushDisable() == 0) ? 1 : 0;
+  rComm->gpuFlush.useWrite = pcclParamIbGdrFlushWrite();
+  if (rComm->gpuFlush.enabled) {
+    int flushReadDepth = 1;
+    if (!rComm->gpuFlush.useWrite) {
+      flushReadDepth = ncclIbGetFlushReadDepth(ncclIbDevs + dev);
+    }
+    int hostMrFlags = IBV_ACCESS_LOCAL_WRITE;
+    int qpFlags = IBV_ACCESS_LOCAL_WRITE;
+    if (rComm->gpuFlush.useWrite) {
+      // RDMA Write flush: host buffer is the remote write destination.
+      hostMrFlags |= IBV_ACCESS_REMOTE_WRITE;
+      qpFlags |= IBV_ACCESS_REMOTE_WRITE;
+    } else {
+      // RDMA Read flush: GPU memory is the remote read source.
+      qpFlags |= IBV_ACCESS_REMOTE_READ;
+    }
+    NCCLCHECK(wrap_ibv_reg_mr(&rComm->gpuFlush.hostMr, rComm->dev.base.pd,
+                              &rComm->gpuFlush.hostMem, sizeof(int), hostMrFlags));
+    rComm->gpuFlush.sge.addr = (uint64_t)&rComm->gpuFlush.hostMem;
+    rComm->gpuFlush.sge.length = 1;
+    rComm->gpuFlush.sge.lkey = rComm->gpuFlush.hostMr->lkey;
+    NCCLCHECK(ncclIbCreateQp(ib_port, &rComm->dev.base, qpFlags,
+                             0, &rComm->gpuFlush.qp, &rComm->base.stats));
+    struct ncclIbConnectionMetadata localMeta;
+    localMeta.lid=portAttr->lid;
+    localMeta.ib_port=ib_port;
+    localMeta.spn=gid->global.subnet_prefix;
+    localMeta.iid=gid->global.interface_id;
+    localMeta.mtu=portAttr->active_mtu;
+    NCCLCHECK(ncclIbRtrQp(rComm->gpuFlush.qp, rComm->gpuFlush.qp->qp_num, &localMeta, dev,
+                          remMeta->tc, remMeta->sl, flushReadDepth));
+    NCCLCHECK(ncclIbRtsQp(rComm->gpuFlush.qp, flushReadDepth));
+    if (!rComm->gpuFlush.useWrite) {
+      VERBOSE(NCCL_NET, "NET/IB: GDR READ flush QP dev=%d qp=%u depth=%d",
+              dev, rComm->gpuFlush.qp->qp_num, flushReadDepth);
+    }
+    if (rComm->gpuFlush.useWrite) {
+      INFO(NCCL_INIT, "NET/IB: GDR flush using RDMA Write (dev %d)", dev);
+    }
+  }
+  return ncclSuccess;
+}
+
+static ncclResult_t ncclIbAcceptInternal(void* listenComm, void** recvComm, bool useFifoTc, bool isGin) {
+  const int nqps = isGin ? 1 : ncclParamIbQpsPerConn();
   ncclResult_t res = ncclSuccess;
   struct ncclIbListenComm* lComm = (struct ncclIbListenComm*)listenComm;
   struct ncclIbCommStage* stage = &lComm->stage;
@@ -734,8 +793,8 @@ ib_recv:
   NCCLCHECKGOTO(wrap_ibv_query_gid(ctx, ib_port, gidIndex, &gid), res, fail);
 
   // QP Creation
-  NCCLCHECKGOTO(ncclIbInitCommDevBase(lComm->dev, &rComm->dev.base, &rComm->base.stats), res, fail);
-  rComm->base.nqps = ncclParamIbQpsPerConn();
+  NCCLCHECKGOTO(ncclIbInitCommDevBase(lComm->dev, &rComm->dev.base, &rComm->base.stats, nqps), res, fail);
+  rComm->base.nqps = nqps;
   rComm->base.qpIndex = 0;
   for (int q=0; q<rComm->base.nqps; q++) {
     // Remote Atomic operations are used for GIN IPutSignal (ATOMIC_FETCH_AND_ADD).
@@ -751,6 +810,11 @@ ib_recv:
 
   // Adjust the MTU
   remMeta.mtu = (enum ibv_mtu)std::min(remMeta.mtu, portAttr.active_mtu);
+
+  // Keep the GIN receive and send QPs adjacent in the port rotation.
+  if (isGin) {
+    NCCLCHECKGOTO(ncclIbSetupFlushQp(rComm, &portAttr, &gid, &remMeta), res, fail);
+  }
 
   // Setup QP
   for (int q=0; q<rComm->base.nqps; q++) {
@@ -778,46 +842,8 @@ ib_recv:
   rComm->remCtsFifo.sge.lkey = rComm->remCtsFifo.mr->lkey;
   if (ncclParamIbUseInline()) rComm->remCtsFifo.flags = IBV_SEND_INLINE;
 
-  // Allocate Flush dummy buffer for GPU Direct RDMA
-  rComm->gpuFlush.enabled = (ncclIbGdrSupport() == 0) && (ncclParamIbGdrFlushDisable() == 0) ? 1 : 0;
-  rComm->gpuFlush.useWrite = pcclParamIbGdrFlushWrite();
-  if (rComm->gpuFlush.enabled) {
-    int flushReadDepth = 1;
-    if (!rComm->gpuFlush.useWrite) {
-      flushReadDepth = ncclIbGetFlushReadDepth(ncclIbDevs + lComm->dev);
-    }
-    int hostMrFlags = IBV_ACCESS_LOCAL_WRITE;
-    int qpFlags = IBV_ACCESS_LOCAL_WRITE;
-    if (rComm->gpuFlush.useWrite) {
-      // RDMA Write flush: host buffer is the remote write destination.
-      hostMrFlags |= IBV_ACCESS_REMOTE_WRITE;
-      qpFlags |= IBV_ACCESS_REMOTE_WRITE;
-    } else {
-      // RDMA Read flush: GPU memory is the remote read source.
-      qpFlags |= IBV_ACCESS_REMOTE_READ;
-    }
-    NCCLCHECKGOTO(wrap_ibv_reg_mr(&rComm->gpuFlush.hostMr, rComm->dev.base.pd, &rComm->gpuFlush.hostMem, sizeof(int), hostMrFlags), res, fail);
-    rComm->gpuFlush.sge.addr = (uint64_t)&rComm->gpuFlush.hostMem;
-    rComm->gpuFlush.sge.length = 1;
-    rComm->gpuFlush.sge.lkey = rComm->gpuFlush.hostMr->lkey;
-    NCCLCHECKGOTO(ncclIbCreateQp(ib_port, &rComm->dev.base, qpFlags,
-                                 0, &rComm->gpuFlush.qp, &rComm->base.stats), res, fail);
-    struct ncclIbConnectionMetadata localMeta;
-    localMeta.lid=portAttr.lid;
-    localMeta.ib_port=ib_port;
-    localMeta.spn=gid.global.subnet_prefix;
-    localMeta.iid=gid.global.interface_id;
-    localMeta.mtu=portAttr.active_mtu;
-    NCCLCHECKGOTO(ncclIbRtrQp(rComm->gpuFlush.qp, rComm->gpuFlush.qp->qp_num, &localMeta, lComm->dev,
-                               remMeta.tc, remMeta.sl, flushReadDepth), res, fail);
-    NCCLCHECKGOTO(ncclIbRtsQp(rComm->gpuFlush.qp, flushReadDepth), res, fail);
-    if (!rComm->gpuFlush.useWrite) {
-      VERBOSE(NCCL_NET, "NET/IB: GDR READ flush QP dev=%d qp=%u depth=%d",
-              lComm->dev, rComm->gpuFlush.qp->qp_num, flushReadDepth);
-    }
-    if (rComm->gpuFlush.useWrite) {
-      INFO(NCCL_INIT, "NET/IB: GDR flush using RDMA Write (dev %d)", lComm->dev);
-    }
+  if (!isGin) {
+    NCCLCHECKGOTO(ncclIbSetupFlushQp(rComm, &portAttr, &gid, &remMeta), res, fail);
   }
 
   // Fill Handle
@@ -864,11 +890,11 @@ fail:
 }
 
 ncclResult_t ncclIbAccept(void* listenComm, void** recvComm) {
-  return ncclIbAcceptInternal(listenComm, recvComm, true);
+  return ncclIbAcceptInternal(listenComm, recvComm, true, false);
 }
 
 ncclResult_t pcclIbAcceptForGin(void* listenComm, void** recvComm, bool useFifoTc) {
-  ncclResult_t ret = ncclIbAcceptInternal(listenComm, recvComm, useFifoTc);
+  ncclResult_t ret = ncclIbAcceptInternal(listenComm, recvComm, useFifoTc, true);
   if (ret != ncclSuccess && ret != ncclInProgress) {
     // Accept already attempted its failure cleanup. A listener cancellation must
     // not retry CloseRecv if that cleanup itself failed partway through.

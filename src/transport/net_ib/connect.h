@@ -51,6 +51,7 @@ ncclResult_t ncclIbRtsQp(ibv_qp* qp, int maxRdAtomic = 1);
 ncclResult_t ncclSendCheck(struct ncclIbSendComm* comm);
 ncclResult_t ncclRecvCheck(struct ncclIbRecvComm* comm);
 
+ncclResult_t pcclIbConnectForGin(int dev, void* opaqueHandle, void** sendComm);
 // GIN data QPs also send bulk READ responses, so they must retain the data TC.
 ncclResult_t pcclIbAcceptForGin(void* listenComm, void** recvComm, bool useFifoTc = false);
 ncclResult_t pcclIbCancelConnect(void* handle);
