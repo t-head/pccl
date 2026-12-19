@@ -237,9 +237,10 @@ ncclResult_t ncclCommGroupRegisterSymmetric(struct ncclAsyncJob* job_) {
 
   while (!ncclIntruQueueEmpty(&comm->devrState.commCreateTaskQueue)) {
     struct ncclDevrCommCreateTask* task = ncclIntruQueueDequeue(&comm->devrState.commCreateTaskQueue);
-    NCCLCHECKGOTO(ncclDevrCommCreateInternal(comm, task->reqs, task->outDevComm, /*isInternal=*/false), ret, fail);
+    ncclResult_t createRet = ncclDevrCommCreateInternal(comm, task->reqs, task->outDevComm, /*isInternal=*/false);
     freeDevCommRequirements(task->reqs);
     ncclFree(task);
+    NCCLCHECKGOTO(createRet, ret, fail);
   }
 
   while (!ncclIntruQueueEmpty(&comm->rmaCeInitTaskQueue)) {

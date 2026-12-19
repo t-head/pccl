@@ -12,6 +12,16 @@
 #include "common.h"
 #include "ibvwrap.h"
 
+// Keep consecutive RTR transitions on a RoCE bond together across local proxy processes.
+class pcclIbQpPathLock {
+ public:
+  pcclIbQpPathLock(int dev, int oooRq, bool shared);
+  ~pcclIbQpPathLock();
+
+ private:
+  int fd = -1;
+};
+
 // Per-QP connection metadata
 struct ncclIbQpInfo {
   uint32_t qpn;
@@ -51,6 +61,7 @@ ncclResult_t ncclIbRtsQp(ibv_qp* qp, int maxRdAtomic = 1);
 ncclResult_t ncclSendCheck(struct ncclIbSendComm* comm);
 ncclResult_t ncclRecvCheck(struct ncclIbRecvComm* comm);
 
+ncclResult_t pcclIbConnectForGin(int dev, void* opaqueHandle, void** sendComm);
 // GIN data QPs also send bulk READ responses, so they must retain the data TC.
 ncclResult_t pcclIbAcceptForGin(void* listenComm, void** recvComm, bool useFifoTc = false);
 ncclResult_t pcclIbCancelConnect(void* handle);

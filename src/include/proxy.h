@@ -282,6 +282,7 @@ struct ncclProxyState {
   int tpnRanks;
   int tpLocalnRanks;
   int hggcDev;
+  int numaId;
   int p2pnChannels;
   int nChannels;
   bool allocP2pNetLLBuffers;
