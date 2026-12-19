@@ -194,6 +194,7 @@ static ncclResult_t netIrecv(ncclNet_t* net, void* recvComm, void* data, int siz
 
 static ncclResult_t netSendRecv(ncclNet_t* net, void* sendComm, void* sendData, int sendSize, void* sendDataHandle, void* recvComm,
                                 void* recvData, int recvSize, void* recvDataHandle, int tag, volatile uint32_t* abortFlag) {
+  pcclNetAbortScope abortScope(abortFlag);
   int abortCounter = 0;
   int doneSend = 0, doneRecv = 0;
   void *sendReq = NULL, *recvReq = NULL;
@@ -576,6 +577,7 @@ static ncclResult_t netGetDevice(ncclNet_t* net, int* dev) {
 
 static ncclResult_t netRingConnect(ncclNet_t* net, struct bootstrapListen_t* listen, char peerHandle[NCCL_NET_HANDLE_MAXSIZE],
                                    void** sendComm, void** recvComm, volatile uint32_t* abortFlag) {
+  pcclNetAbortScope abortScope(abortFlag);
   int abortCounter = 0;
   do {
     NCCLCHECK(checkAbort(abortFlag, &abortCounter));

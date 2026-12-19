@@ -253,6 +253,7 @@ struct ncclIbSendComm {
     int ar; // Use adaptive routing when enabled on the selected device
     // Local scratchpad target for the GIN proxy iputSignal atomic FETCH_AND_ADD.
     uint64_t putSignalScratchpad;
+    bool isGin;
 };
 // The SendFifo needs to be 32-byte aligned and each element needs
 // to be a 32-byte multiple, so that an entry does not get split and

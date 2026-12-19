@@ -309,7 +309,7 @@ ncclResult_t ncclIbInit(ncclDebugLogger_t logFunction) {
         res = ncclInternalError;
         goto exit;
       }
-      if (nIbDevs > 0 && pcclParamIbDisableAccBondingPort() == 0) {
+      if (nIbDevs > 0) {
         if (ncclCalloc(&ncclIbBondIfName, nIbDevs*(MAX_IF_NAME_SIZE+1)) != ncclSuccess
             || ncclIbGetBondingIf(devices, ncclIbBondIfName, nIbDevs) != ncclSuccess) {
           WARN("NET/IB : Unable to get bonding ifs");

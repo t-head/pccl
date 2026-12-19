@@ -141,6 +141,7 @@ static ncclResult_t pcclGinGetDeviceFromNetDevice(struct pcclComm* comm, int net
 ncclResult_t ncclGinConnectOnce(struct pcclComm* comm) {
   struct pcclGinState* ginState = &comm->sharedRes->ginState;
   if (ginState->connected) return ncclSuccess;
+  pcclNetAbortScope abortScope(comm->abortFlag);
 
   ncclResult_t ret = ncclSuccess;
   if (ncclParamGinEnable() == 0) {
@@ -269,6 +270,7 @@ ncclResult_t ncclGinDevCommSetup(struct pcclComm* comm, struct ncclDevCommRequir
     struct ncclDevComm* devComm, struct pcclGinStateDevComm** out) {
   struct pcclGinState* ginState = &comm->sharedRes->ginState;
 
+  pcclNetAbortScope abortScope(comm->abortFlag);
   devComm->ginSignalCount = reqs->ginSignalCount;
   devComm->ginCounterCount = reqs->ginCounterCount;
 
@@ -394,6 +396,7 @@ ncclResult_t ncclGinRegister(struct pcclComm* comm, void* address, size_t size,
                              ncclGinWindow_t ginDevWins[NCCL_GIN_MAX_CONNECTIONS],
                              int winFlags, bool multiSegment, int memType) {
   struct pcclGinState* ginState = &comm->sharedRes->ginState;
+  pcclNetAbortScope abortScope(comm->abortFlag);
   if (multiSegment) {
     for (int n = 0; n < ginState->ginCommCount; n++) {
       if (!(ginState->ginProps[n].ptrSupport & NCCL_PTR_DMABUF)) {

@@ -12,6 +12,16 @@
 #include "common.h"
 #include "ibvwrap.h"
 
+// Keep consecutive RTR transitions on a RoCE bond together across local proxy processes.
+class pcclIbQpPathLock {
+ public:
+  pcclIbQpPathLock(int dev, int oooRq, bool shared);
+  ~pcclIbQpPathLock();
+
+ private:
+  int fd = -1;
+};
+
 // Per-QP connection metadata
 struct ncclIbQpInfo {
   uint32_t qpn;

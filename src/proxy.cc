@@ -8,6 +8,7 @@
 
 #include "comm.h"
 #include "info.h"
+#include "net.h"
 #include "collectives.h"
 #include "socket.h"
 #include "shm.h"
@@ -1045,6 +1046,7 @@ out:
 
 void* ncclProxyProgress(void *proxyState_) {
   struct ncclProxyState* proxyState = (struct ncclProxyState*)proxyState_;
+  pcclNetAbortScope abortScope(proxyState->abortFlag);
   struct ncclProxyProgressState* state = &proxyState->progressState;
   state->nextOps = -1;
   const int sig = ncclParamProxyDumpSignal();
@@ -1883,6 +1885,7 @@ enum {
 
 void* ncclProxyService(void* _args) {
   struct ncclProxyState* proxyState =  (struct ncclProxyState*) _args;
+  pcclNetAbortScope abortScope(proxyState->abortFlag);
   if (setProxyThreadContext(proxyState)) {
     INFO(NCCL_INIT, "[Proxy Progress] Set HGGC context on device %d", proxyState->hggcDev);
   } else if (hggcSetDevice(proxyState->hggcDev) != hggcSuccess) {

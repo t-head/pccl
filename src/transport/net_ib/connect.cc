@@ -9,6 +9,9 @@
 #include "connect.h"
 #include "common.h"
 
+#include <fcntl.h>
+#include <sys/file.h>
+
 NCCL_PARAM(IbGidIndex, "IB_GID_INDEX", -2);
 NCCL_PARAM(IbRoutableFlidGidIndex, "IB_ROUTABLE_FLID_GID_INDEX", 1);
 NCCL_PARAM(IbRoceVersionNum, "IB_ROCE_VERSION_NUM", 2);
@@ -534,6 +537,48 @@ int ncclIbGidIndexFromDevice(int netDev) {
   return gidIndex;
 }
 
+pcclIbQpPathLock::pcclIbQpPathLock(int dev, int oooRq, bool shared) {
+  const struct ncclIbDev* ibDev = ncclIbDevs + dev;
+  if (oooRq || ibDev->link != IBV_LINK_LAYER_ETHERNET ||
+      ibDev->ifName[0] == '\0' || strcmp(ibDev->ifName, "N/A") == 0) return;
+
+  char path[PATH_MAX];
+  snprintf(path, sizeof(path), "/sys/class/net/%s/bonding", ibDev->ifName);
+  int lockFd = open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+  if (lockFd == -1) return;
+  // Single-QP GIN connections can share the lock while keeping multi-QP paths together.
+  const int op = shared ? LOCK_SH : LOCK_EX;
+  const uint64_t timeoutNs = 120ULL*1000*1000*1000;
+  const uint64_t start = clockNano();
+  while (true) {
+    if (flock(lockFd, op | LOCK_NB) == 0) {
+      fd = lockFd;
+      return;
+    }
+    // The lock only balances QP paths. Let connection setup finish on abort.
+    if (pcclNetAbortScope::checkAbort()) break;
+    if (errno != EWOULDBLOCK && errno != EINTR) {
+      WARN("NET/IB : Could not lock QP paths on %s: %s", ibDev->ifName, strerror(errno));
+      break;
+    }
+    if (clockNano()-start >= timeoutNs) {
+      INFO(NCCL_NET, "NET/IB : QP path lock timed out on %s, continuing without the lock", ibDev->ifName);
+      break;
+    }
+    sched_yield();
+  }
+  close(lockFd);
+}
+
+pcclIbQpPathLock::~pcclIbQpPathLock() {
+  if (fd == -1) return;
+  // A forked child may still hold a copy of the descriptor.
+  int ret;
+  SYSCHECKSYNC(flock(fd, LOCK_UN), "flock", ret);
+  if (ret == -1) WARN("NET/IB : Could not unlock QP paths: %s", strerror(errno));
+  close(fd);
+}
+
 static ncclResult_t ncclIbConnectInternal(int dev, void* opaqueHandle, void** sendComm, bool isGin) {
   const int nqps = isGin ? 1 : ncclParamIbQpsPerConn();
   ncclResult_t res = ncclSuccess;
@@ -557,6 +602,7 @@ static ncclResult_t ncclIbConnectInternal(int dev, void* opaqueHandle, void** se
   NCCLCHECKGOTO(ncclIbStatsInit(&comm->base.stats), res, fail);
   NCCLCHECKGOTO(ncclSocketInit(&comm->base.sock, &handle->connectAddr, handle->magic, ncclSocketTypeNetIb, NULL, 1), res, fail);
   comm->netDev = dev;
+  comm->isGin = isGin;
   stage->comm = comm;
   stage->state = ncclIbCommStateConnect;
 
@@ -685,7 +731,8 @@ static int ncclIbGetFlushReadDepth(const struct ncclIbDev* dev) {
 }
 
 static ncclResult_t ncclIbSetupFlushQp(struct ncclIbRecvComm* rComm, const struct ibv_port_attr* portAttr,
-                                       const union ibv_gid* gid, const struct ncclIbConnectionMetadata* remMeta) {
+                                       const union ibv_gid* gid, const struct ncclIbConnectionMetadata* remMeta,
+                                       bool isGin) {
   const int dev = rComm->dev.base.ibDevN;
   const uint8_t ib_port = ncclIbDevs[dev].port;
   // Allocate Flush dummy buffer for GPU Direct RDMA
@@ -719,9 +766,12 @@ static ncclResult_t ncclIbSetupFlushQp(struct ncclIbRecvComm* rComm, const struc
     localMeta.spn=gid->global.subnet_prefix;
     localMeta.iid=gid->global.interface_id;
     localMeta.mtu=portAttr->active_mtu;
-    NCCLCHECK(ncclIbRtrQp(rComm->gpuFlush.qp, rComm->gpuFlush.qp->qp_num, &localMeta, dev,
-                          remMeta->tc, remMeta->sl, flushReadDepth));
-    NCCLCHECK(ncclIbRtsQp(rComm->gpuFlush.qp, flushReadDepth));
+    {
+      pcclIbQpPathLock lock(dev, 0, isGin);
+      NCCLCHECK(ncclIbRtrQp(rComm->gpuFlush.qp, rComm->gpuFlush.qp->qp_num, &localMeta, dev,
+                            remMeta->tc, remMeta->sl, flushReadDepth));
+      NCCLCHECK(ncclIbRtsQp(rComm->gpuFlush.qp, flushReadDepth));
+    }
     if (!rComm->gpuFlush.useWrite) {
       VERBOSE(NCCL_NET, "NET/IB: GDR READ flush QP dev=%d qp=%u depth=%d",
               dev, rComm->gpuFlush.qp->qp_num, flushReadDepth);
@@ -813,22 +863,25 @@ ib_recv:
 
   // Keep the GIN receive and send QPs adjacent in the port rotation.
   if (isGin) {
-    NCCLCHECKGOTO(ncclIbSetupFlushQp(rComm, &portAttr, &gid, &remMeta), res, fail);
+    NCCLCHECKGOTO(ncclIbSetupFlushQp(rComm, &portAttr, &gid, &remMeta, isGin), res, fail);
   }
 
   // Setup QP
-  for (int q=0; q<rComm->base.nqps; q++) {
-    struct ibv_qp* qp = rComm->base.qps[q];
-    if (remMeta.qpInfo[q].ece_supported) {
-      NCCLCHECKGOTO(wrap_ibv_set_ece(qp, &remMeta.qpInfo[q].ece, &meta.qpInfo[q].ece_supported), res, fail);
-    }
-    int fifoTc = useFifoTc && remMeta.lid == 0 && ncclParamIbFifoTc() != -1 ?
-                 ncclParamIbFifoTc() : remMeta.tc;
-    NCCLCHECKGOTO(ncclIbRtrQp(qp, remMeta.qpInfo[q].qpn, &remMeta, lComm->dev,
-                               fifoTc, remMeta.sl), res, fail);
-    NCCLCHECKGOTO(ncclIbRtsQp(qp), res, fail);
-    if (meta.qpInfo[q].ece_supported) {
-      NCCLCHECKGOTO(wrap_ibv_query_ece(qp, &meta.qpInfo[q].ece, &meta.qpInfo[q].ece_supported), res, fail);
+  {
+    pcclIbQpPathLock lock(lComm->dev, rComm->base.oooRq, isGin);
+    for (int q=0; q<rComm->base.nqps; q++) {
+      struct ibv_qp* qp = rComm->base.qps[q];
+      if (remMeta.qpInfo[q].ece_supported) {
+        NCCLCHECKGOTO(wrap_ibv_set_ece(qp, &remMeta.qpInfo[q].ece, &meta.qpInfo[q].ece_supported), res, fail);
+      }
+      int fifoTc = useFifoTc && remMeta.lid == 0 && ncclParamIbFifoTc() != -1 ?
+                   ncclParamIbFifoTc() : remMeta.tc;
+      NCCLCHECKGOTO(ncclIbRtrQp(qp, remMeta.qpInfo[q].qpn, &remMeta, lComm->dev,
+                                 fifoTc, remMeta.sl), res, fail);
+      NCCLCHECKGOTO(ncclIbRtsQp(qp), res, fail);
+      if (meta.qpInfo[q].ece_supported) {
+        NCCLCHECKGOTO(wrap_ibv_query_ece(qp, &meta.qpInfo[q].ece, &meta.qpInfo[q].ece_supported), res, fail);
+      }
     }
   }
   NCCLCHECKGOTO(ncclIbPrepostRecvWorkRequests(rComm), res, fail);
@@ -843,7 +896,7 @@ ib_recv:
   if (ncclParamIbUseInline()) rComm->remCtsFifo.flags = IBV_SEND_INLINE;
 
   if (!isGin) {
-    NCCLCHECKGOTO(ncclIbSetupFlushQp(rComm, &portAttr, &gid, &remMeta), res, fail);
+    NCCLCHECKGOTO(ncclIbSetupFlushQp(rComm, &portAttr, &gid, &remMeta, isGin), res, fail);
   }
 
   // Fill Handle

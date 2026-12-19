@@ -43,13 +43,16 @@ ncclResult_t ncclSendCheck(struct ncclIbSendComm* comm) {
   if (bytes == 0) return ncclSuccess;
   NCCLCHECKGOTO(ncclSocketWait(NCCL_SOCKET_RECV, &comm->base.sock, &remMeta, sizeof(remMeta), &bytes), res, fail);
 
-  for (int q=0; q<comm->base.nqps; q++) {
-    struct ibv_qp* qp = comm->base.qps[q];
-    if (remMeta.qpInfo[q].ece_supported) {
-      NCCLCHECKGOTO(wrap_ibv_set_ece(qp, &remMeta.qpInfo[q].ece, &remMeta.qpInfo[q].ece_supported), res, fail);
+  {
+    pcclIbQpPathLock lock(comm->netDev, comm->base.oooRq, comm->isGin);
+    for (int q=0; q<comm->base.nqps; q++) {
+      struct ibv_qp* qp = comm->base.qps[q];
+      if (remMeta.qpInfo[q].ece_supported) {
+        NCCLCHECKGOTO(wrap_ibv_set_ece(qp, &remMeta.qpInfo[q].ece, &remMeta.qpInfo[q].ece_supported), res, fail);
+      }
+      NCCLCHECKGOTO(ncclIbRtrQp(qp, remMeta.qpInfo[q].qpn, &remMeta, comm->netDev, remMeta.tc, remMeta.sl), res, fail);
+      NCCLCHECKGOTO(ncclIbRtsQp(qp), res, fail);
     }
-    NCCLCHECKGOTO(ncclIbRtrQp(qp, remMeta.qpInfo[q].qpn, &remMeta, comm->netDev, remMeta.tc, remMeta.sl), res, fail);
-    NCCLCHECKGOTO(ncclIbRtsQp(qp), res, fail);
   }
   NCCLCHECKGOTO(ncclSocketSend(&comm->base.sock, &ready, sizeof(ready)), res, fail);
   comm->base.ready = 1;
