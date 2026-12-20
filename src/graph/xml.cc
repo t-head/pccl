@@ -11,6 +11,7 @@
 #include <unistd.h>
 #include <fcntl.h>
 #include <ctype.h>
+#include <dirent.h>
 #include <mutex>
 #include "core.h"
 #include "param.h"
@@ -362,9 +363,14 @@ ncclResult_t ncclTopoXmlLoadNic(FILE* file, struct ncclXml* xml, struct ncclXmlN
   return ncclSuccess;
 }
 
+ncclResult_t ncclTopoXmlLoadPciLink(FILE* file, struct ncclXml* xml, struct ncclXmlNode* head) {
+  NCCLCHECK(xmlLoadSub(file, xml, head, NULL, 0));
+  return ncclSuccess;
+}
+
 ncclResult_t ncclTopoXmlLoadPci(FILE* file, struct ncclXml* xml, struct ncclXmlNode* head) {
-  struct xmlHandler handlers[] = { { "pci", ncclTopoXmlLoadPci }, { "gpu", ncclTopoXmlLoadGpu }, { "nic", ncclTopoXmlLoadNic} };
-  NCCLCHECK(xmlLoadSub(file, xml, head, handlers, 3));
+  struct xmlHandler handlers[] = { { "pci", ncclTopoXmlLoadPci }, { "gpu", ncclTopoXmlLoadGpu }, { "nic", ncclTopoXmlLoadNic}, { "pcilink", ncclTopoXmlLoadPciLink} };
+  NCCLCHECK(xmlLoadSub(file, xml, head, handlers, 4));
   return ncclSuccess;
 }
 
@@ -425,6 +431,49 @@ static ncclResult_t getPciPath(const char* busId, char** path) {
     return ncclSystemError;
   }
   return ncclSuccess;
+}
+
+static ncclResult_t getBcmLinks(const char* busId, int* nlinks, char** peers) {
+  ncclResult_t res = ncclSuccess;
+  *nlinks = 0;
+  *peers = NULL;
+  char dirPath[] = "/sys/kernel/pci_switch_link/virtual_switch_links/0000:00:00.0";
+  memcpylower(dirPath+sizeof("/sys/kernel/pci_switch_link/virtual_switch_links/")-1, busId, BUSID_SIZE-1);
+  DIR *dir = opendir(dirPath);
+  FILE* fp = NULL;
+  if (dir) {
+    struct dirent* file;
+    while ((file = readdir(dir)) != NULL) {
+      if (strlen(file->d_name) != BUSID_SIZE-1) continue;
+      char* path;
+      NOWARN(getPciPath(file->d_name, &path), NCCL_GRAPH);
+      if (path == NULL) continue;
+      NCCLCHECKGOTO(ncclFree(path), res, end);
+      NCCLCHECKGOTO(ncclRealloc(peers, (*nlinks)*BUSID_SIZE, ((*nlinks)+1)*BUSID_SIZE), res, end);
+      memcpy((*peers)+BUSID_SIZE*(*nlinks)++, file->d_name, BUSID_SIZE);
+    }
+  } else {
+    char filePath[] = "/sys/bus/pci/devices/0000:00:00.0/p2p_link/links";
+    memcpylower(filePath+sizeof("/sys/bus/pci/devices/")-1, busId, BUSID_SIZE-1);
+    fp = fopen(filePath, "r");
+    if (fp) {
+      char peer[MAX_STR_LEN+1];
+      while (fscanf(fp, "%255s", peer) == 1) {
+        if (strlen(peer) != BUSID_SIZE-1) continue;
+        char* path;
+        NOWARN(getPciPath(peer, &path), NCCL_GRAPH);
+        if (path == NULL) continue;
+        NCCLCHECKGOTO(ncclFree(path), res, end);
+        NCCLCHECKGOTO(ncclRealloc(peers, (*nlinks)*BUSID_SIZE, ((*nlinks)+1)*BUSID_SIZE), res, end);
+        memcpy((*peers)+BUSID_SIZE*(*nlinks)++, peer, BUSID_SIZE);
+      }
+    }
+  }
+
+end:
+  if (dir) closedir(dir);
+  if (fp) fclose(fp);
+  return res;
 }
 
 ncclResult_t ncclTopoGetStrFromSys(const char* path, const char* fileName, char* strValue) {
@@ -550,7 +599,30 @@ int checkBDFFormat(char* bdf) {
   return 1;
 }
 
+static ncclResult_t ncclTopoGetXmlFromBcmLinks(struct ncclXmlNode* pciNode, struct ncclXml* xml, const char* busId) {
+  ncclResult_t res = ncclSuccess;
+  int nlinks;
+  char* peers = NULL;
+  NCCLCHECKGOTO(getBcmLinks(busId, &nlinks, &peers), res, end);
+  for (int l=0; l<nlinks; l++) {
+    char* target = peers+l*BUSID_SIZE;
+    struct ncclXmlNode* linkNode;
+    NCCLCHECKGOTO(xmlGetSubKv(pciNode, "pcilink", &linkNode, "target", target), res, end);
+    if (linkNode == NULL) {
+      NCCLCHECKGOTO(xmlAddNode(xml, pciNode, "pcilink", &linkNode), res, end);
+      NCCLCHECKGOTO(xmlSetAttr(linkNode, "target", target), res, end);
+    }
+  }
+
+end:
+  NCCLCHECK(ncclFree(peers));
+  return res;
+}
+
 ncclResult_t ncclTopoGetXmlFromSys(struct ncclXmlNode* pciNode, struct ncclXml* xml) {
+  ncclResult_t res = ncclSuccess;
+  struct ncclXmlNode* parent = pciNode->parent;
+
   // Fill info, then parent
   const char* busId;
   NCCLCHECK(xmlGetAttr(pciNode, "busid", &busId));
@@ -603,7 +675,12 @@ ncclResult_t ncclTopoGetXmlFromSys(struct ncclXmlNode* pciNode, struct ncclXml* 
     int portWidth = strtol(strValue, NULL, 0);
     NCCLCHECK(xmlSetAttrInt(pciNode, "link_width", std::min(deviceWidth,portWidth)));
   }
-  struct ncclXmlNode* parent = pciNode->parent;
+  const char* vendor;
+  NCCLCHECK(xmlGetAttr(pciNode, "vendor", &vendor));
+  if (vendor != NULL && strcmp(vendor, "0x1000") == 0) {
+    NCCLCHECKGOTO(ncclTopoGetXmlFromBcmLinks(pciNode, xml, busId), res, end);
+  }
+
   if (parent == NULL) {
     if (path == NULL) NCCLCHECK(getPciPath(busId, &path));
 
@@ -658,8 +735,10 @@ ncclResult_t ncclTopoGetXmlFromSys(struct ncclXmlNode* pciNode, struct ncclXml* 
   } else if (strcmp(parent->name, "cpu") == 0) {
     NCCLCHECK(ncclTopoGetXmlFromCpu(parent, xml));
   }
+
+end:
   NCCLCHECK(ncclFree(path));
-  return ncclSuccess;
+  return res;
 }
 
 int ppuDiesNum;
@@ -859,7 +938,18 @@ ncclResult_t ncclTopoGetSubsystem(const char* sysPath, char* subSys) {
 
 ncclResult_t ncclTopoFillNet(struct ncclXml* xml, const char* pciPath, const char* netName, struct ncclXmlNode** netNode) {
   NCCLCHECK(xmlFindTagKv(xml, "net", netNode, "name", netName));
-  if (*netNode != NULL) return ncclSuccess;
+  if (*netNode != NULL) {
+    for (struct ncclXmlNode* node = (*netNode)->parent; node; node = node->parent) {
+      if (strcmp(node->name, "pci") != 0) continue;
+      const char *classStr, *vendor, *busId;
+      NCCLCHECK(xmlGetAttr(node, "class", &classStr));
+      NCCLCHECK(xmlGetAttr(node, "vendor", &vendor));
+      if (!classStr || strcmp(classStr, "0x060400") || (vendor && strcmp(vendor, "0x1000"))) continue;
+      NCCLCHECK(xmlGetAttr(node, "busid", &busId));
+      if (busId) NCCLCHECK(ncclTopoGetXmlFromBcmLinks(node, xml, busId));
+    }
+    return ncclSuccess;
+  }
 
   const char* pciSysPath = pciPath;
   if (pciSysPath) {
@@ -898,25 +988,31 @@ ncclResult_t ncclTopoFillNet(struct ncclXml* xml, const char* pciPath, const cha
   return ncclSuccess;
 }
 
-ncclResult_t ncclTopoTrimXmlRec(struct ncclXmlNode* node) {
+ncclResult_t ncclTopoTrimXmlRec(struct ncclXmlNode* node, int* keep) {
   const char* str;
   NCCLCHECK(xmlGetAttr(node, "keep", &str));
   if (str && strcmp(str, "1") == 0) {
     NCCLCHECK(xmlUnsetAttr(node, "keep"));
+    *keep = 1;
   } else {
     // Copy nSubs and subs as they could change as we trim recursively.
     struct ncclXmlNode* subs[MAX_SUBS];
     int nSubs = node->nSubs;
     memcpy(subs, node->subs, node->nSubs*sizeof(struct ncclXmlNode*));
+    *keep = 0;
     for (int s=0; s<nSubs; s++) {
-      NCCLCHECK(ncclTopoTrimXmlRec(subs[s]));
+      int k = 0;
+      NCCLCHECK(ncclTopoTrimXmlRec(subs[s], &k));
+      *keep += k;
     }
-    if (node->nSubs == 0) NCCLCHECK(xmlRemoveNode(node));
+    // Keep PCI links on retained branches without keeping unused devices.
+    if (*keep == 0 && strcmp(node->name, "pcilink") != 0) NCCLCHECK(xmlRemoveNode(node));
   }
   return ncclSuccess;
 }
 ncclResult_t ncclTopoTrimXml(struct ncclXml* xml) {
-  NCCLCHECK(ncclTopoTrimXmlRec(xml->nodes));
+  int keep = 0;
+  NCCLCHECK(ncclTopoTrimXmlRec(xml->nodes, &keep));
   return ncclSuccess;
 }
 

@@ -173,10 +173,17 @@ ncclResult_t ncclTopoRemoveNode(struct ncclTopoSystem* system, int type, int ind
 ncclResult_t ncclTopoConnectNodes(struct ncclTopoNode* node, struct ncclTopoNode* remNode, int type, int count, float width) {
   // Aggregate links into higher width for NVLink
   struct ncclTopoLink* link;
-  for (link = node->links; link->remNode; link++) {
+  for (link = node->links; link != node->links+node->nlinks; link++) {
     if (link->remNode == remNode && link->type == type) break;
   }
-  if (link->remNode == NULL) node->nlinks++;
+  if (link == node->links+node->nlinks) {
+    if (node->nlinks == NCCL_TOPO_MAX_LINKS) {
+      ERROR("Error : too many Topo links (max %d)", NCCL_TOPO_MAX_LINKS);
+      return ncclInternalError;
+    }
+    memset(link, 0, sizeof(struct ncclTopoLink));
+    node->nlinks++;
+  }
   link->type = type;
   link->count += count;
   link->remNode = remNode;
@@ -194,25 +201,30 @@ ncclResult_t ncclTopoConnectNodes(struct ncclTopoNode* node, struct ncclTopoNode
   return ncclSuccess;
 }
 
-// BCM Gen4 Switches present themselves as a two-level hierarchical switch
+// BCM Gen4/Gen5 switches present themselves as a two-level hierarchical switch
 // even though they're supposed to sustain full BW across all ports.
 // Flatten the switch as this extra level can break the search and make
 // NCCL take wrong topology decisions.
+int getBcmGen(uint64_t id, int level) {
+  if ((id & 0xfffffffffffff000) == 0x1000c0101000a000) return 4;
+  if ((id & 0xfffffffffffff000) == (0x1000c03010000000 | level*0x1000)) return 5;
+  return 0;
+}
+
 ncclResult_t ncclTopoFlattenBcmSwitches(struct ncclTopoSystem* system) {
   ncclResult_t res = ncclSuccess;
   int64_t* subSwIds = nullptr;
   for (int s=0; s<system->nodes[PCI].count; s++) {
     struct ncclTopoNode* pciSwitch = system->nodes[PCI].nodes+s;
-    uint64_t device = pciSwitch->pci.device;
-    // Only flatten PEX Gen 4 switches in base mode
-    if ((device & 0xfffffffffffff000) == 0x1000c0101000a000) {
-      // Find sub switches with the same device ID.
+    int gen = getBcmGen(pciSwitch->pci.device, 0);
+    // Only flatten PEX switches in base mode
+    if (gen) {
       NCCLCHECK(ncclCalloc(&subSwIds, pciSwitch->nlinks));
       int subs = 0;
       for (int l=0; l<pciSwitch->nlinks; l++) {
         struct ncclTopoNode* sub = pciSwitch->links[l].remNode;
-        // Only fuse sub switches with the same device ID.
-        if (sub->type != PCI || sub->pci.device != device) continue;
+        // Only fuse recognized sub switches of the same generation.
+        if (sub->type != PCI || getBcmGen(sub->pci.device, 1) != gen) continue;
         // Save sub switch for later
         subSwIds[subs++] = sub->id;
         // Remove link to that sub switch
@@ -232,6 +244,11 @@ ncclResult_t ncclTopoFlattenBcmSwitches(struct ncclTopoSystem* system) {
           struct ncclTopoNode* remNode = sub->links[l].remNode;
           if (remNode == pciSwitch) continue;
           // Add link from parent PCI switch -> PCI device
+          if (pciSwitch->nlinks == NCCL_TOPO_MAX_LINKS) {
+            ERROR("Error : too many Topo links (max %d)", NCCL_TOPO_MAX_LINKS);
+            res = ncclInternalError;
+            goto end;
+          }
           memcpy(pciSwitch->links+pciSwitch->nlinks, sub->links+l, sizeof(struct ncclTopoLink));
           pciSwitch->nlinks++;
           // Update link from PCI device -> parent PCI switch
@@ -244,11 +261,11 @@ ncclResult_t ncclTopoFlattenBcmSwitches(struct ncclTopoSystem* system) {
         }
         NCCLCHECKGOTO(ncclTopoRemoveNode(system, PCI, index), res, end);
       }
-      // Set subdevice to 0x0000 to make sure we don't merge this switch again.
-      pciSwitch->pci.device = 0x1000c01010000000;
+      // Set subdevice to 0xffff to make sure we don't merge this switch again.
+      pciSwitch->pci.device |= 0xffff;
       NCCLCHECK(ncclFree(subSwIds));
       // Restart, as system->nodes[PCI].nodes has changed.
-      s = 0;
+      s = -1;
     }
   }
 
@@ -324,7 +341,7 @@ static ncclResult_t ncclTopoSort(struct ncclTopoNode* node, struct ncclTopoNode*
     while (node->links[l].remNode != upNode) l++;
     struct ncclTopoLink upLink;
     memcpy(&upLink, node->links+l, sizeof(struct ncclTopoLink));
-    while (node->links[l+1].remNode) {
+    while (l+1 < node->nlinks) {
       memcpy(node->links+l, node->links+l+1, sizeof(struct ncclTopoLink));
       l++;
     }
@@ -458,7 +475,7 @@ ncclResult_t ncclTopoAddPci(struct ncclXmlNode* xmlPci, struct ncclTopoSystem* s
     }
     NCCLCHECK(ncclTopoAddNic(xmlNic, system, nicNode, systemId));
   } else if (type == PCI) {
-    NCCLCHECK(ncclTopoCreateNode(system, &node, type, busId));
+    NCCLCHECK(ncclTopoCreateNode(system, &node, type, NCCL_TOPO_ID(systemId, busId)));
     NCCLCHECK(xmlGetAttr(xmlPci, "vendor", &str));
     if (str) node->pci.device += strtol(str, NULL, 0) << 48;
     NCCLCHECK(xmlGetAttr(xmlPci, "device", &str));
@@ -470,7 +487,9 @@ ncclResult_t ncclTopoAddPci(struct ncclXmlNode* xmlPci, struct ncclTopoSystem* s
 
     for (int s=0; s<xmlPci->nSubs; s++) {
       struct ncclXmlNode* xmlSubPci = xmlPci->subs[s];
-      NCCLCHECK(ncclTopoAddPci(xmlSubPci, system, node, systemId, numaId));
+      if (strcmp(xmlSubPci->name, "pcilink") != 0) {
+        NCCLCHECK(ncclTopoAddPci(xmlSubPci, system, node, systemId, numaId));
+      }
     }
   }
 
@@ -509,10 +528,17 @@ struct kvDict kvDictCpuArch[] = { { "x86_64", NCCL_TOPO_CPU_ARCH_X86 }, { "arm64
 struct kvDict kvDictCpuVendor[] = { { "GenuineIntel", NCCL_TOPO_CPU_VENDOR_INTEL }, { "AuthenticAMD", NCCL_TOPO_CPU_VENDOR_AMD },
  { "CentaurHauls", NCCL_TOPO_CPU_VENDOR_ZHAOXIN }, { "  Shanghai  ", NCCL_TOPO_CPU_VENDOR_ZHAOXIN }, {"HygonGenuine", NCCL_TOPO_CPU_VENDOR_HYGON}, { NULL, 0 } };
 
-ncclResult_t ncclGetSystemId(struct ncclTopoSystem* system, struct ncclXmlNode* xmlCpu, int* systemIdPtr) {
+static ncclResult_t pcclTopoGetHostHash(struct ncclXmlNode* node, uint64_t* hostHash) {
+  while (node->parent && strcmp(node->name, "cpu") != 0) node = node->parent;
   const char* hostHashStr;
-  NCCLCHECK(xmlGetAttr(xmlCpu, "host_hash", &hostHashStr));
-  uint64_t hostHash = hostHashStr ? strtoull(hostHashStr, NULL, 16) : 0;
+  NCCLCHECK(xmlGetAttr(node, "host_hash", &hostHashStr));
+  *hostHash = hostHashStr ? strtoull(hostHashStr, NULL, 16) : 0;
+  return ncclSuccess;
+}
+
+ncclResult_t ncclGetSystemId(struct ncclTopoSystem* system, struct ncclXmlNode* xmlCpu, int* systemIdPtr) {
+  uint64_t hostHash;
+  NCCLCHECK(pcclTopoGetHostHash(xmlCpu, &hostHash));
   int systemId;
   for (systemId=0; systemId<system->nHosts; systemId++) if (system->hostHashes[systemId] == hostHash) break;
   if (systemId == system->nHosts) system->hostHashes[system->nHosts++] = hostHash;
@@ -636,6 +662,72 @@ ncclResult_t ncclTopoAddNvLinks(struct ncclXmlNode* node, struct ncclTopoSystem*
   return ncclSuccess;
 }
 
+// Match both directions on the same host. PCI addresses can repeat across MNNVL hosts.
+static ncclResult_t pcclTopoGetPciLinkPeer(struct ncclXml* xml, struct ncclXmlNode* link, struct ncclXmlNode** peer) {
+  *peer = NULL;
+  const char *busId, *target;
+  NCCLCHECK(xmlGetAttr(link->parent, "busid", &busId));
+  NCCLCHECK(xmlGetAttr(link, "target", &target));
+  if (!busId || !target || strlen(target) != BUSID_SIZE-1 || strcasecmp(busId, target) == 0) return ncclSuccess;
+
+  uint64_t hostHash;
+  NCCLCHECK(pcclTopoGetHostHash(link, &hostHash));
+  for (int i=0; i<xml->maxIndex; i++) {
+    struct ncclXmlNode* reverse = xml->nodes+i;
+    if (strcmp(reverse->name, "pcilink") != 0) continue;
+    const char *remoteId, *remoteTarget;
+    NCCLCHECK(xmlGetAttr(reverse->parent, "busid", &remoteId));
+    if (!remoteId || strcasecmp(remoteId, target) != 0) continue;
+    NCCLCHECK(xmlGetAttr(reverse, "target", &remoteTarget));
+    if (!remoteTarget || strcasecmp(remoteTarget, busId) != 0) continue;
+    uint64_t remoteHash;
+    NCCLCHECK(pcclTopoGetHostHash(reverse, &remoteHash));
+    if (hostHash != remoteHash) continue;
+    const char *localClass, *remoteClass;
+    NCCLCHECK(xmlGetAttr(link->parent, "class", &localClass));
+    NCCLCHECK(xmlGetAttr(reverse->parent, "class", &remoteClass));
+    if (!localClass || !remoteClass || strcmp(localClass, "0x060400") || strcmp(remoteClass, "0x060400")) continue;
+    *peer = reverse->parent;
+    break;
+  }
+  return ncclSuccess;
+}
+
+static ncclResult_t ncclTopoAddPciLinks(struct ncclXml* xml, struct ncclXmlNode* node,
+                                        struct ncclTopoSystem* system, int systemId) {
+  if (strcmp(node->name, "pcilink") == 0) {
+    struct ncclXmlNode* peer;
+    NCCLCHECK(pcclTopoGetPciLinkPeer(xml, node, &peer));
+    if (peer == NULL) return ncclSuccess;
+    const char* parentBusId;
+    NCCLCHECK(xmlGetAttrStr(node->parent, "busid", &parentBusId));
+    struct ncclTopoNode* pci = NULL;
+    int64_t pBusId;
+    NCCLCHECK(busIdToInt64(parentBusId, &pBusId));
+    pBusId = NCCL_TOPO_ID(systemId, pBusId);
+    NCCLCHECK(ncclTopoGetNode(system, &pci, PCI, pBusId));
+    if (pci == NULL) {
+      ERROR("Add PCI Link error : could not find PCI SW %lx", pBusId);
+      return ncclInternalError;
+    }
+    struct ncclTopoNode* remote = NULL;
+    const char* target;
+    NCCLCHECK(xmlGetAttrStr(peer, "busid", &target));
+    int64_t busId;
+    NCCLCHECK(busIdToInt64(target, &busId));
+    NCCLCHECK(ncclTopoGetNode(system, &remote, PCI, NCCL_TOPO_ID(systemId, busId)));
+    if (remote) NCCLCHECK(ncclTopoConnectNodes(pci, remote, LINK_LOC, 1, LOC_WIDTH));
+  } else {
+    if (strcmp(node->name, "cpu") == 0) {
+      NCCLCHECK(ncclGetSystemId(system, node, &systemId));
+    }
+    for (int s=0; s<node->nSubs; s++) {
+      NCCLCHECK(ncclTopoAddPciLinks(xml, node->subs[s], system, systemId));
+    }
+  }
+  return ncclSuccess;
+}
+
 ncclResult_t ncclTopoGetSystemFromXml(struct ncclXml* xml, struct ncclTopoSystem** topoSystem,
                                     const uint64_t localHostHash, bool useEic) {
   NCCLCHECK(ncclCalloc(topoSystem, 1));
@@ -657,6 +749,7 @@ ncclResult_t ncclTopoGetSystemFromXml(struct ncclXml* xml, struct ncclTopoSystem
   }
 
   NCCLCHECK(ncclTopoAddNvLinks(topNode, *topoSystem, NULL, 0));
+  NCCLCHECK(ncclTopoAddPciLinks(xml, topNode, *topoSystem, 0));
   NCCLCHECK(ncclTopoFlattenBcmSwitches(*topoSystem));
   NCCLCHECK(ncclTopoConnectCpus(*topoSystem));
   NCCLCHECK(ncclTopoSortSystem(*topoSystem));
@@ -726,6 +819,19 @@ ncclResult_t pcclAffinityNetsPathAdjust(struct ncclTopoSystem* system) {
   return ncclSuccess;
 }
 
+ncclResult_t ncclTopoRefreshBcmP2pLinks(void) {
+  // Reading this sysfs file triggers a switch topology refresh.
+  FILE *fp = fopen("/sys/kernel/pci_switch_link/refresh_switch_toplogy", "r");
+  if (fp != NULL) {
+    int tmp;
+    size_t r = fread(&tmp, sizeof(tmp), 1, fp);
+    if (r != 1)
+      INFO(NCCL_GRAPH, "Failed to read refresh_switch_toplogy");
+    fclose(fp);
+  }
+  return ncclSuccess;
+}
+
 ncclResult_t ncclTopoGetSystem(ncclComm_t comm, struct ncclTopoSystem** system) {
   ncclResult_t res = ncclSuccess;
   int ppuCount = 0;
@@ -763,6 +869,8 @@ ncclResult_t ncclTopoGetSystem(ncclComm_t comm, struct ncclTopoSystem** system) 
     NCCLCHECKGOTO(xmlAddNode(xml, NULL, "system", &top), res, fail);
     NCCLCHECKGOTO(xmlSetAttrInt(top, "version", NCCL_TOPO_XML_VERSION), res, fail);
   }
+
+  NCCLCHECKGOTO(ncclTopoRefreshBcmP2pLinks(), res, fail);
 
   if (pcclHgmlEnsureInitialized() == ncclSuccess) {
     for (int n=0; n<pcclHgmlDeviceCount; n++) {
@@ -1338,6 +1446,25 @@ static ncclResult_t pcclTopoFindNearestNetForGpu(struct ncclXmlNode* gpuNode, in
   return ncclSuccess;
 }
 
+static ncclResult_t pcclTopoFindNetAcrossPciLinks(struct ncclXml* xml, struct ncclXmlNode* gpuNode,
+                                                 int* netDev) {
+  *netDev = -1;
+  struct ncclXmlNode* pci = gpuNode->parent;
+  for (int depth=0; depth<PCCL_NET_AFFINITY_MAX_DEPTH && pci; depth++, pci=pci->parent) {
+    if (strcmp(pci->name, "cpu") == 0) break;
+    for (int s=0; s<pci->nSubs; s++) {
+      struct ncclXmlNode* link = pci->subs[s];
+      if (strcmp(link->name, "pcilink") != 0) continue;
+      struct ncclXmlNode* peer;
+      NCCLCHECK(pcclTopoGetPciLinkPeer(xml, link, &peer));
+      if (peer == NULL) continue;
+      NCCLCHECK(pcclTopoFindNetInSubtree(peer, NULL, netDev));
+      if (*netDev != -1) return ncclSuccess;
+    }
+  }
+  return ncclSuccess;
+}
+
 ncclResult_t pcclTopoSetNetAffinityPPUs(struct ncclXml* xml, int ppuCount, int netCount) {
   ncclResult_t res = ncclSuccess;
   int *isAffinityNet = nullptr;
@@ -1399,14 +1526,26 @@ ncclResult_t pcclTopoSetNetAffinityPPUs(struct ncclXml* xml, int ppuCount, int n
   for (int i = 0; i < netCount; i++) {
     if (isAffinityNet[i] != 0) affinityNetNum++;
   }
-  if (affinityNetNum == 0 || affinityNetNum > ppuCount) {
-    WARN("Invalid affinity net count %d for PPUs !", affinityNetNum);
-    goto out;
-  } else {
-    ppuNumPerNet = ppuCount / affinityNetNum;
+  if (affinityNetNum > 0 && affinityNetNum <= ppuCount) ppuNumPerNet = ppuCount / affinityNetNum;
+
+  // Find affinities across PCI links before sharing them within each group.
+  for (int i = 0; i < xml->maxIndex; i++) {
+    ncclXmlNode *node = &xml->nodes[i];
+    if (strcmp(node->name, "gpu") != 0) continue;
+
+    int dev = -1;
+    int netDev = -1;
+    NCCLVERIFY(xmlGetAttrInt(node, "dev", &dev, true));
+    NCCLVERIFY(xmlGetAttrInt(node, "net_affinity", &netDev, true));
+    if (dev == -1 || netDev != -1) continue;
+
+    NCCLCHECKGOTO(pcclTopoFindNetAcrossPciLinks(xml, node, &netDev), res, out);
+    if (netDev >= 0 && netDev < netCount) {
+      NCCLCHECKGOTO(xmlSetAttrInt(node, "net_affinity", netDev), res, out);
+      INFO(NCCL_INIT, "Affinity mapping PPU %d: NET %d", dev, netDev);
+    }
   }
 
-  // adjust for special system
   for (int i = 0; i < xml->maxIndex; i++) {
     ncclXmlNode *node = &xml->nodes[i];
     if (strcmp(node->name, "gpu") == 0) {
