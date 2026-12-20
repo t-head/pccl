@@ -1,0 +1,21 @@
+{
+  "classification": {
+    "base_ref": "main",
+    "head_sha": "9f7e84b700e1d2e40b72d282b03dd52ca2d21cc1",
+    "input_fingerprint": "4e1471e894fa26ddd79be12e16623713e3c15d6e61f85bb275ca39170b95d9a0",
+    "omitted_patches": [],
+    "pr_number": 388,
+    "proposal": {
+      "additional_modules": [],
+      "modules": [
+        "workflow"
+      ],
+      "reason": "The main and only substantive change is review-policy guidance in `.github/copilot-instructions.md` (new \u201cReview scope\u201d rules for initial vs re-review diffs, deduplication, and regression checking), which is owned by **workflow** as contribution/review automation policy rather than any runtime PCCL module behavior."
+    },
+    "run_number": 751
+  },
+  "pending_run_id": 50602055656,
+  "reviewers": {
+    "workflow": 333277982
+  }
+}
