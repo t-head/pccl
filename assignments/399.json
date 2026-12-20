@@ -1,0 +1,21 @@
+{
+  "classification": {
+    "base_ref": "main",
+    "head_sha": "a416d58e7f3f6c998ef5babde373f3320e9c707b",
+    "input_fingerprint": "95957e58c45695c2427a1bd985b24d14b58fa10bae89623b0bd77e4181d1e1ee",
+    "omitted_patches": [],
+    "pr_number": 399,
+    "proposal": {
+      "additional_modules": [],
+      "modules": [
+        "kernel-plugin"
+      ],
+      "reason": "The core fix is in extension-kernel plugin execution: `plugins/kernel/src/customAllReduceKernels.cu` adds empty-block early return and signed `min` operands to prevent out-of-bounds tail access in oneShot/twoShot AllReduce plugin kernels, and `plugins/kernel/src/customDeviceUtils.cu` recomputes `nBlocks` after alignment so launch coverage matches data. This is plugin-provided kernel behavior, so `kernel-plugin` is more specific than `kernels` (native built-ins)."
+    },
+    "run_number": 752
+  },
+  "pending_run_id": 50608645686,
+  "reviewers": {
+    "kernel-plugin": 341751581
+  }
+}
