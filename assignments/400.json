@@ -1,0 +1,23 @@
+{
+  "classification": {
+    "base_ref": "main",
+    "head_sha": "5c4a976242508e71fca40be0a4bfc06be46f2dbe",
+    "input_fingerprint": "68dd3c7a163ddaef6446d7b539319bd79712d9cff3d4de6f7588dc077c8ec03f",
+    "omitted_patches": [],
+    "pr_number": 400,
+    "proposal": {
+      "additional_modules": [],
+      "modules": [
+        "device-topology",
+        "network"
+      ],
+      "reason": "- device-topology: `src/graph/xml.cc` and `src/graph/topo.cc` add Broadcom PCIe-switch link discovery (`pcilink` parsing/sysfs ingestion), peer-link matching, new topology link construction, BCM Gen5 flattening, and linked-switch NIC-affinity resolution; this is the core functional change to topology/path computation, so it takes primary priority over transport effects.\n- network: `src/transport/net.cc` changes IB proxy receive behavior (`maxRecvs=1` for `ncclNetIb`) to post receives individually on shared connections, an independent network/proxy transport-progress policy change."
+    },
+    "run_number": 753
+  },
+  "pending_run_id": 50611750417,
+  "reviewers": {
+    "device-topology": 341355176,
+    "network": 341355176
+  }
+}
