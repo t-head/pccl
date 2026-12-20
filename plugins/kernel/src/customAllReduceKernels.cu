@@ -96,7 +96,8 @@ __global__ void pcclKernel_oneShotAllReduceKernel(struct oneShotDevParams params
   volatile T* recvbuff = (T*)params.recvbuff + eltsOffset;
 
   int32_t eltsPerBlock = params.eltsTotal - eltsOffset;
-  eltsPerBlock = min(eltsPerBlock, params.eltsPerBlock);
+  if (eltsPerBlock <= 0) return;
+  eltsPerBlock = min(eltsPerBlock, (int32_t)params.eltsPerBlock);
   int32_t exElts = eltsPerBlock % (PACKED_ELTS_PER_WARP);
   int32_t Npack = eltsPerBlock / PACKED_ELTS_PER_WARP;
 
@@ -146,7 +147,7 @@ __global__ void pcclKernel_twoShotAllReduceKernel(struct twoShotDevParams params
   // calculate element number that should be handle by this block.
   int32_t eltsPerBlock = params.eltsTotal - params.eltsPerBlock * bidx;
   if (eltsPerBlock <= 0) return;
-  eltsPerBlock = min(eltsPerBlock, params.eltsPerBlock);
+  eltsPerBlock = min(eltsPerBlock, (int32_t)params.eltsPerBlock);
 
   int32_t eltsPerRank = divUp(eltsPerBlock, NRANKS);
   // split point for ranks must be aligned to 512B as we want every rank can do bulk ld/st first.
@@ -280,7 +281,7 @@ __global__ void pcclKernel_twoShotRegAllReduceKernel(struct twoShotRegDevParams 
   // calculate element number that should be handled by this block.
   int32_t eltsPerBlock = params.eltsTotal - params.eltsPerBlock * bidx;
   if (eltsPerBlock <= 0) return;
-  eltsPerBlock = min(eltsPerBlock, params.eltsPerBlock);
+  eltsPerBlock = min(eltsPerBlock, (int32_t)params.eltsPerBlock);
 
   int32_t eltsPerRank = divUp(eltsPerBlock, NRANKS);
   // split point for ranks must be aligned to 512B as we want every rank can do bulk ld/st first.
