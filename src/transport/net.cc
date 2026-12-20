@@ -1455,7 +1455,8 @@ static ncclResult_t recvProxyProgress(struct ncclProxyState* proxyState, struct 
       }
       groupSize++;
       struct recvResources* resources = (struct recvResources*) (sub->connection->transportResources);
-      maxRecvs = resources->maxRecvs;
+      // IB waits for all sends in a batch. Post each receive separately on the shared connection.
+      maxRecvs = proxyState->ncclNet == &ncclNetIb ? 1 : resources->maxRecvs;
       recvComm = resources->netRecvComm;
       // Round to next multiple of sliceSteps
       sub->base = ROUNDUP(resources->step, args->chunkSteps);
