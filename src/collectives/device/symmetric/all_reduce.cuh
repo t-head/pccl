@@ -92,8 +92,13 @@ static __device__ __forceinline__ void allreduceDeep(
     #pragma unroll
     for (int u=0; u < UnrollPacks; u++) acc0[u] = applyCast<Acc, T>(acc1[u]);
 
-    dr = 0;
-    r = rank;
+    #pragma unroll
+    for (int u=0; u < UnrollPacks; ++u) {
+      applyStore<BytePerPack, true, LOC_BULK_CP, RTMD_PA>(reinterpret_cast<uintptr_t>(add4G(outRank0, rank*stride4G)+u*WARP_SIZE), acc0[u]);
+    }
+    dr = 1;
+    r = rank+1;
+    if (r == nRanks) r = 0;
     #pragma unroll 2
     for (int partial=0; partial <= 1; partial++) {
       #pragma unroll 1
@@ -107,11 +112,7 @@ static __device__ __forceinline__ void allreduceDeep(
           if (partial && ur!=0 && dr+ur == nRanks) break;
           #pragma unroll UnrollPacks
           for (int u=0; u < UnrollPacks; u++) {
-            if (r == rank) {
-              applyStore<BytePerPack, true, LOC_BULK_CP, RTMD_PA>(reinterpret_cast<uintptr_t>(add4G(outRank0, r*stride4G)+u*WARP_SIZE), acc0[u]);
-            } else {
-              applyStore<BytePerPack, false, RMT_BULK_CP_C, RTMD_PA>(reinterpret_cast<uintptr_t>(add4G(outRank0, r*stride4G)+u*WARP_SIZE), acc0[u]);
-            }
+            applyStore<BytePerPack, false, RMT_BULK_CP_C, RTMD_PA>(reinterpret_cast<uintptr_t>(add4G(outRank0, r*stride4G)+u*WARP_SIZE), acc0[u]);
           }
           if (++r == nRanks) r = 0;
         }
@@ -270,7 +271,7 @@ __device__ __forceinline__ void pccl_symRun_AllReduce_RSxLD_AGxST(pcclSymkDevWor
   ncclSymkPrims rendezvous(handler.comm, 0, 1, handler.comm.resourceWindow_inlined.stride4G, bar);
   rendezvous.barrierArrive(ncclCoopCta(), /*release=*/false);
   bool waitNeeded = true;
-  handler.forEachWork<T>([&](int workBlock, int workNBlocks, size_t nElts, size_t nAllElts,
+  handler.forEachWork<T, true, false>([&](int workBlock, int workNBlocks, size_t nElts, size_t nAllElts,
                             ncclSymPtr<T> input, ncclSymPtr<T> output) {
     bool incPrecision = handler.incPrecision();
     uint64_t redOpArg = handler.redOpArg();
@@ -301,8 +302,8 @@ __device__ __forceinline__ void pccl_symRun_AllReduce_RSxLD_AGxST(pcclSymkDevWor
   rendezvous.barrierWait(ncclCoopCta(), /*acquire=*/false);
 }
 
-template<template<typename> class Red, typename T>
-__device__ __forceinline__ void pccl_symRun_AllReduce_AGxLL_R_impl(pcclSymkDevWorkArgs const* args) {
+template<template<typename> class Red, typename T, typename Args>
+__device__ __forceinline__ void pccl_symRun_AllReduce_AGxLL_R_impl(Args const* args) {
   ncclSymkArgsHandler handler(args);
   ncclLLA2ASession<ncclCoopCta> ll(ncclCoopCta(), handler.comm, ncclTeamLsa(handler.comm), handler.lsaLLA2A,
                                  blockIdx.x, ncclSymkMaxThreads);
@@ -316,6 +317,7 @@ __device__ __forceinline__ void pccl_symRun_AllReduce_AGxLL_R_impl(pcclSymkDevWo
 
     using Pack = BytePack<8>;
     constexpr int EltPerPack = 8/sizeof(T);
+    constexpr int UnrollPeers = sizeof(T) == 2 ? 4 : 8;
     int nElts = nSliceElts;
     int nPacks = divUp(nElts, EltPerPack);
     T* input = inputPtr.localPtr();
@@ -338,7 +340,7 @@ __device__ __forceinline__ void pccl_symRun_AllReduce_AGxLL_R_impl(pcclSymkDevWo
           int nIterPacks = min(nPacks, tn);
           Pack inp = loadPack<Pack>((Pack*)input, t, nPacks);
           prim.bcastLL(/*slot=*/nIterPacks*rank + t, inp);
-          Pack out = prim.template recvReduceLL<Pack, T, Red<Acc>>(t, nIterPacks, red);
+          Pack out = prim.template recvReduceLL<Pack, T, Red<Acc>, UnrollPeers>(t, nIterPacks, red);
           storePack((Pack*)output, t, nPacks, out);
         }
         prim.endLL(cta);
@@ -354,7 +356,7 @@ __device__ __forceinline__ void pccl_symRun_AllReduce_AGxLL_R_impl(pcclSymkDevWo
           int nIterPacks = min(nPacks, tn);
           Pack inp = loadPack<Pack>(input, t*EltPerPack, nElts);
           prim.bcastLL(/*slot=*/nIterPacks*rank + t, inp);
-          Pack out = prim.template recvReduceLL<Pack, T, Red<Acc>>(t, nIterPacks, red);
+          Pack out = prim.template recvReduceLL<Pack, T, Red<Acc>, UnrollPeers>(t, nIterPacks, red);
           storePack(output, t*EltPerPack, nElts, out);
         }
         prim.endLL(cta);
@@ -368,8 +370,8 @@ __device__ __forceinline__ void pccl_symRun_AllReduce_AGxLL_R_impl(pcclSymkDevWo
   });
 }
 
-template<template<typename> class Red, typename T>
-__device__ __forceinline__ void pccl_symRun_AllReduce_AGxLL_R(pcclSymkDevWorkArgs const* args) {
+template<template<typename> class Red, typename T, typename Args>
+__device__ __forceinline__ void pccl_symRun_AllReduce_AGxLL_R(Args const* args) {
   pccl_symRun_AllReduce_AGxLL_R_impl<Red, T>(args);
 }
 

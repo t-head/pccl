@@ -119,31 +119,28 @@ def kernel_conds(k):
   if arch == 0: return None
   return "(defined __HGGC_ARCH__) && (__HGGC_ARCH__ >= %d)"%arch
 
-def instantiate(k):
-  arch_cond = kernel_conds(k)
-  template = (
-      "__global__ void __launch_bounds__(ncclSymkMaxThreads, ncclSymMinBlocksPerCU)\n"
-      "{cname}(pcclSymkDevWorkArgs4K __grid_constant__ const args4K) {{\n"
-      "{call}\n"
-      "}}"
-  )
-  if arch_cond is None:
-    call_red_ty = "  {run}<{red}, {ty}>(&args4K.args);"
-    call_form   = "  {run}(&args4K.args);"
-  else:
-    call_red_ty = "  #if {arch_cond}\n    {run}<{red}, {ty}>(&args4K.args);\n  #endif"
-    call_form   = "  #if {arch_cond}\n    {run}(&args4K.args);\n  #endif"
+def entry_name(k, fixed):
+  return kernel_cname(k) + ("_fixed" if fixed else "")
 
+def entry_type(fixed):
+  return "pcclSymkFixedArgs" if fixed else "pcclSymkDevWorkArgs4K"
+
+def instantiate(k, fixed):
   run = "pccl_symRun_" + k.coll + '_' + k.algo
-  cname = kernel_cname(k)
   if k.coll in reductions:
-    call = call_red_ty.format(run=run, red=red_to_Func[k.red], ty=ty_to_cxxtype[k.ty], arch_cond=arch_cond)
-  else:
-    call = call_form.format(run=run, arch_cond=arch_cond)
-  return template.format(cname=cname, call=call)
-
-def prototype(k):
-  return "__global__ void {cname}(pcclSymkDevWorkArgs4K const);".format(cname=kernel_cname(k))
+    run += "<{}, {}>".format(red_to_Func[k.red], ty_to_cxxtype[k.ty])
+  # Only fixed LL uses the packed stride. Both bulk entries take the normal header.
+  arg = "&params" if fixed and k.algo in ("LL", "AGxLL_R") else "&params.args"
+  call = "  {}({});".format(run, arg)
+  cond = kernel_conds(k)
+  if cond:
+    call = "  #if {}\n{}\n  #endif".format(cond, call)
+  return (
+      "__global__ void __launch_bounds__(ncclSymkMaxThreads, ncclSymMinBlocksPerCU)\n"
+      "{}({} __grid_constant__ const params) {{\n"
+      "{}\n"
+      "}}"
+  ).format(entry_name(k, fixed), entry_type(fixed), call)
 
 ################################################################################
 
@@ -174,7 +171,8 @@ for (fname, coll), ks in kernels_by_file.items():
     emitln(f, '#include "symmetric/kernel.cuh"')
     emitln(f, '#include "symmetric/{coll}.cuh"'.format(coll=coll_to_lower[coll]))
     for k in ks:
-      emitln(f, instantiate(k))
+      for fixed in (False, True):
+        emitln(f, instantiate(k, fixed))
 
 # Generate <gensrc>/symmetric_kernels.cc
 kernel_list = list(enumerate_kernels())
@@ -185,16 +183,15 @@ with open(os.path.join(gensrc, "symmetric_kernels.cc"), "w") as f:
   emitln(f, '#include "debug.h"')
   emitln(f, '')
 
-  for k in kernel_list:
-    emitln(f, prototype(k))
-  emitln(f, '')
-
   emitln(f, 'extern int const ncclSymkKernelCount = %d;' % len(kernel_list))
-  emitln(f, 'void* ncclSymkKernelList[] = {')
-  for k in kernel_list:
-    emitln(f, '  (void*){cname},'.format(cname=kernel_cname(k)))
-  emitln(f, '  nullptr};')
-  emitln(f, '')
+  for fixed, table in ((False, "ncclSymkKernelList"), (True, "ncclSymkFixedKernelList")):
+    for k in kernel_list:
+      emitln(f, '__global__ void {}({} const);'.format(entry_name(k, fixed), entry_type(fixed)))
+    emitln(f, 'void* ' + table + '[] = {')
+    for k in kernel_list:
+      emitln(f, '  (void*){},'.format(entry_name(k, fixed)))
+    emitln(f, '  nullptr};')
+    emitln(f, '')
 
   # symk kernels are unconditional (no runtime/arch gating).
   emitln(f, 'int ncclSymkKernelRequirements[] = {')

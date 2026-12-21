@@ -77,8 +77,10 @@ struct ncclSymkArgsHandler {
   ncclGinCounter_t ginCounterPerBlock;
   ncclGinSyncHandle const& ginSyncHandle;
   struct pcclSymkChannelWorkRange* channelWorkRange;
-  struct pcclSymkDevWork* devWork;
+  pcclSymkDevWork const* __restrict__ devWork;
   struct pcclSymkDevWork const* currentWork;
+  bool wholeWork;
+  uint64_t packsPerCtaQ16 = 0;
 
   __device__ ncclSymkArgsHandler(pcclSymkDevWorkArgs const* args):
     comm(args->kcomm.devComm),
@@ -90,6 +92,16 @@ struct ncclSymkArgsHandler {
     channelWorkRange = args->getWorkRange();
     devWork = args->getWorks(args->nMaxChannels);
     currentWork = nullptr;
+    wholeWork = args->wholeWork == 1;
+  }
+
+  // Only the fixed LL entry has no range table. Bulk keeps the normal handler.
+  __device__ ncclSymkArgsHandler(pcclSymkFixedArgs const* args):
+    comm(args->ll.kcomm.devComm), lsaLLA2A(args->ll.kcomm.lsaLLA2A),
+    ginOutbox(args->ll.kcomm.ginOutbox), ginInboxRail(args->ll.kcomm.ginInboxRail),
+    ginCounterPerBlock(args->ll.kcomm.ginCounterPerBlock), ginSyncHandle(args->ll.kcomm.ginSyncHandle),
+    channelWorkRange(nullptr), devWork(&args->work), currentWork(nullptr),
+    wholeWork(true), packsPerCtaQ16(args->ll.packsPerCtaQ16) {
   }
 
   __device__ uint64_t redOpArg() const { return currentWork->redOpArg; }
@@ -113,12 +125,20 @@ struct ncclSymkArgsHandler {
     indexHi = min(((fracHi * divUp(dw.nElts, EltPerCell)) >> 16) * EltPerCell, dw.nElts);
   }
 
-  template<typename T, typename Fn>
-  __device__ void forEachWork(Fn const& fn) {
+  template<typename T, bool directSingleton=false, bool localOffsets=false, typename Fn>
+  __device__ void forEachWork(Fn const& fn, bool preferDirect = true) {
+    if (directSingleton && preferDirect && wholeWork) {
+      auto const& dw = devWork[0];
+      currentWork = &dw;
+      fn(int(blockIdx.x), int(dw.nChannels), dw.nElts, dw.nElts,
+         ncclSymPtr<T>(localOffsets ? nullptr : dw.inputWin, dw.inputOff), ncclSymPtr<T>(localOffsets ? nullptr : dw.outputWin, dw.outputOff));
+      return;
+    }
+    const bool full = (!directSingleton || !preferDirect) && wholeWork;
     constexpr int EltPerCell = NCCL_SYM_KERNEL_CELL_SIZE / sizeof(T);
     uint16_t workLo=0, workHi=0;
     uint32_t fracLo=0, fracHi=0;
-    {
+    if (!full) {
       workLo = (blockIdx.x==0) ? 0 : channelWorkRange[blockIdx.x-1].workHi;
       fracLo = (blockIdx.x==0) ? 0 : channelWorkRange[blockIdx.x-1].fracHi + 1;
       if (fracLo == 0x10000) {
@@ -135,7 +155,12 @@ struct ncclSymkArgsHandler {
       size_t const& nAllElts = dw.nElts;
       size_t currentIndexLo, currentIndexHi;
       int block, nBlocks;
-      if (blockIdx.x >= dw.sChannelId && blockIdx.x < dw.sChannelId + dw.nChannels) {
+      if (full) {
+        block = blockIdx.x;
+        nBlocks = dw.nChannels;
+        currentIndexLo = 0;
+        currentIndexHi = nAllElts;
+      } else if (blockIdx.x >= dw.sChannelId && blockIdx.x < dw.sChannelId + dw.nChannels) {
         getWorkRangeFused<T>(blockIdx.x, w, block, nBlocks, currentIndexLo, currentIndexHi);
       } else {
         currentIndexLo = (w > workLo) ? 0 : ((fracLo * divUp(nAllElts, EltPerCell)) >> 16) * EltPerCell;
@@ -146,21 +171,30 @@ struct ncclSymkArgsHandler {
 
       currentWork = &dw;
       fn(block, nBlocks, currentIndexHi - currentIndexLo, nAllElts,
-         ncclSymPtr<T>(dw.inputWin, dw.inputOff) + currentIndexLo,
-         ncclSymPtr<T>(dw.outputWin, dw.outputOff) + currentIndexLo);
+         ncclSymPtr<T>(localOffsets ? nullptr : dw.inputWin, dw.inputOff) + currentIndexLo,
+         ncclSymPtr<T>(localOffsets ? nullptr : dw.outputWin, dw.outputOff) + currentIndexLo);
 
       currentIndexLo = 0;
     }
   }
 
   template<typename T, typename Fn>
-  __device__ void singleWork(Fn const& fn) {
+  __device__ void singleWork(Fn const& fn, unsigned channel = blockIdx.x) {
     constexpr int EltPerCell = NCCL_SYM_KERNEL_CELL_SIZE / sizeof(T);
     // The single-work contract makes work index zero invariant.
     struct pcclSymkDevWork const& dw = devWork[0];
+    if (channelWorkRange == nullptr) {
+      constexpr int EltPerPack = 8/sizeof(T);
+      size_t lo = ((channel*packsPerCtaQ16) >> 16) * EltPerPack;
+      size_t hi = min((((channel+1)*packsPerCtaQ16) >> 16) * EltPerPack, dw.nElts);
+      currentWork = &dw;
+      fn(hi - lo, dw.nElts, ncclSymPtr<T>(nullptr, dw.inputOff) + lo,
+         ncclSymPtr<T>(nullptr, dw.outputOff) + lo);
+      return;
+    }
     size_t nCells = divUp(dw.nElts, EltPerCell);
-    uint32_t fracLo = blockIdx.x == 0 ? 0 : channelWorkRange[blockIdx.x-1].fracHi + 1;
-    uint32_t fracHi = channelWorkRange[blockIdx.x].fracHi + 1;
+    uint32_t fracLo = channel == 0 ? 0 : channelWorkRange[channel-1].fracHi + 1;
+    uint32_t fracHi = channelWorkRange[channel].fracHi + 1;
     size_t indexLo = ((fracLo * nCells) >> 16) * EltPerCell;
     size_t indexHi = min(((fracHi * nCells) >> 16) * EltPerCell, dw.nElts);
     currentWork = &dw;
@@ -417,6 +451,12 @@ public:
     llSession->endEpoch(cta);
   }
 
+  // Each physical row starts with one epoch slot. Both banks have a multiple
+  // of eight slots, so the same offset aligns their active payload to 128 B.
+  __device__ int llSlot(int slot) const {
+    return slot + ((~blockIdx.x) & (pcclSymkLLAlignSlots - 1));
+  }
+
   template<typename T>
   __device__ void storeLL(uint4* buf, T val) {
     union { T tmp; uint32_t u32[divUp(sizeof(T),8)][2]; };
@@ -432,14 +472,14 @@ public:
   __device__ void sendLL(int peer, int slot, T val) {
     uint4* buf = (uint4*)pcclGetResourceBufferPeerPointer(
       llSession->comm, llSession->handle.bufHandle, llSession->team, peer);
-    storeLL(buf + llSession->slotsOffset + slot, val);
+    storeLL(buf + llSession->slotsOffset + llSlot(slot), val);
   }
 
   template<typename T>
   __device__ void bcastLL(int slot, T val) {
     uint4* buf0 = (uint4*)pcclGetResourceBufferPeerPointer(
       llSession->comm, llSession->handle.bufHandle, llSession->team, 0);
-    buf0 += llSession->slotsOffset + slot;
+    buf0 += llSession->slotsOffset + llSlot(slot);
     uint32_t const peerStride4G = llSession->team.stride*stride4G;
     int const nRanks = llSession->team.nRanks;
     int dr = 0;
@@ -467,7 +507,7 @@ public:
   template<int nSlotsMin, int nSlotsMax, typename T>
   __device__ void recvLL(int slot0, int nSlots, int stride, T(&elts)[nSlotsMax]) {
     uint4* buf = (uint4*)pcclGetResourceBufferLocalPointer(llSession->comm, llSession->handle.bufHandle);
-    buf += llSession->slotsOffset + slot0;
+    buf += llSession->slotsOffset + llSlot(slot0);
     const uint32_t epoch = llSession->epoch;
     uint4 tmp[nSlotsMax][divUp(sizeof(T),8)];
     uint32_t steps = 0;

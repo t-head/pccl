@@ -16,6 +16,7 @@
 #include "bitops.h"
 #include "profiler.h"
 #include "allocator.h"
+#include "transport.h"
 #include <cstring>
 
 #include <hggc_fp16.h>
@@ -242,6 +243,7 @@ ncclResult_t ncclSymmetricTaskScheduler(
   ncclResult_t ret = ncclSuccess;
   int curChannel = 0;
   int curChannelWork = 0;
+  int launchChannels;
   int nMaxChannels = headTask->nMaxChannels;
   ncclDataType_t datatype = headTask->datatype;
   struct pcclSymkDevWork* workBufPtr = nullptr;
@@ -256,8 +258,8 @@ ncclResult_t ncclSymmetricTaskScheduler(
   ncclSymkKernelId kernelId = (ncclSymkKernelId)headTask->devFuncId;
   plan->symFuncIndex = (uint16_t)kernelId;
   int kernelIndex = ncclSymkGetKernelIndex(kernelId, headTask->opDev.op, headTask->datatype);
-  plan->kernelFn = ncclSymkKernelList[kernelIndex];
-
+  const bool fixed = !ncclSupportsVariableKernelArgs();
+  plan->kernelFn = (fixed ? ncclSymkFixedKernelList : ncclSymkKernelList)[kernelIndex];
 
   task = headTask;
   while (task != nullptr && task->devFuncId == devFuncId) {
@@ -274,8 +276,11 @@ ncclResult_t ncclSymmetricTaskScheduler(
          actualSize, nMaxChannels, workCount);
     return ncclInternalError;
   }
-  // Used payload prefix; the pool capacity and by-value signature remain 4 KiB.
-  plan->kernelArgsSize = actualSize;
+  if (fixed && workCount != 1) {
+    WARN("Fixed Symk entry requires exactly one work, got %d", workCount);
+    return ncclInternalError;
+  }
+  plan->kernelArgsSize = fixed ? sizeof(pcclSymkFixedArgs) : actualSize;
   argsBuf = (struct pcclSymkDevWorkArgs*)
       ncclMemoryPoolAlloc<pcclSymkDevWorkArgs4K>(&comm->memPool_kernelSymkArgs, &comm->memPermanent);
   if (!argsBuf) {
@@ -299,7 +304,7 @@ ncclResult_t ncclSymmetricTaskScheduler(
     task = ncclIntruQueueDequeue(symTaskQueue);
     isSymLast = task->isSymLast;
 
-    ret = ncclSymkMakeDevWork(comm, task, &devWork);
+    ret = ncclSymkMakeDevWork(comm, task, fixed, &devWork);
     if (ret != ncclSuccess) {
       ncclMemoryPoolFree(&comm->memPool_ncclTaskColl, task);
       goto fail;
@@ -360,16 +365,50 @@ ncclResult_t ncclSymmetricTaskScheduler(
     }
   }
   if (remainCell < cellPerChannel) curChannel++;
-  memcpy(&argsBuf->kcomm, &comm->symkState.kcomm, sizeof(comm->symkState.kcomm));
+  argsBuf->wholeWork = workIndex == 1 && curChannel != 0 && workBufPtr[0].sChannelId == 0 &&
+                       workBufPtr[0].nChannels == curChannel && workRangePtr[curChannel-1].fracHi == 0xffff;
+
   plan->workBytes = totalCount * ncclTypeSize(datatype);
-  plan->channelMask = curChannel == 0 ? 0 : uint64_t(-1) >> (64 - curChannel);
+  launchChannels = curChannel;
+  // Keep the tuned parallelism for a single cell on a multi-node LSA team.
+  if (kernelId == ncclSymkKernelId_ReduceScatter_LL && comm->MNNVL &&
+      workIndex == 1 && curChannel == 1 && logCount == (ssize_t)cellCount && nMaxChannels > 1) {
+    // The fabric clique can be a single topology node across physical hosts.
+    const uint64_t host = comm->peerInfo[comm->rank].hostHash;
+    for (int rank = 0; rank < comm->nRanks; rank++) {
+      if (comm->peerInfo[rank].hostHash != host) {
+        launchChannels = nMaxChannels;
+        break;
+      }
+    }
+  }
+  plan->channelMask = launchChannels == 0 ? 0 : uint64_t(-1) >> (64 - launchChannels);
+  if (fixed) {
+    pcclSymkFixedArgs single = {};
+    single.work = workBufPtr[0];
+    if ((ncclSymkLLKernelMask() >> kernelId) & 1) {
+      // Normal LL partitions use integral 1 KiB cells. One LL pack is 8 bytes.
+      single.ll.packsPerCtaQ16 = (uint64_t(cellPerChannel) * (NCCL_SYM_KERNEL_CELL_SIZE / 8)) << 16;
+      single.ll.kcomm = comm->symkState.kcomm;
+    } else {
+      single.args.kcomm = comm->symkState.kcomm;
+      // getWorks(0) points immediately after the header. All CTAs run the
+      // one bulk callback, so no channel table is read.
+      single.args.nMaxChannels = 0;
+      single.args.wholeWork = 1;
+      single.work.nChannels = launchChannels;
+    }
+    memcpy(argsBuf, &single, sizeof(single));
+  } else {
+    memcpy(&argsBuf->kcomm, &comm->symkState.kcomm, sizeof(comm->symkState.kcomm));
+  }
   plan->kernelSymkArgs = (void*)argsBuf;
   plan->workStorageType = ncclDevWorkStorageTypeArgs;
 
   if (comm->rank == 0) {
     INFO(NCCL_TUNING, "%s [Symmetric]: %ld Bytes -> Kernel %s nchannels %d nthreads %d nWorks %d",
          funcName, (long)(logCount * ncclTypeSize(datatype)),
-         kName, curChannel, plan->threadPerBlock, workCount);
+         kName, launchChannels, plan->threadPerBlock, workCount);
   }
 
 exit:

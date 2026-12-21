@@ -59,35 +59,37 @@ static __device__ void reduceDeep(
       }
     }
 
-    r += 1;
-    if (r == nRanks) r = 0;
+    if (nRanks > 2) {
+      r += 1;
+      if (r == nRanks) r = 0;
 
-    int dr = 2;
-    #pragma unroll 2
-    for (int partial=0; partial <= 1; partial++) {
-      #pragma unroll 1
-      for (int i = 0;
-            partial ? i < 1 : (dr + UnrollPeers <= nRanks);
-            partial ? i++ : (dr += UnrollPeers)) {
-        if (partial && dr == nRanks) break;
+      int dr = 2;
+      #pragma unroll 2
+      for (int partial=0; partial <= 1; partial++) {
+        #pragma unroll 1
+        for (int i = 0;
+              partial ? i < 1 : (dr + UnrollPeers <= nRanks);
+              partial ? i++ : (dr += UnrollPeers)) {
+          if (partial && dr == nRanks) break;
 
-        Pack tmp1[UnrollPeers][UnrollPacks];
-        #pragma unroll
-        for (int ur=0; ur < UnrollPeers-partial; ur++) {
-          if (partial && ur!=0 && dr+ur == nRanks) break;
-          #pragma unroll UnrollPacks
-          for (int u=0; u < UnrollPacks; u++) {
-            applyFetch<BytePerPack, false, RMT_BULK_CP_C, RTMD_PA>(reinterpret_cast<uintptr_t>(add4G(inpRank0, r*stride4G)+u*WARP_SIZE), tmp1[ur][u]);
+          Pack tmp1[UnrollPeers][UnrollPacks];
+          #pragma unroll
+          for (int ur=0; ur < UnrollPeers-partial; ur++) {
+            if (partial && ur!=0 && dr+ur == nRanks) break;
+            #pragma unroll UnrollPacks
+            for (int u=0; u < UnrollPacks; u++) {
+              applyFetch<BytePerPack, false, RMT_BULK_CP_C, RTMD_PA>(reinterpret_cast<uintptr_t>(add4G(inpRank0, r*stride4G)+u*WARP_SIZE), tmp1[ur][u]);
+            }
+            r += 1;
+            if (r == nRanks) r = 0;
           }
-          r += 1;
-          if (r == nRanks) r = 0;
-        }
-        #pragma unroll
-        for (int ur=0; ur < UnrollPeers-partial; ur++) {
-          if (partial && ur!=0 && dr+ur == nRanks) break;
-          #pragma unroll UnrollPacks
-          for (int u=0; u < UnrollPacks; u++) {
-            acc1[u] = applyReduce(red, acc1[u], applyCast<T, Acc>(tmp1[ur][u]));
+          #pragma unroll
+          for (int ur=0; ur < UnrollPeers-partial; ur++) {
+            if (partial && ur!=0 && dr+ur == nRanks) break;
+            #pragma unroll UnrollPacks
+            for (int u=0; u < UnrollPacks; u++) {
+              acc1[u] = applyReduce(red, acc1[u], applyCast<T, Acc>(tmp1[ur][u]));
+            }
           }
         }
       }
@@ -239,11 +241,12 @@ __device__ __forceinline__ void pccl_symRun_ReduceScatter_LD(pcclSymkDevWorkArgs
   ncclSymkPrims rendezvous(handler.comm, 0, 1, handler.comm.resourceWindow_inlined.stride4G, bar);
   rendezvous.barrierArrive(ncclCoopCta(), /*release=*/false);
   bool waitNeeded = true;
-  handler.forEachWork<T>([&](int workBlock, int workNBlocks, size_t nElts, size_t nAllElts,
+  handler.forEachWork<T, true, true>([&](int workBlock, int workNBlocks, size_t nElts, size_t nAllElts,
                             ncclSymPtr<T> input, ncclSymPtr<T> output) {
     bool incPrecision = handler.incPrecision();
     uint64_t redOpArg = handler.redOpArg();
-    ncclSymkPrims prim(handler.comm, workBlock, workNBlocks, handler.comm.resourceWindow_inlined.stride4G, bar);
+    ncclDevComm const workComm = handler.comm;
+    ncclSymkPrims prim(workComm, workBlock, workNBlocks, handler.comm.resourceWindow_inlined.stride4G, bar);
 
     // Round robin warps over blocks.
     int t = flattenIx(threadIdx.x%WARP_SIZE, WARP_SIZE,
@@ -262,7 +265,7 @@ __device__ __forceinline__ void pccl_symRun_ReduceScatter_LD(pcclSymkDevWorkArgs
     }
 
     waitNeeded = false;
-  });
+  }, /*preferDirect=*/sizeof(T) > 1 || handler.comm.nRanks == 2);
   rendezvous.barrierArrive(ncclCoopCta(), /*release=*/false);
   rendezvous.barrierWait(ncclCoopCta(), /*acquire=*/false);
 }
@@ -309,19 +312,30 @@ __device__ __forceinline__ void pccl_symRun_ReduceScatter_LL_body(
     nPacks -= tn;
   }
 }
-template<template<typename> class Red, typename T>
-__device__ __forceinline__ void pccl_symRun_ReduceScatter_LL(pcclSymkDevWorkArgs const* args) {
+template<template<typename> class Red, typename T, typename Args>
+__device__ __forceinline__ void pccl_symRun_ReduceScatter_LL(Args const* args) {
   ncclSymkArgsHandler handler(args);
   ncclLLA2ASession<ncclCoopCta> ll(ncclCoopCta(), handler.comm, ncclTeamLsa(handler.comm), handler.lsaLLA2A,
                                  blockIdx.x, ncclSymkMaxThreads);
   uint64_t redOpArg = handler.devWork[0].redOpArg;
   Red<typename ncclSymAccumType<Red, T>::Type> red(redOpArg);
+  const bool splitCell = gridDim.x > 1 && handler.devWork[0].nElts*sizeof(T) == NCCL_SYM_KERNEL_CELL_SIZE;
   handler.singleWork<T>([&](size_t nSliceElts, size_t nAllElts,
                            ncclSymPtr<T> inputPtr, ncclSymPtr<T> outputPtr) {
     ncclSymkPrims prim(handler.comm, 0, 1, handler.comm.resourceWindow_inlined.stride4G, ll);
 
     using Pack = BytePack<8>;
     constexpr int EltPerPack = 8/sizeof(T);
+    if (splitCell) {
+      // All physical CTAs decode logical channel zero, then take disjoint
+      // pack ranges within its single cell. Each CTA keeps its own LL row.
+      constexpr int PacksPerCell = NCCL_SYM_KERNEL_CELL_SIZE / sizeof(Pack);
+      const int begin = (blockIdx.x*PacksPerCell) / gridDim.x;
+      const int end = ((blockIdx.x+1)*PacksPerCell) / gridDim.x;
+      inputPtr = inputPtr + begin*EltPerPack;
+      outputPtr = outputPtr + begin*EltPerPack;
+      nSliceElts = (end-begin)*EltPerPack;
+    }
     int nElts = nSliceElts;
     int nPacks = divUp(nElts, EltPerPack);
     T* input = inputPtr.localPtr();
@@ -335,5 +349,5 @@ __device__ __forceinline__ void pccl_symRun_ReduceScatter_LL(pcclSymkDevWorkArgs
     } else {
       pccl_symRun_ReduceScatter_LL_body<T>(prim, red, input, output, nElts, nPacks, nAllElts);
     }
-  });
+  }, splitCell ? 0 : blockIdx.x);
 }

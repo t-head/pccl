@@ -204,7 +204,8 @@ ncclResult_t ncclSymkInitOnce(struct pcclComm* comm) {
 
     struct ncclDevResourceRequirements lla2aReq;
     ncclLLA2ACreateRequirement(
-      ncclSymkMaxBlocks, ncclLLA2ACalcSlots(ncclTeamLsa(comm).nRanks*ncclSymkMaxThreads, ncclSymkLLMaxEltSize),
+      ncclSymkMaxBlocks, ncclLLA2ACalcSlots(ncclTeamLsa(comm).nRanks*ncclSymkMaxThreads, ncclSymkLLMaxEltSize)
+                         + pcclSymkLLAlignSlots,
       &symk->kcomm.lsaLLA2A, &lla2aReq
     );
     lla2aReq.next = reqs.resourceRequirementsList;
@@ -460,7 +461,7 @@ const char* ncclSymkKernelIdToString(int kernelId) {
   return kernelName[kernelId];
 }
 
-ncclResult_t ncclSymkMakeDevWork(struct pcclComm* comm, struct ncclTaskColl* task, struct pcclSymkDevWork* outDevWork) {
+ncclResult_t ncclSymkMakeDevWork(struct pcclComm* comm, struct ncclTaskColl* task, bool fixed, struct pcclSymkDevWork* outDevWork) {
   outDevWork->rootRank = task->root;
   outDevWork->redOpArg = task->opDev.scalarArg;
   outDevWork->nElts = task->count;
@@ -468,6 +469,19 @@ ncclResult_t ncclSymkMakeDevWork(struct pcclComm* comm, struct ncclTaskColl* tas
   outDevWork->inputOff = task->sendWin ? (uint8_t*)task->sendbuff - (uint8_t*)task->sendWin->userPtr : (size_t)task->sendbuff;
   outDevWork->outputWin = task->recvWin ? task->recvWin->vidmem : nullptr;
   outDevWork->outputOff = task->recvWin ? (uint8_t*)task->recvbuff - (uint8_t*)task->recvWin->userPtr : (size_t)task->recvbuff;
+  bool resolveLocal = ((1u << task->devFuncId) & kernelMask_LL) ||
+                      task->devFuncId == ncclSymkKernelId_ReduceScatter_LD;
+  // All current fixed-argument kernels use localPtr(). Resolve the window
+  // here as well so a standalone launch does not need a device window load.
+  if (fixed || resolveLocal) {
+    // Store the LSA alias in this work only. A null window makes Off an absolute address.
+    struct ncclDevrState* devr = &comm->devrState;
+    size_t localBase = (uintptr_t)devr->lsaFlatBase + devr->lsaSelf*devr->bigSize;
+    if (task->sendWin) outDevWork->inputOff += localBase + task->sendWin->bigOffset;
+    if (task->recvWin) outDevWork->outputOff += localBase + task->recvWin->bigOffset;
+    outDevWork->inputWin = nullptr;
+    outDevWork->outputWin = nullptr;
+  }
   outDevWork->sChannelId = 0xffff;
   outDevWork->nChannels = 0;
   return ncclSuccess;

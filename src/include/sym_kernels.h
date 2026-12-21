@@ -26,6 +26,9 @@ constexpr int ncclSymkMaxBlocks = 64;
 constexpr int ncclSymkMaxThreads = 512;
 constexpr int ncclSymkLLMaxEltSize = 8;
 constexpr uint32_t pcclSymkWorkFlagIncPrecision = 1u;
+// A 128-byte transaction covers eight 16-byte LLA2A slots.
+constexpr int pcclSymkLLAlignSlots = 8;
+
 constexpr __host__ __device__ int ncclSymkLLMaxSlots(int eltSize = ncclSymkLLMaxEltSize) {
   return ncclSymkMaxThreads * ncclSymkLLMaxEltSize / eltSize;
 }
@@ -79,6 +82,8 @@ struct alignas(16) pcclSymkDevWorkArgs {
   struct ncclSymkDevComm kcomm;
   int nMaxChannels;
   int maxDynamicSmem; // ABI-reserved.
+  // Complete single-work coverage, stored in existing header padding.
+  uint32_t wholeWork;
 
   __host__ static constexpr size_t calcArgsSize(int nChannels, int nWorks) {
     return alignUp(sizeof(struct pcclSymkDevWorkArgs), 16)
@@ -92,6 +97,24 @@ struct alignas(16) pcclSymkDevWorkArgs {
     return (struct pcclSymkDevWork*)((uint8_t*)this->getWorkRange() + alignUp(nChannels * sizeof(struct pcclSymkChannelWorkRange), 16));
   }
 };
+
+static_assert(sizeof(pcclSymkDevWorkArgs) == alignUp(sizeof(ncclSymkDevComm)+2*sizeof(int),16),
+              "wholeWork must fit in the aligned Symk argument header");
+
+// One by-value work on drivers without short argument buffers. Bulk uses
+// the ordinary wholeWork handler with an empty range table. LL only needs
+// the uniform pack stride.
+struct pcclSymkFixedArgs {
+  union {
+    pcclSymkDevWorkArgs args;
+    struct {
+      ncclSymkDevComm kcomm;
+      uint64_t packsPerCtaQ16;
+    } ll;
+  };
+  pcclSymkDevWork work;
+};
+static_assert(offsetof(pcclSymkFixedArgs, work) == sizeof(pcclSymkDevWorkArgs), "single-work layout");
 
 union pcclSymkDevWorkArgs4K {
   struct pcclSymkDevWorkArgs args;
@@ -131,10 +154,11 @@ ncclResult_t ncclSymkPickKernel(struct pcclComm* comm, ncclFunc_t coll, int/*ncc
 
 // Fill a device work descriptor from a task
 struct ncclTaskColl;
-ncclResult_t ncclSymkMakeDevWork(struct pcclComm* comm, struct ncclTaskColl* task, struct pcclSymkDevWork* outDevWork);
+ncclResult_t ncclSymkMakeDevWork(struct pcclComm* comm, struct ncclTaskColl* task, bool fixed, struct pcclSymkDevWork* outDevWork);
 
 extern int const ncclSymkKernelCount;
 extern void* ncclSymkKernelList[];
+extern void* ncclSymkFixedKernelList[];
 bool ncclSupportsVariableKernelArgs();
 extern int ncclSymkKernelRequirements[];
 

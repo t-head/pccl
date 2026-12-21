@@ -38,7 +38,13 @@ static __device__ void bcastDeep(
   if (nIters <= 0) return;
 
   while (true) {
-    int dr = inPlace ? 1 : 0;
+    if (!inPlace) {
+      #pragma unroll
+      for (int u=0; u < UnrollPacks; ++u) {
+        applyStore<BytePerPack, true, LOC_BULK_CP, RTMD_PA>(reinterpret_cast<uintptr_t>(add4G(outRank0, rank*stride4G)+u*WARP_SIZE), tmp[u]);
+      }
+    }
+    int dr = 1;
     int r = rank + dr;
     if (r == nRanks) r = 0;
     #pragma unroll 2
@@ -53,11 +59,7 @@ static __device__ void bcastDeep(
           if (partial && ur!=0 && dr+ur == nRanks) break;
           #pragma unroll UnrollPacks
           for (int u=0; u < UnrollPacks; u++) {
-            if (r == rank) {
-              applyStore<BytePerPack, true, LOC_BULK_CP, RTMD_PA>(reinterpret_cast<uintptr_t>(add4G(outRank0, r*stride4G)+u*WARP_SIZE), tmp[u]);
-            } else {
-              applyStore<BytePerPack, false, RMT_BULK_CP_C, RTMD_PA>(reinterpret_cast<uintptr_t>(add4G(outRank0, r*stride4G)+u*WARP_SIZE), tmp[u]);
-            }
+            applyStore<BytePerPack, false, RMT_BULK_CP_C, RTMD_PA>(reinterpret_cast<uintptr_t>(add4G(outRank0, r*stride4G)+u*WARP_SIZE), tmp[u]);
           }
           if (++r == nRanks) r = 0;
         }
@@ -331,7 +333,8 @@ static __device__ void allgather_LL_body(
   }
 }
 
-static __device__ void pccl_symRun_AllGather_LL_impl(pcclSymkDevWorkArgs const* args) {
+template<typename Args>
+static __device__ void pccl_symRun_AllGather_LL_impl(Args const* args) {
   ncclSymkArgsHandler handler(args);
   ncclLLA2ASession<ncclCoopCta> ll(ncclCoopCta(), handler.comm, ncclTeamLsa(handler.comm), handler.lsaLLA2A,
                                  blockIdx.x, ncclSymkMaxThreads);
@@ -545,6 +548,7 @@ __device__ __forceinline__ void pccl_symRun_AllGather_ST_2D(pcclSymkDevWorkArgs 
   pccl_symRun_AllGather_ST_2D_impl(args);
 }
 
-__device__ __forceinline__ void pccl_symRun_AllGather_LL(pcclSymkDevWorkArgs const* args) {
+template<typename Args>
+__device__ __forceinline__ void pccl_symRun_AllGather_LL(Args const* args) {
   pccl_symRun_AllGather_LL_impl(args);
 }

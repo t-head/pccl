@@ -124,7 +124,8 @@ ncclResult_t ncclInitKernelsForDevice(size_t* maxStackSize) {
   // Keep track if we already visited a function pointer.
   void* lru[2] = {nullptr, nullptr};
   NCCLCHECK(ncclScanKernelMaxStackSize(ncclKerns, KernelCount, lru, maxStackSize));
-  NCCLCHECK(ncclScanKernelMaxStackSize(ncclSymkKernelList, ncclSymkKernelCount, lru, maxStackSize));
+  auto* symKernels = ncclSupportsVariableKernelArgs() ? ncclSymkKernelList : ncclSymkFixedKernelList;
+  NCCLCHECK(ncclScanKernelMaxStackSize(symKernels, ncclSymkKernelCount, lru, maxStackSize));
   return ncclSuccess;
 }
 
@@ -1820,10 +1821,7 @@ static ncclResult_t finishPlan(ncclComm_t comm, struct ncclKernelPlan* plan) {
   size_t workBytes = plan->workBytes;
   size_t batchBytes = plan->nWorkBatches*sizeof(struct ncclDevWorkBatch);
 
-  if (plan->isSymColl) {
-    if (!ncclSupportsVariableKernelArgs()) plan->kernelArgsSize = sizeof(pcclSymkDevWorkArgs4K);
-    return ncclSuccess;
-  }
+  if (plan->isSymColl) return ncclSuccess;
   plan->threadPerBlock = std::max(plan->threadPerBlock, NCCL_MIN_NTHREADS);
 
   // Debug: dump the sizes that decide whether we promote to Args mode, and
