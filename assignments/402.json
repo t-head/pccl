@@ -1,0 +1,23 @@
+{
+  "classification": {
+    "base_ref": "main",
+    "head_sha": "337babef78ef00f7ab27b2a0ad4af947657f6bb9",
+    "input_fingerprint": "ac58db5c728a1d21f337f09f03e1b630823b7e5c8364fd158a7ea50cb35dada3",
+    "omitted_patches": [],
+    "pr_number": 402,
+    "proposal": {
+      "additional_modules": [
+        "workflow"
+      ],
+      "modules": [
+        "dispatch"
+      ],
+      "reason": "- dispatch: Core behavior change is the SM80/SM89 dispatch implementation and contract update, split from `src/misc/drv_extension.cc` into `src/misc/dispatch.cc`, `src/misc/dispatch_sm80.cc`, and `src/misc/dispatch_sm89.cc`, plus `src/pccl_device/kernel_dispatch.cc`/`src/include/pccl_device/kernel_dispatch.h` validation and typed initializers controlling CU/CE mask, block, and attribute-apply policy.\n- workflow: `.github/skills/pccl-review-assignment/modules.json` updates catalog key-file matching for dispatch (`src/misc/dispatch*.cc`), which is a review-routing/catalog maintenance change outside runtime dispatch logic."
+    },
+    "run_number": 768
+  },
+  "pending_run_id": 50745072897,
+  "reviewers": {
+    "dispatch": 341349555
+  }
+}
