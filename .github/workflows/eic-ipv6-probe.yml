@@ -1,0 +1,91 @@
+name: 810E EIC IPv6 socket probe
+on:
+  workflow_call:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  probe:
+    name: PR 379 two-node IPv6 bond0 experiment
+    runs-on: k8s-runner-group-cpu-thead
+    container:
+      image: ghcr.io/actions/actions-runner:latest
+    timeout-minutes: 150
+    env:
+      PCCL_REVISION: 184f1bafbd05c94a8956a8e73931ba6cbdaedb9f
+      TESTS_REVISION: 323dd45ac3dfb283268206db8957dc656685f187
+      BUNDLE_SHA256: aabaca118f888092e187089412abe911daf1a53faa0fdf1378f47ceafe87d0f4
+      HPN_SDK_URL: https://zone-ci.oss-cn-hangzhou.aliyuncs.com/hpn-sdk/2.1.3/hpnsdk2.1.3-ubuntu2404-202611121836-x86_64.bin
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: pccl
+          persist-credentials: false
+      - name: Restore the exact artifacts used by PR 379 attempt 8
+        shell: bash
+        env:
+          ARTIFACT_TOKEN: ${{ github.token }}
+        run: bash pccl/.github/workflows/scripts/eic_ipv6_probe.sh stage
+      - name: Run the original two cases with IPv6 and bond0
+        uses: t-head/ci-infra/cluster-run@5e1eea318508662aa64fa89638124c08cd0441a7
+        with:
+          image: download.t-head.cn/docker_release/ppu:sdk2.2.2-hggcrt3-ubuntu24.04-py312-20261210
+          launch_mode: master
+          nnodes: 2
+          nproc_per_node: 2
+          node_selector: board-type=OAM-810E,nic-type=eic
+          namespace: ppu-sched
+          timeout_minutes: 45
+          cleanup_policy: always
+          container_options: |
+            privileged: true
+            host_network: true
+            dns_policy: ClusterFirstWithHostNet
+          host_volumes: /dev/infiniband:/dev/infiniband
+          extra_env: >-
+            PCCL_REVISION=${{ env.PCCL_REVISION }},TESTS_REVISION=${{ env.TESTS_REVISION }},BUNDLE_SHA256=${{ env.BUNDLE_SHA256 }},HPN_SDK_URL=${{ env.HPN_SDK_URL }},PCCL_TESTS_BRANCH=fix/hggc-probe-errors,PROBE_RUN=${{ github.run_id }}-${{ github.run_attempt }}
+          setup_command: |
+            set -euo pipefail
+            source /usr/local/PPU_SDK/envsetup.sh
+            TMPDIR=$(bash /workspace/source/pccl/.github/workflows/scripts/worker_apt_tmp.sh)
+            export TMPDIR
+            bash /workspace/source/pccl/.github/workflows/scripts/configure_worker_apt.sh
+            bash /workspace/source/pccl/.github/workflows/scripts/install_hpn_sdk.sh
+            MPI_INTERFACE=$(awk '$2 == "00000000" {print $1; exit}' /proc/net/route)
+            test -n "$MPI_INTERFACE"
+            export HWLOC_COMPONENTS=-gl
+            export OMPI_MCA_plm_rsh_agent=cluster-ssh
+            export OMPI_MCA_orte_base_help_aggregate=0
+            export OMPI_MCA_orte_keep_fqdn_hostnames=1
+            export OMPI_MCA_oob_tcp_if_include="$MPI_INTERFACE"
+            export OMPI_MCA_btl_tcp_if_include="$MPI_INTERFACE"
+            ulimit -l unlimited
+            ulimit -s 65536
+            if ! command -v ip >/dev/null; then
+              DEBIAN_FRONTEND=noninteractive timeout -k 30s 300s apt-get install -y --no-install-recommends iproute2
+            fi
+            echo "Worker $(hostname); MPI management interface: $MPI_INTERFACE"
+            ip -br link
+            ip -6 -o addr show dev bond0 || true
+          command: bash /workspace/source/pccl/.github/workflows/scripts/eic_ipv6_probe.sh test
+      - name: Upload both case results and raw logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: eic-ipv6-bond0-case-results
+          path: /wl_nas/devops/${{ github.run_id }}-${{ github.run_attempt }}/eic-ipv6-probe/results/
+          if-no-files-found: warn
+          retention-days: 14
+      - name: Clean temporary unpacked artifacts
+        if: always()
+        shell: bash
+        run: |
+          root="/wl_nas/devops/$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT/eic-ipv6-probe"
+          python3 -S - "$root" <<'PY'
+          from pathlib import Path
+          import shutil, sys
+          root = Path(sys.argv[1])
+          for name in ('output_standard', 'build', 'deps'):
+              p = root / name
+              if p.is_dir(): shutil.rmtree(p)
+          PY

@@ -8,6 +8,10 @@ on:
     branches: [main]
   workflow_dispatch:
     inputs:
+      eic_ipv6_probe:
+        description: Run only the two PR 379 810E EIC cases with IPv6 and bond0
+        type: boolean
+        default: false
       hpn_sdk_url:
         description: Public trusted HTTPS HPN SDK installer URL; no credentials, query parameters or fragments
         required: false
@@ -36,6 +40,13 @@ env:
   PCCL_TESTS_BRANCH: ${{ github.head_ref || github.ref_name }}
 
 jobs:
+  eic-ipv6-probe:
+    if: github.event_name == 'workflow_dispatch' && inputs.eic_ipv6_probe
+    permissions:
+      actions: read
+      contents: read
+    uses: ./.github/workflows/eic-ipv6-probe.yml
+
   precheck:
     name: Pre-check (Secret Scan)
     if: >-
@@ -115,7 +126,7 @@ jobs:
     name: Validate CSV and artifact cache contracts
     needs: [precheck, commit-checks]
     if: >-
-      always() &&
+      always() && !inputs.eic_ipv6_probe &&
       (needs.precheck.result == 'success' || needs.precheck.result == 'skipped') &&
       (needs.commit-checks.result == 'success' || needs.commit-checks.result == 'skipped') &&
       github.repository == 't-head/pccl' &&
@@ -1027,7 +1038,7 @@ jobs:
   summary:
     name: PCCL Tests Gate
     needs: [precheck, commit-checks, prepare, ai-code-review, human-review, build-standard, build-notsm, stage-cache, single-node, two-node, results]
-    if: always()
+    if: always() && !inputs.eic_ipv6_probe
     permissions: {}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
