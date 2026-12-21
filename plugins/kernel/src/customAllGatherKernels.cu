@@ -51,7 +51,7 @@ __global__ void pcclKernel_oneShotAllGatherKernel(struct oneShotDevParams params
   volatile T* recvbuff = (T*)params.recvbuff;
 
   int32_t eltsPerBlock = (eltsOffset >= params.eltsTotal)
-      ? 0 : min((int32_t)(params.eltsTotal - eltsOffset), (int32_t)params.eltsPerBlock);
+      ? 0 : min(params.eltsTotal - eltsOffset, params.eltsPerBlock);
 
   // Phase 1: Write sendbuff to LOCAL peer buffer at myRank offset.
   // pluginBuildParams/pluginExecute adjust sendbuff to recvbuff + myRank*perRankBytes,
@@ -141,8 +141,8 @@ ncclResult_t dispatchAllGatherKernels(extKernelHostParams& hostParams, extKernel
   // excess elements, silently dropping data.  Force the element-wise path for
   // these small sizes.
   {
-    uint32_t eltsPerRank = devParams.eltsTotal / hostParams.nRanks;
-    uint32_t packedPerWarp = (PACKED_ELEMS_SIZE / hostParams.dtypeSize) * WARP_SIZE;
+    int32_t eltsPerRank = devParams.eltsTotal / hostParams.nRanks;
+    int32_t packedPerWarp = (PACKED_ELEMS_SIZE / hostParams.dtypeSize) * WARP_SIZE;
     if (eltsPerRank < packedPerWarp) {
       inputAlign = 0;
       outputAlign = 0;
@@ -170,7 +170,7 @@ ncclResult_t dispatchAllGatherKernels(extKernelHostParams& hostParams, extKernel
 }
 
 ncclResult_t customAllGatherImpl(struct extKernelDevParams& devParams, struct extKernelHostParams& hostParams, hggcStream_t stream) {
-  size_t eltsPerThread = PACKED_ELEMS_SIZE / hostParams.dtypeSize;
+  int32_t eltsPerThread = PACKED_ELEMS_SIZE / hostParams.dtypeSize;
   int blocksPerGrid = 1;
   int threadsPerBlock = WARP_SIZE;
   NCCLCHECK(kernelLaunchConfig(devParams, hostParams, eltsPerThread, &blocksPerGrid, &threadsPerBlock));
@@ -181,12 +181,12 @@ ncclResult_t customAllGatherImpl(struct extKernelDevParams& devParams, struct ex
     threadsPerBlock = minThreads;
     devParams.eltsPerBlock = divUp(devParams.eltsTotal, blocksPerGrid);
     devParams.eltsPerBlock = ROUNDUP(devParams.eltsPerBlock, eltsPerThread * threadsPerBlock);
-    devParams.eltsPerBlock = std::min(devParams.eltsPerBlock, (uint32_t)devParams.eltsTotal);
+    devParams.eltsPerBlock = std::min(devParams.eltsPerBlock, devParams.eltsTotal);
   }
 
   // Ensure eltsPerBlock is a multiple of NRANKS for exact per-rank partition
   devParams.eltsPerBlock = ROUNDUP(devParams.eltsPerBlock, hostParams.nRanks);
-  devParams.eltsPerBlock = std::min(devParams.eltsPerBlock, (uint32_t)devParams.eltsTotal);
+  devParams.eltsPerBlock = std::min(devParams.eltsPerBlock, devParams.eltsTotal);
 
   NCCLCHECK(dispatchAllGatherKernels(hostParams, devParams, blocksPerGrid, threadsPerBlock, stream));
 
