@@ -1,0 +1,21 @@
+{
+  "classification": {
+    "base_ref": "main",
+    "head_sha": "983280a13b75f355323cdc655fde551f5b5bc320",
+    "input_fingerprint": "f2f511604d6a5a596ff521e4563fa717aa32b975839f9909e2592e409f6b6236",
+    "omitted_patches": [],
+    "pr_number": 410,
+    "proposal": {
+      "additional_modules": [],
+      "modules": [
+        "scheduling"
+      ],
+      "reason": "src/enqueue.cc:scheduleP2pTasksToPlan adds host-side skipping of in-place self send/recv pairs and adjusts round/chunk task emission, which is a substantive P2P scheduling behavior change (rank-pair handling and per-round work mapping). src/graph/paths.cc:ncclTopoComputeP2pChannels clamps PCCL_P2P_NCHANNELS_PER_PEER to comm->p2pnChannels, directly changing per-peer channel-budget/parallelism policy owned by scheduling."
+    },
+    "run_number": 774
+  },
+  "pending_run_id": 50749256307,
+  "reviewers": {
+    "scheduling": 341355176
+  }
+}
