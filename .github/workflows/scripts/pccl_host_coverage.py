@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Collect and validate the PCCL host-only GCOV report."""
 
+from contextlib import suppress
 import json
 import os
 from pathlib import Path
@@ -66,13 +67,14 @@ def command(args, log, cwd, env, timeout):
             code = process.wait(timeout=timeout)
             return code if code >= 0 else 128 - code
         except subprocess.TimeoutExpired:
-            # Stop the collector process group so no subprocess keeps using the profiles.
-            os.killpg(process.pid, signal.SIGTERM)
-            try:
+            with suppress(ProcessLookupError):
+                os.killpg(process.pid, signal.SIGTERM)
+            with suppress(subprocess.TimeoutExpired):
                 process.wait(timeout=5)
-            except subprocess.TimeoutExpired:
+            # The group can outlive its leader. Kill any remaining members even after wait() succeeds.
+            with suppress(ProcessLookupError):
                 os.killpg(process.pid, signal.SIGKILL)
-                process.wait()
+            process.wait()
             stream.write("\nCoverage command timed out.\n")
             return 124
 

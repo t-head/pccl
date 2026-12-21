@@ -1,12 +1,16 @@
 """Contract tests for PCCL host instrumentation and coverage reports."""
 
+from contextlib import suppress
+import fcntl
 import importlib.util
 import json
 import os
 from pathlib import Path
+import signal
 import sys
 import subprocess
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -131,6 +135,52 @@ class HostCoverageTests(unittest.TestCase):
                                          self.root / "failed.log", self.root, env, 5), 7)
         self.assertEqual(coverage.command([sys.executable, "-c", "import time; time.sleep(10)"],
                                          self.root / "timeout.log", self.root, env, 0.05), 124)
+
+    def test_timeout_cleans_up_child_even_when_collector_exits_on_sigterm(self):
+        pgid = self.root / "child.pgid"
+        profile_lock = self.root / "profile.lock"
+        collector = """
+import fcntl
+import os
+from pathlib import Path
+import signal
+import time
+
+def exit_on_term(signum, frame):
+    Path('collector.exited').touch()
+    raise SystemExit(0)
+
+signal.signal(signal.SIGTERM, exit_on_term)
+
+if os.fork() == 0:
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    with open('profile.lock', 'w') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        Path('child.pgid').write_text(str(os.getpgrp()))
+        time.sleep(20)
+    os._exit(0)
+time.sleep(20)
+"""
+        try:
+            self.assertEqual(coverage.command([sys.executable, "-c", collector], self.root / "timeout.log",
+                                              self.root, os.environ.copy(), 2), 124)
+            self.assertTrue(pgid.is_file(), "The child did not acquire its lock before the timeout")
+            self.assertTrue((self.root / "collector.exited").is_file(), "The collector did not handle SIGTERM")
+            # A killed child may still be a zombie briefly, but it cannot hold the profile lock.
+            deadline = time.monotonic() + 2
+            with profile_lock.open() as lock:
+                while True:
+                    try:
+                        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        break
+                    except BlockingIOError:
+                        if time.monotonic() >= deadline:
+                            self.fail("The SIGTERM-resistant child still holds the profile lock")
+                        time.sleep(0.01)
+        finally:
+            if pgid.exists():
+                with suppress(ProcessLookupError):
+                    os.killpg(int(pgid.read_text()), signal.SIGKILL)
 
 
 if __name__ == "__main__":
