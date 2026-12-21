@@ -221,7 +221,8 @@ def cleanup(root, run_id, preserve_cache=False):
     root = Path(root)
     if root.is_symlink():
         raise ValueError("Cleanup refuses a symlinked run root")
-    if root.name != f"pccl-artifact-cache-{run_id}" or root.parent.name != "devops":
+    if (root.name != f"pccl-artifact-cache-{run_id}" or root.parent.name != "comm"
+            or root.parent.parent.name != "github"):
         raise ValueError("Cleanup root is not the expected run-scoped artifact directory")
     names = ("staging", "shared-standard") if preserve_cache else ("staging", "cache", "shared-standard")
     for name in names:
