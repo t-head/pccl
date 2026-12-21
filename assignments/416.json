@@ -1,0 +1,30 @@
+{
+  "classification": {
+    "base_ref": "main",
+    "head_sha": "3d16d9c682172c6ba592d04b1a5a29336875a41a",
+    "input_fingerprint": "d0c522b231149afcb0cfa64fc8de14d03af4e26d4dd369ee800dfde68ee9edca",
+    "omitted_patches": [
+      {
+        "filename": ".github/xtest/test_lists/postsil_unit_test_810e.json",
+        "reason": "GitHub API did not provide a patch"
+      },
+      {
+        "filename": ".github/xtest/test_lists/postsil_unit_test_shm.json",
+        "reason": "GitHub API did not provide a patch"
+      }
+    ],
+    "pr_number": 416,
+    "proposal": {
+      "additional_modules": [],
+      "modules": [
+        "ci"
+      ],
+      "reason": "The main functional change is CI test orchestration: single-node unit coverage is consolidated behind `pcclUnitTest` and routed through new xtest families (`.github/xtest/test_lists/unit_test_gtest.json`, `unit_test_gtest_checkin_4card.json`), with workflow/case-generation updates in `.github/workflows/pccl-daily-full.yml`, `.github/xtest/generate_cases.py`, `platform_cases.py`, and `run_cases.py`. `tests/unit_test/src/gtest/runner.cc` implements the new CI-executed launcher (tier filters, sharding, timeouts, process cleanup), while legacy manifests (including patch-omitted `postsil_unit_test_shm.json` / `postsil_unit_test_810e.json`) are removed; build-script edits are supporting changes to stage/invoke this CI path, not an independent build-policy change."
+    },
+    "run_number": 810
+  },
+  "pending_run_id": 50813558588,
+  "reviewers": {
+    "ci": 333302477
+  }
+}
