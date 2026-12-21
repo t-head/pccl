@@ -150,12 +150,12 @@ ncclResult_t dispatchReduceScatterKernels(extKernelHostParams& hostParams, extKe
   int inputAlign = ((uintptr_t)(devParams.sendbuff) % RMT_BULK_ALIGN_SIZE == 0 ? 1 : 0);
   int outputAlign = ((uintptr_t)(devParams.recvbuff) % RMT_BULK_ALIGN_SIZE == 0 ? 1 : 0);
 
-  uint32_t packedEltsPerThread = PACKED_ELEMS_SIZE / hostParams.dtypeSize;
-  uint32_t recvCount = devParams.eltsTotal / hostParams.nRanks;
+  int32_t packedEltsPerThread = PACKED_ELEMS_SIZE / hostParams.dtypeSize;
+  int32_t recvCount = devParams.eltsTotal / hostParams.nRanks;
   int eltWiseTail = (recvCount % packedEltsPerThread != 0) ? 1 : 0;
 
   // Force element-wise path when recvCount < one packed warp
-  uint32_t packedPerWarp = packedEltsPerThread * WARP_SIZE;
+  int32_t packedPerWarp = packedEltsPerThread * WARP_SIZE;
   if (recvCount < packedPerWarp) {
     inputAlign = 0;
     outputAlign = 0;
@@ -187,8 +187,8 @@ ncclResult_t customReduceScatterImpl(struct extKernelDevParams& devParams, struc
   // Threads: maximize parallelism for both Phase 1 (warp-group copy) and Phase 2 (reduce).
   // nWarps must be a multiple of NRANKS so that warpGroupSize = nWarps/NRANKS is integer.
   // Use maxThreadNum as the target, rounded down to a multiple of NRANKS warps.
-  int maxThreadNum = (int)hostParams.maxThreadNum;
-  int nRanks = (int)hostParams.nRanks;
+  int maxThreadNum = hostParams.maxThreadNum;
+  int nRanks = hostParams.nRanks;
   int nWarps = std::max(1, (maxThreadNum / WARP_SIZE / nRanks)) * nRanks;
   int threadsPerBlock = nWarps * WARP_SIZE;
 
@@ -196,9 +196,9 @@ ncclResult_t customReduceScatterImpl(struct extKernelDevParams& devParams, struc
   // Each block handles one aligned slice of recvCount in Phase 2.
   // Small data (recvCount fits in one block) naturally gets 1 block, avoiding
   // the Phase 2 alignment bug that occurs when blocks straddle chunk boundaries.
-  uint32_t alignElts = RMT_BULK_ALIGN_SIZE / hostParams.dtypeSize;
-  uint32_t recvCount = devParams.eltsTotal / hostParams.nRanks;
-  int blocksPerGrid = divUp((int)recvCount, (int)alignElts);
+  int32_t alignElts = RMT_BULK_ALIGN_SIZE / hostParams.dtypeSize;
+  int32_t recvCount = devParams.eltsTotal / hostParams.nRanks;
+  int blocksPerGrid = divUp(recvCount, alignElts);
   blocksPerGrid = std::min(blocksPerGrid, hostParams.maxBlockNum);
 
   // eltsPerBlock is not used by the kernel (kernel uses gridDim.x for nBlocks).

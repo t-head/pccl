@@ -36,8 +36,8 @@ PCCL_PARAM(CustomAllReduceLLBound, "CUSTOM_ALLREDUCE_LL_BOUND", -2);
 PCCL_PARAM(CustomAllReduceStrategy, "CUSTOM_ALLREDUCE_STRATEGY", -2);
 static_assert((RMT_BULK_ALIGN_SIZE & (RMT_BULK_ALIGN_SIZE-1)) == 0, "RMT_BULK_ALIGN_SIZE should be power of 2");
 
-static ssize_t getFlagsSize(int nRanks) {
-  ssize_t static constexpr flagsSize = (MAX_ALL_REDUCE_BLOCKS + 1) * sizeof(uint32_t);
+static size_t getFlagsSize(int nRanks) {
+  static constexpr size_t flagsSize = (MAX_ALL_REDUCE_BLOCKS + 1) * sizeof(uint32_t);
   // keep x2 size although we do not use the later part.
   return  flagsSize*nRanks*2;
 }
@@ -99,8 +99,8 @@ ncclResult_t configHostParams(int nRanks, extTopo topo, struct extKernelHostPara
   // bufSize must stay padding-free: buffEltsPerBlock = bufSize/dtypeSize/maxBlockNum
   // relies on it being a multiple of dtypeSize*eltsPerThread*maxBlockNum for AR/AG.
   hostParams->bufSize = hostParams->boundHigh;
-  if (hostParams->agBoundHigh > (int32_t)hostParams->bufSize) hostParams->bufSize = hostParams->agBoundHigh;
-  if (hostParams->rsBoundHigh > (int32_t)hostParams->bufSize) hostParams->bufSize = hostParams->rsBoundHigh;
+  if (hostParams->agBoundHigh > hostParams->bufSize) hostParams->bufSize = hostParams->agBoundHigh;
+  if (hostParams->rsBoundHigh > hostParams->bufSize) hostParams->bufSize = hostParams->rsBoundHigh;
   hostParams->peerRmtAddrSize = nRanks * MAX_ALL_REDUCE_BLOCKS * 2 * sizeof(void*); // 2 for sendbuff and recvbuff
   hostParams->barrierSize = getFlagsSize(nRanks);
 
@@ -124,7 +124,7 @@ ncclResult_t configHostParams(int nRanks, extTopo topo, struct extKernelHostPara
     if (forcedStrategy == ONESHOT_PUSH) {
       pushLimit = hostParams->boundHigh;
     } else if (forcedStrategy < ONESHOT || forcedStrategy >= STRATEGY_NUM) {
-      pushLimit = std::min(defaultPushLimit, static_cast<size_t>(hostParams->boundHigh));
+      pushLimit = std::min(defaultPushLimit, hostParams->boundHigh);
     }
   }
   // One slot per source rank in each of the two phases. The stride is fixed for
@@ -217,7 +217,7 @@ ncclResult_t pluginAvailCheck(const struct pcclExtTaskColl* task, const void* pa
     if (task->count == 0) return ncclSuccess;
     if (task->count % PACKED_ELEMS_SIZE != 0) return ncclSuccess;
     size_t totalBytes = task->count * hostParams->nRanks;
-    if (totalBytes <= (size_t)hostParams->agBoundHigh) {
+    if (totalBytes <= hostParams->agBoundHigh) {
       *usingExtKernel = 1;
     }
     return ncclSuccess;
@@ -234,7 +234,7 @@ ncclResult_t pluginAvailCheck(const struct pcclExtTaskColl* task, const void* pa
       dtypeSize = sizeof(float);
     size_t totalBytes = task->count * dtypeSize * hostParams->nRanks;
     if (totalBytes == 0) return ncclSuccess;
-    if (totalBytes <= (size_t)hostParams->rsBoundHigh) {
+    if (totalBytes <= hostParams->rsBoundHigh) {
       *usingExtKernel = 1;
     }
     return ncclSuccess;
@@ -244,7 +244,7 @@ ncclResult_t pluginAvailCheck(const struct pcclExtTaskColl* task, const void* pa
   if (dtypeToIndex(task->datatype) < 0)
     return ncclSuccess;
 
-  ssize_t eltsPerThread;
+  int32_t eltsPerThread;
   size_t nBytes;
   if (task->datatype == pcclHalf || task->datatype == pcclBfloat16) {
     eltsPerThread = PACKED_ELEMS_SIZE / sizeof(uint16_t);
@@ -255,8 +255,8 @@ ncclResult_t pluginAvailCheck(const struct pcclExtTaskColl* task, const void* pa
   }
   if (nBytes == 0) return ncclSuccess;
 
-  if (nBytes >= (size_t)hostParams->boundLow &&
-      nBytes <= (size_t)hostParams->boundHigh &&
+  if (nBytes >= hostParams->boundLow &&
+      nBytes <= hostParams->boundHigh &&
       task->count % eltsPerThread == 0) {
     *usingExtKernel = 1;
   }
@@ -313,7 +313,7 @@ ncclResult_t pluginBuildParams(const struct pcclExtTaskColl* task, void* params)
     // pluginAvailCheck already validated the AllReduce message size and granularity.
     const size_t pushMaxBytes = static_cast<size_t>(hostParams->pushStrideVecs) * PACKED_ELEMS_SIZE;
     const bool aboveTwoShotSwitchPoint = nBytes > static_cast<size_t>(hostParams->twoShotSwitchPoint);
-    const bool inLLRange = nBytes <= static_cast<size_t>(hostParams->oneShotLLBoundHigh);
+    const bool inLLRange = nBytes <= hostParams->oneShotLLBoundHigh;
     const bool preferLL = hasLLBoundOverride && inLLRange && !aboveTwoShotSwitchPoint &&
                           forcedStrategy != ONESHOT_PUSH;
     if (forcedStrategy >= ONESHOT && forcedStrategy < ONESHOT_PUSH) {
