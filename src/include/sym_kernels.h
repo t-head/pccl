@@ -135,6 +135,7 @@ ncclResult_t ncclSymkMakeDevWork(struct pcclComm* comm, struct ncclTaskColl* tas
 
 extern int const ncclSymkKernelCount;
 extern void* ncclSymkKernelList[];
+bool ncclSupportsVariableKernelArgs();
 extern int ncclSymkKernelRequirements[];
 
 // Kernel index lookup

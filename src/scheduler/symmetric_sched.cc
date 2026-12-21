@@ -82,6 +82,8 @@ ncclResult_t ncclMakeSymmetricTaskList(
   struct ncclKernelPlanner* planner = &comm->planner;
   struct ncclTaskColl* remainTasksTail = nullptr;
   bool foundSymm = false;
+  // Fixed-size drivers select and submit one task per launch.
+  const bool singleOnly = !ncclSupportsVariableKernelArgs();
 
   memset(tasksSymByFnOpTy, 0, sizeof(tasksSymByFnOpTy));
   *remainTasksHead = nullptr;
@@ -103,6 +105,12 @@ ncclResult_t ncclMakeSymmetricTaskList(
       NCCLCHECK(ncclDevrFindWindow(comm, task->sendbuff, &task->sendWin));
       NCCLCHECK(ncclDevrFindWindow(comm, task->recvbuff, &task->recvWin));
       NCCLCHECK(ncclGetSymRegType(task->sendWin, task->recvWin, &task->winRegType));
+      // LSA kernels cannot dereference sysmem segments.
+      symAvailable = !ncclDevrWindowHasSysmemSegment(task->sendWin) &&
+                     !ncclDevrWindowHasSysmemSegment(task->recvWin);
+    }
+
+    if (symAvailable) {
       int index = (((int)task->func * ncclNumDevRedOps + symkOp) * ncclNumTypes + (int)task->datatype) * ncclNumSymRegTypes + (int)task->winRegType;
       if (tasksSymByFnOpTy[index] == nullptr) fnOpTySymIndices[fnOpTySymCount++] = index;
       task->next = tasksSymByFnOpTy[index];
@@ -127,17 +135,33 @@ ncclResult_t ncclMakeSymmetricTaskList(
       ncclSymkKernelId kernelId = ncclSymkKernelId_Count;
       int nChannels = MAXCHANNELS;
       int nWarps = 0;
+      int nWorks = 0;
       float estTimeUs = 1.e18f;
+      size_t countTotal = 0, countMax = 0;
       struct ncclTaskColl* headTask = task;
       size_t cellCount = NCCL_SYM_KERNEL_CELL_SIZE / ncclTypeSize(headTask->datatype);
       bool forced = false;
       ncclDevRedOp_t symkOp = symkRedOp(task->opHost, task->opDev.op);
 
-      size_t count = alignUp(task->count, cellCount);
-      task->isSymLast = 1;
+      while (task != nullptr) {
+        size_t count;
+        nWorks++;
+        count = alignUp(task->count, cellCount);
+        countTotal += count;
+        if (count > countMax) countMax = count;
+        bool overflow = pcclSymkDevWorkArgs::calcArgsSize(MAXCHANNELS, nWorks + 1) > comm->workArgsBytes;
+        // Empty tasks have no cells to share with a multi-work channel range.
+        if (singleOnly || overflow || task->count == 0 || task->next == nullptr || task->next->count == 0) {
+          task->isSymLast = 1;
+          break;
+        }
+        task = task->next;
+      }
+
       NCCLCHECK(ncclSymkPickKernel(comm, headTask->func, symkOp, headTask->datatype,
-                                   count, count, /*nWorks=*/1, headTask->winRegType,
+                                   countTotal, countMax, nWorks, headTask->winRegType,
                                    &estTimeUs, &kernelId, &nChannels, &nWarps, &forced));
+      task = headTask;
       bool isLLKernel = (1u << (int)kernelId) & ncclSymkLLKernelMask();
       bool needFallback = false;
 
@@ -158,29 +182,42 @@ ncclResult_t ncclMakeSymmetricTaskList(
         }
       }
 
-      if (!needFallback) {
-        needFallback = ncclDevrWindowHasSysmemSegment(headTask->sendWin) ||
-                       ncclDevrWindowHasSysmemSegment(headTask->recvWin);
+      if (kernelId == ncclSymkKernelId_Count || needFallback) {
+        // Cannot find appropriate symmetric kernel; fallback to legacy
+        while (task != nullptr) {
+          struct ncclTaskColl* next = task->next;
+          int isSymLast = task->isSymLast;
+          task->next = nullptr;
+          if (*remainTasksHead) {
+            remainTasksTail->next = task;
+            remainTasksTail = task;
+          } else {
+            *remainTasksHead = remainTasksTail = task;
+          }
+          planner->nTasksColl++;
+          task = next;
+          if (isSymLast) break;
+        }
+        continue;
       }
 
-      struct ncclTaskColl* next = task->next;
-      if (kernelId == ncclSymkKernelId_Count || needFallback) {
-        task->next = nullptr;
-        if (remainTasksTail) remainTasksTail->next = task;
-        else *remainTasksHead = task;
-        remainTasksTail = task;
-        planner->nTasksColl++;
-      } else {
-        if (isLLKernel && task->winRegType == ncclSymSendNonregRecvNonreg) {
-          NCCLCHECK(ncclSymkInitOnce(comm));
-        }
+      // Initialize symmetric objects for LL kernels without registered buffers
+      if (isLLKernel && headTask->winRegType == ncclSymSendNonregRecvNonreg) {
+        NCCLCHECK(ncclSymkInitOnce(comm));
+      }
+
+      // Set all symmetric tasks in this group to the selected kernel
+      while (task != nullptr) {
+        struct ncclTaskColl* next = task->next;
+        int isSymLast = task->isSymLast;
         task->devFuncId = (uint32_t)kernelId;
         task->nMaxChannels = nChannels;
         task->nWarps = nWarps;
         convertCollTaskToSymmetricTask(comm, task);
         ncclIntruQueueEnqueue(symTaskQueue, task);
+        task = next;
+        if (isSymLast) break;
       }
-      task = next;
     }
   }
 

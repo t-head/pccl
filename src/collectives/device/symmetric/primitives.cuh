@@ -95,12 +95,62 @@ struct ncclSymkArgsHandler {
   __device__ uint64_t redOpArg() const { return currentWork->redOpArg; }
   __device__ bool incPrecision() const { return (currentWork->flags & pcclSymkWorkFlagIncPrecision) != 0; }
 
+  template<typename T>
+  __device__ void getWorkRangeFused(int blockIdx, int w, int& block, int& nBlocks, size_t& indexLo, size_t& indexHi) {
+    constexpr int EltPerCell = NCCL_SYM_KERNEL_CELL_SIZE / sizeof(T);
+    struct pcclSymkDevWork const& dw = devWork[w];
+    uint32_t fracLo, fracHi;
+    int lastBlock;
+
+    block = blockIdx - dw.sChannelId;
+    nBlocks = dw.nChannels;
+    lastBlock = dw.sChannelId+dw.nChannels-1;
+
+    fracLo = (dw.sChannelId>0 && channelWorkRange[dw.sChannelId-1].workHi == w)
+           ? ((channelWorkRange[dw.sChannelId-1].fracHi + 1) & 0xFFFF) : 0;
+    indexLo = ((fracLo * divUp(dw.nElts, EltPerCell)) >> 16) * EltPerCell;
+    fracHi = (channelWorkRange[lastBlock].workHi == w) ? channelWorkRange[lastBlock].fracHi + 1 : 0x10000;
+    indexHi = min(((fracHi * divUp(dw.nElts, EltPerCell)) >> 16) * EltPerCell, dw.nElts);
+  }
+
   template<typename T, typename Fn>
   __device__ void forEachWork(Fn const& fn) {
-    auto const& dw = devWork[0];
-    currentWork = &dw;
-    fn(int(blockIdx.x), int(gridDim.x), dw.nElts, dw.nElts,
-       ncclSymPtr<T>(dw.inputWin, dw.inputOff), ncclSymPtr<T>(dw.outputWin, dw.outputOff));
+    constexpr int EltPerCell = NCCL_SYM_KERNEL_CELL_SIZE / sizeof(T);
+    uint16_t workLo=0, workHi=0;
+    uint32_t fracLo=0, fracHi=0;
+    {
+      workLo = (blockIdx.x==0) ? 0 : channelWorkRange[blockIdx.x-1].workHi;
+      fracLo = (blockIdx.x==0) ? 0 : channelWorkRange[blockIdx.x-1].fracHi + 1;
+      if (fracLo == 0x10000) {
+        workLo++;
+        fracLo = 0;
+      }
+      workHi = channelWorkRange[blockIdx.x].workHi;
+      fracHi = channelWorkRange[blockIdx.x].fracHi + 1;
+    }
+
+    #pragma unroll 1
+    for (int w = workLo; w <= workHi; w++) {
+      struct pcclSymkDevWork const& dw = devWork[w];
+      size_t const& nAllElts = dw.nElts;
+      size_t currentIndexLo, currentIndexHi;
+      int block, nBlocks;
+      if (blockIdx.x >= dw.sChannelId && blockIdx.x < dw.sChannelId + dw.nChannels) {
+        getWorkRangeFused<T>(blockIdx.x, w, block, nBlocks, currentIndexLo, currentIndexHi);
+      } else {
+        currentIndexLo = (w > workLo) ? 0 : ((fracLo * divUp(nAllElts, EltPerCell)) >> 16) * EltPerCell;
+        currentIndexHi = (w < workHi) ? nAllElts : min(((fracHi * divUp(nAllElts, EltPerCell)) >> 16) * EltPerCell, nAllElts);
+        block = 0;
+        nBlocks = 1;
+      }
+
+      currentWork = &dw;
+      fn(block, nBlocks, currentIndexHi - currentIndexLo, nAllElts,
+         ncclSymPtr<T>(dw.inputWin, dw.inputOff) + currentIndexLo,
+         ncclSymPtr<T>(dw.outputWin, dw.outputOff) + currentIndexLo);
+
+      currentIndexLo = 0;
+    }
   }
 
   template<typename T, typename Fn>

@@ -11,6 +11,7 @@ This directory contains unit tests for PCCL (PPU Collective Communication Librar
 - **Communicator Shrink Tests** (`pcclCommShrinkTest`): Test selective rank exclusion and communicator resizing with configurable resource sharing.
 - **Communicator Grow Tests** (`pcclCommGrowTest`): Verify `pcclCommGetUniqueId()`, communicator growth, and communication after parent destruction.
 - **Communicator Revoke Tests** (`pcclCommRevokeTest`): Verify revocation of idle or active communicators and recovery through shrink.
+- **Grouped symmetric collectives** (`pcclSymkGroupTest`) verify multi-rank dispatch, results and graph replay.
 - **Group Simulation Tests** (`pcclGroupSimulateEndTest`): Estimate collective operation performance without actual execution across multiple processes.
 - **Memory Management Tests** (`pcclCommMemManagerTest`): Verify communicator memory suspension/resumption with `pcclCommSuspend()`, `pcclCommResume()`, and `pcclCommMemStats()`.
 
@@ -33,6 +34,33 @@ cd pccl/tests/unit_test && ./build.sh
 - `--build_type dbg` Compile debug version with detailed logging (optional)
 
 ## Usage
+
+### Grouped symmetric collectives
+
+Build with `--use_mpi`. Run on one host with symmetric window support and one
+device per MPI rank. The default test accepts 2 to 8 ranks.
+
+```sh
+mpirun -np 4 ./build/pcclSymkGroupTest
+```
+
+The test selects the bulk AllGather, AllReduce and ReduceScatter kernels,
+requests four CTAs and sets a 1 KiB work budget. Rank zero verifies the
+selected kernel and work counts for each eager and captured submission.
+HGGC driver 7.1 or later must batch three works and split nine into seven
+and two. Earlier or unknown versions must schedule one work per launch.
+Every rank checks the results and guards for independent in-place and
+out-of-place buffers, an empty call and two replays with different inputs.
+A missing or unexpected launch or a numerical mismatch returns a nonzero
+exit status. No manual log check is needed.
+
+Run the mixed-alignment hierarchical AllGather case with 8 or 16 ranks.
+Sixteen ranks also exercise forwarding between groups. The existing
+`PCCL_SYM_KERNEL=AllGather_ST_2D` selector also works.
+
+```sh
+mpirun -np 8 ./build/pcclSymkGroupTest --st-2d
+```
 
 ### Single Process PCCL Collective Kernel Test
 

@@ -183,7 +183,7 @@ The M890P `smoke` selection generates four Cases from op_perf, postsil daily
 and native unit families. The dual-platform smoke dataset generates nine
 Cases in five groups: those four M890P Cases plus 810E single-node op_perf,
 native collective and graph Cases, two-node RDMA and two-node EIC. The M890P
-`full` dataset generates 10,246 standard Cases from 35 Suites, with
+`full` dataset generates 10,247 standard Cases from 35 Suites, with
 unsupported or out-of-scope source selections recorded in
 `test_lists/source-coverage.json`. The notsm daily profile is intentionally
 empty. Generated CSV is a temporary prepare artifact, not a maintained input.
@@ -194,7 +194,7 @@ the weekly plan with every daily Case and the 16-node group. Scheduled
 weekend builds do not dispatch tests. Manual builds retain the 1/2/4-node
 dispatch policy. Push-triggered builds still build and upload the for-test
 bundle but do not automatically dispatch tests.
-For M890P, this selects 10,237 Cases in 28 groups and excludes 9 Cases with
+For M890P, this selects 10,238 Cases in 28 groups and excludes 9 Cases with
 16 nodes. Manual dispatch requires `build_artifact_id` from a compatible
 build on the same ref, defaults to 1/2/4/8 nodes, and can opt in to
 16 nodes with `allowed_nodes`. Excluded Cases remain in the export.
@@ -208,17 +208,18 @@ and execution, except Friday's weekly run, which allows 2,880 minutes
 minutes for setup and cleanup. These workflow limits do not change the Suite or
 Case timeouts in the generated input.
 
-The 810E `full` dataset adds 7,670 Cases, including the dedicated 10-case
+The 810E `full` dataset adds 7,671 Cases, including the dedicated 10-case
 Device API Perf matrix. M890P GIN coverage is unchanged. The combined export has
-17,916 Cases and the scheduled daily node policy selects 17,907 Cases in 53 groups.
+17,918 Cases and the scheduled daily node policy selects 17,909 Cases in 53 groups.
 This is generation coverage only, not a claim that the full hardware dataset
 has been executed.
 
-Both platforms include two Shrink, three Grow and five Revoke native unit
-Cases in `full`. The for-test bundle ships the required MPI-native tests next
-to the performance binaries in `pccl_build/multi_process/`. The existing
+Both platforms include two Shrink, three Grow, five Revoke and one grouped
+symmetric graph replay Case in `full`. The for-test bundle ships the required
+MPI-native tests next to the performance binaries in
+`pccl_build/multi_process/`. The existing
 test-box paths are unchanged. Smoke and PR execution lists exclude the
-lifecycle Cases.
+lifecycle and grouped symmetric Cases.
 
 Dual-platform daily runs generate separate `PCCL_M890P_daily_perf_<run-id>.xlsx`
 and `PCCL_810E_daily_perf_<run-id>.xlsx` workbooks. Manual platform filtering

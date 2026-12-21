@@ -1804,7 +1804,7 @@ static ncclResult_t scheduleCollTasksToPlan(ncclComm_t comm, struct ncclKernelPl
   return ncclSuccess;
 }
 
-static bool supportsVariableKernelArgs() {
+bool ncclSupportsVariableKernelArgs() {
   // Variable-length kernel arguments require HGGC driver 7.1 or later.
   static const bool supported = [] {
     uint version = PCCL_UNDEF_DRIVER_VERSION;
@@ -1821,7 +1821,7 @@ static ncclResult_t finishPlan(ncclComm_t comm, struct ncclKernelPlan* plan) {
   size_t batchBytes = plan->nWorkBatches*sizeof(struct ncclDevWorkBatch);
 
   if (plan->isSymColl) {
-    if (!supportsVariableKernelArgs()) plan->kernelArgsSize = sizeof(pcclSymkDevWorkArgs4K);
+    if (!ncclSupportsVariableKernelArgs()) plan->kernelArgsSize = sizeof(pcclSymkDevWorkArgs4K);
     return ncclSuccess;
   }
   plan->threadPerBlock = std::max(plan->threadPerBlock, NCCL_MIN_NTHREADS);
@@ -1855,7 +1855,7 @@ static ncclResult_t finishPlan(ncclComm_t comm, struct ncclKernelPlan* plan) {
   plan->kernelArgsSize = sizeof(struct ncclDevKernelArgs) + batchBytes;
   plan->kernelArgsSize += (plan->workStorageType == ncclDevWorkStorageTypeArgs) ? workBytes : 0;
   plan->kernelArgsSize = alignUp(plan->kernelArgsSize, 16);
-  if (!supportsVariableKernelArgs()) plan->kernelArgsSize = kMaxKernelArgsBytes;
+  if (!ncclSupportsVariableKernelArgs()) plan->kernelArgsSize = kMaxKernelArgsBytes;
   plan->kernelArgs = (struct ncclDevKernelArgs*)ncclMemoryStackAlloc(&comm->memScoped, plan->kernelArgsSize, /*align=*/16);
   plan->kernelArgs->comm = comm->devComm;
   plan->kernelArgs->channelMask = plan->channelMask;

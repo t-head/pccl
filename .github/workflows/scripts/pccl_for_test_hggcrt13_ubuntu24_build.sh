@@ -811,7 +811,7 @@ assert_symmetric_tables
 native_mpi_dir="${build_output}/pccl_build/multi_process"
 native_mpi_targets=()
 for binary in collPcclUnitTest hggcGraphUnitTest pcclCommAbortTest \
-              pcclCommShrinkTest pcclCommGrowTest pcclCommRevokeTest pcclCommMemManagerTest; do
+              pcclCommShrinkTest pcclCommGrowTest pcclCommRevokeTest pcclCommMemManagerTest pcclSymkGroupTest; do
     native_mpi_targets+=("${native_mpi_dir}/${binary}")
 done
 env -u LDFLAGS make -j"${cpu_num}" -C "${source_home}/pccl/tests/unit_test/src" \
