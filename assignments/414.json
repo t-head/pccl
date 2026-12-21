@@ -1,0 +1,25 @@
+{
+  "classification": {
+    "base_ref": "main",
+    "head_sha": "38632d71bbc80a0c5fb0ad0efadd262fcd7a3414",
+    "input_fingerprint": "402049d0b2bfff27a45612a93adfa17d375889859d7876b771c908c046d66e8b",
+    "omitted_patches": [],
+    "pr_number": 414,
+    "proposal": {
+      "additional_modules": [
+        "network"
+      ],
+      "modules": [
+        "bootstrap",
+        "graph-search"
+      ],
+      "reason": "- **bootstrap**: Primary change is control-plane initialization behavior in `src/bootstrap.cc`: bidirectional `socketRingAllGather`/`socketDoubleSendRecv` alters bootstrap AllGather protocol and `bootstrapRecv` now uses graceful socket close; this is the core functional shift.\n- **graph-search**: `src/graph/rings.cc` changes `ncclBuildRings` validation logic from nested scans to 64-bit bitset membership/loop checks, an independent correctness/perf change in logical ring verification.\n- **network**: `src/misc/socket.cc` substantively changes shared socket transport behavior (interface selection/status returns, poll-based wait, connect/accept retry/error handling, socket buffer opts), with integration updates in `src/transport/net_ib/init.cc` and `src/transport/net_socket.cc` (including error-path unlock)."
+    },
+    "run_number": 795
+  },
+  "pending_run_id": 50788188525,
+  "reviewers": {
+    "bootstrap": 341341178,
+    "graph-search": 341355176
+  }
+}
