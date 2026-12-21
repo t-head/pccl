@@ -235,11 +235,11 @@ print(cache.stat().st_ino)
                 process.communicate(timeout=10)
 
     def test_cleanup_preserves_results_and_other_runs(self):
-        root = self.root / "devops" / "12345-1"
+        root = self.root / "github" / "comm" / "12345-1"
         for name in ("staging", "cache", "shared-standard", "results"):
             (root / name).mkdir(parents=True)
             (root / name / "keep-or-delete").write_text(name)
-        other = self.root / "devops" / "99999-1" / "cache"
+        other = self.root / "github" / "comm" / "99999-1" / "cache"
         other.mkdir(parents=True)
         artifact_cache.cleanup(root, "12345", "1")
         for name in ("staging", "cache", "shared-standard"):
@@ -252,7 +252,7 @@ print(cache.stat().st_ino)
             artifact_cache.cleanup(root, "12345", "2")
 
     def test_cleanup_can_preserve_the_formal_cache_for_diagnostics(self):
-        root = self.root / "devops" / "12345-1"
+        root = self.root / "github" / "comm" / "12345-1"
         for name in ("staging", "cache", "shared-standard", "results"):
             (root / name).mkdir(parents=True)
             (root / name / "keep-or-delete").write_text(name)
@@ -263,6 +263,13 @@ print(cache.stat().st_ino)
         self.assertFalse((root / "staging").exists())
         self.assertFalse((root / "shared-standard").exists())
         self.assertTrue((root / "results" / "keep-or-delete").is_file())
+
+    def test_cleanup_rejects_legacy_and_unexpected_parents(self):
+        for parent in (self.root / "devops", self.root / "other" / "comm"):
+            root = parent / "12345-1"
+            root.mkdir(parents=True)
+            with self.subTest(parent=parent), self.assertRaisesRegex(ValueError, "run-attempt-scoped"):
+                artifact_cache.cleanup(root, "12345", "1")
 
 
 if __name__ == "__main__":

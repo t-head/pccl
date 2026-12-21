@@ -328,6 +328,8 @@ jobs:
           ref: ${{ needs.prepare.outputs.pccl_tests_revision }}
           path: pccl-tests
           persist-credentials: false
+      - name: Initialize the run-owned NAS directory
+        run: mkdir -p "/wl_nas/github/comm/${{ github.run_id }}-${{ github.run_attempt }}"
       - name: Build standard output
         uses: t-head/ci-infra/cluster-run@main
         with:
@@ -337,6 +339,8 @@ jobs:
           node_selector: ${{ env.VALIDATION_NODE_SELECTOR }}
           namespace: ppu-sched
           timeout_minutes: 300
+          host_volumes: >-
+            /wl_nas/github/comm/${{ github.run_id }}-${{ github.run_attempt }}:/mnt/wl_nas/github/comm/${{ github.run_id }}-${{ github.run_attempt }}:rw
           cleanup_policy: on_success
           command: |
             set -euo pipefail
@@ -348,8 +352,8 @@ jobs:
             bash pccl/.github/workflows/scripts/install_hpn_sdk.sh
             export source_home=/workspace/source
             export build_output=/workspace/source/output_standard
-            STAGING=/mnt/wl_nas/devops/${{ github.run_id }}-${{ github.run_attempt }}/staging/standard
-            RUN_ROOT=/mnt/wl_nas/devops/${{ github.run_id }}-${{ github.run_attempt }}
+            STAGING=/mnt/wl_nas/github/comm/${{ github.run_id }}-${{ github.run_attempt }}/staging/standard
+            RUN_ROOT=/mnt/wl_nas/github/comm/${{ github.run_id }}-${{ github.run_attempt }}
             mkdir -p "$build_output" "$STAGING"
             unset PIP_INDEX_URL PIP_EXTRA_INDEX_URL 2>/dev/null || true
             git config --global --unset-all url.https://ai-gerrit.eng.t-head.cn/Public/Github/.insteadOf 2>/dev/null || true
@@ -367,7 +371,7 @@ jobs:
       - id: identity
         name: Validate the standard artifact before upload
         env:
-          STAGING: /wl_nas/devops/${{ github.run_id }}-${{ github.run_attempt }}/staging/standard
+          STAGING: /wl_nas/github/comm/${{ github.run_id }}-${{ github.run_attempt }}/staging/standard
         run: |
           EXPECTED_SHA=$(python3 -c 'import json, os; print(json.load(open(os.path.join(os.environ["STAGING"], "output_standard.build.json")))["artifact_sha256"])')
           python3 -S -B pccl/.github/xtest/artifact_cache.py validate \
@@ -377,8 +381,8 @@ jobs:
           echo "artifact_sha256=$EXPECTED_SHA" >> "$GITHUB_OUTPUT"
       - name: Publish the standard NAS cache
         env:
-          STAGING: /wl_nas/devops/${{ github.run_id }}-${{ github.run_attempt }}/staging/standard
-          CACHE_DIR: /wl_nas/devops/${{ github.run_id }}-${{ github.run_attempt }}/cache/standard/${{ steps.identity.outputs.artifact_sha256 }}
+          STAGING: /wl_nas/github/comm/${{ github.run_id }}-${{ github.run_attempt }}/staging/standard
+          CACHE_DIR: /wl_nas/github/comm/${{ github.run_id }}-${{ github.run_attempt }}/cache/standard/${{ steps.identity.outputs.artifact_sha256 }}
         run: |
           python3 -S -B pccl/.github/xtest/artifact_cache.py publish \
             --download "$STAGING" --cache "$CACHE_DIR" --profile standard \
@@ -387,7 +391,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: pccl-build-standard
-          path: /wl_nas/devops/${{ github.run_id }}-${{ github.run_attempt }}/cache/standard/${{ steps.identity.outputs.artifact_sha256 }}/
+          path: /wl_nas/github/comm/${{ github.run_id }}-${{ github.run_attempt }}/cache/standard/${{ steps.identity.outputs.artifact_sha256 }}/
           if-no-files-found: error
           overwrite: true
           retention-days: 90
@@ -396,7 +400,7 @@ jobs:
         run: |
           python3 - <<'PY'
           import shutil
-          shutil.rmtree('/wl_nas/devops/${{ github.run_id }}-${{ github.run_attempt }}/staging/standard')
+          shutil.rmtree('/wl_nas/github/comm/${{ github.run_id }}-${{ github.run_attempt }}/staging/standard')
           PY
 
   build-notsm:
@@ -429,6 +433,8 @@ jobs:
           ref: ${{ needs.prepare.outputs.pccl_tests_revision }}
           path: pccl-tests
           persist-credentials: false
+      - name: Initialize the run-owned NAS directory
+        run: mkdir -p "/wl_nas/github/comm/${{ github.run_id }}-${{ github.run_attempt }}"
       - name: Build notsm output
         uses: t-head/ci-infra/cluster-run@main
         with:
@@ -438,6 +444,8 @@ jobs:
           node_selector: ${{ env.VALIDATION_NODE_SELECTOR }}
           namespace: ppu-sched
           timeout_minutes: 300
+          host_volumes: >-
+            /wl_nas/github/comm/${{ github.run_id }}-${{ github.run_attempt }}:/mnt/wl_nas/github/comm/${{ github.run_id }}-${{ github.run_attempt }}:rw
           cleanup_policy: on_success
           command: |
             set -euo pipefail
@@ -449,8 +457,8 @@ jobs:
             bash pccl/.github/workflows/scripts/install_hpn_sdk.sh
             export source_home=/workspace/source
             export build_output=/workspace/source/output_notsm
-            STAGING=/mnt/wl_nas/devops/${{ github.run_id }}-${{ github.run_attempt }}/staging/notsm
-            RUN_ROOT=/mnt/wl_nas/devops/${{ github.run_id }}-${{ github.run_attempt }}
+            STAGING=/mnt/wl_nas/github/comm/${{ github.run_id }}-${{ github.run_attempt }}/staging/notsm
+            RUN_ROOT=/mnt/wl_nas/github/comm/${{ github.run_id }}-${{ github.run_attempt }}
             mkdir -p "$build_output" "$STAGING"
             unset PIP_INDEX_URL PIP_EXTRA_INDEX_URL 2>/dev/null || true
             git config --global --unset-all url.https://ai-gerrit.eng.t-head.cn/Public/Github/.insteadOf 2>/dev/null || true
@@ -468,7 +476,7 @@ jobs:
       - id: identity
         name: Validate the notsm artifact before upload
         env:
-          STAGING: /wl_nas/devops/${{ github.run_id }}-${{ github.run_attempt }}/staging/notsm
+          STAGING: /wl_nas/github/comm/${{ github.run_id }}-${{ github.run_attempt }}/staging/notsm
         run: |
           EXPECTED_SHA=$(python3 -c 'import json, os; print(json.load(open(os.path.join(os.environ["STAGING"], "output_notsm.build.json")))["artifact_sha256"])')
           python3 -S -B pccl/.github/xtest/artifact_cache.py validate \
@@ -478,8 +486,8 @@ jobs:
           echo "artifact_sha256=$EXPECTED_SHA" >> "$GITHUB_OUTPUT"
       - name: Publish the notsm NAS cache
         env:
-          STAGING: /wl_nas/devops/${{ github.run_id }}-${{ github.run_attempt }}/staging/notsm
-          CACHE_DIR: /wl_nas/devops/${{ github.run_id }}-${{ github.run_attempt }}/cache/notsm/${{ steps.identity.outputs.artifact_sha256 }}
+          STAGING: /wl_nas/github/comm/${{ github.run_id }}-${{ github.run_attempt }}/staging/notsm
+          CACHE_DIR: /wl_nas/github/comm/${{ github.run_id }}-${{ github.run_attempt }}/cache/notsm/${{ steps.identity.outputs.artifact_sha256 }}
         run: |
           python3 -S -B pccl/.github/xtest/artifact_cache.py publish \
             --download "$STAGING" --cache "$CACHE_DIR" --profile notsm \
@@ -488,7 +496,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: pccl-build-notsm
-          path: /wl_nas/devops/${{ github.run_id }}-${{ github.run_attempt }}/cache/notsm/${{ steps.identity.outputs.artifact_sha256 }}/
+          path: /wl_nas/github/comm/${{ github.run_id }}-${{ github.run_attempt }}/cache/notsm/${{ steps.identity.outputs.artifact_sha256 }}/
           if-no-files-found: error
           overwrite: true
           retention-days: 90
@@ -497,7 +505,7 @@ jobs:
         run: |
           python3 - <<'PY'
           import shutil
-          shutil.rmtree('/wl_nas/devops/${{ github.run_id }}-${{ github.run_attempt }}/staging/notsm')
+          shutil.rmtree('/wl_nas/github/comm/${{ github.run_id }}-${{ github.run_attempt }}/staging/notsm')
           PY
 
   stage-cache:
@@ -525,7 +533,7 @@ jobs:
       - id: cache
         name: Check for a valid NAS cache
         env:
-          CACHE_DIR: /wl_nas/devops/${{ github.run_id }}-${{ github.run_attempt }}/cache/${{ matrix.profile }}/${{ env.EXPECTED_SHA }}
+          CACHE_DIR: /wl_nas/github/comm/${{ github.run_id }}-${{ github.run_attempt }}/cache/${{ matrix.profile }}/${{ env.EXPECTED_SHA }}
         run: |
           STATE=$(python3 -S -B pccl/.github/xtest/artifact_cache.py probe \
             --directory "$CACHE_DIR" --profile '${{ matrix.profile }}' \
@@ -550,7 +558,7 @@ jobs:
       - name: Publish the validated artifact to NAS
         if: steps.cache.outputs.state == 'miss'
         env:
-          CACHE_DIR: /wl_nas/devops/${{ github.run_id }}-${{ github.run_attempt }}/cache/${{ matrix.profile }}/${{ env.EXPECTED_SHA }}
+          CACHE_DIR: /wl_nas/github/comm/${{ github.run_id }}-${{ github.run_attempt }}/cache/${{ matrix.profile }}/${{ env.EXPECTED_SHA }}
         run: |
           python3 -S -B pccl/.github/xtest/artifact_cache.py publish \
             --download download --cache "$CACHE_DIR" --profile '${{ matrix.profile }}' \
@@ -558,7 +566,7 @@ jobs:
             --expected-sha256 '${{ env.EXPECTED_SHA }}'
       - name: Confirm the final NAS cache
         env:
-          CACHE_DIR: /wl_nas/devops/${{ github.run_id }}-${{ github.run_attempt }}/cache/${{ matrix.profile }}/${{ env.EXPECTED_SHA }}
+          CACHE_DIR: /wl_nas/github/comm/${{ github.run_id }}-${{ github.run_attempt }}/cache/${{ matrix.profile }}/${{ env.EXPECTED_SHA }}
         run: |
           STATE=$(python3 -S -B pccl/.github/xtest/artifact_cache.py probe \
             --directory "$CACHE_DIR" --profile '${{ matrix.profile }}' \
@@ -606,7 +614,7 @@ jobs:
       - id: build-cache
         name: Check the NAS cache before hardware allocation
         env:
-          CACHE_DIR: /wl_nas/devops/${{ github.run_id }}-${{ github.run_attempt }}/cache/${{ matrix.profile }}/${{ env.EXPECTED_SHA }}
+          CACHE_DIR: /wl_nas/github/comm/${{ github.run_id }}-${{ github.run_attempt }}/cache/${{ matrix.profile }}/${{ env.EXPECTED_SHA }}
         run: |
           STATE=$(python3 -S -B pccl/.github/xtest/artifact_cache.py probe \
             --directory "$CACHE_DIR" --profile '${{ matrix.profile }}' \
@@ -631,12 +639,14 @@ jobs:
       - name: Restore a cleaned NAS cache from the build artifact
         if: steps.build-cache.outputs.state == 'miss'
         env:
-          CACHE_DIR: /wl_nas/devops/${{ github.run_id }}-${{ github.run_attempt }}/cache/${{ matrix.profile }}/${{ env.EXPECTED_SHA }}
+          CACHE_DIR: /wl_nas/github/comm/${{ github.run_id }}-${{ github.run_attempt }}/cache/${{ matrix.profile }}/${{ env.EXPECTED_SHA }}
         run: |
           python3 -S -B pccl/.github/xtest/artifact_cache.py publish \
             --download build-download --cache "$CACHE_DIR" --profile '${{ matrix.profile }}' \
             --pccl-revision '${{ github.sha }}' --pccl-tests-revision '${{ needs.prepare.outputs.pccl_tests_revision }}' \
             --expected-sha256 '${{ env.EXPECTED_SHA }}'
+      - name: Initialize the run-owned NAS directory
+        run: mkdir -p "/wl_nas/github/comm/${{ github.run_id }}-${{ github.run_attempt }}"
       - name: Restore the NAS cache and run single-node Cases
         uses: t-head/ci-infra/cluster-run@main
         with:
@@ -651,7 +661,9 @@ jobs:
             privileged: true
             host_network: true
             dns_policy: ClusterFirstWithHostNet
-          host_volumes: /dev/infiniband:/dev/infiniband
+          host_volumes: >-
+            /dev/infiniband:/dev/infiniband,
+            /wl_nas/github/comm/${{ github.run_id }}-${{ github.run_attempt }}:/mnt/wl_nas/github/comm/${{ github.run_id }}-${{ github.run_attempt }}:rw
           command: |
             set -euo pipefail
             source /usr/local/PPU_SDK/envsetup.sh
@@ -700,8 +712,8 @@ jobs:
             umask 022
             cd /workspace/source
             export build_output=/workspace/source/output_${{ matrix.profile }}
-            CACHE_DIR=/mnt/wl_nas/devops/${{ github.run_id }}-${{ github.run_attempt }}/cache/${{ matrix.profile }}/${{ env.EXPECTED_SHA }}
-            RESULT_ROOT=/mnt/wl_nas/devops/${{ github.run_id }}-${{ github.run_attempt }}/results/${{ matrix.platform }}/${{ matrix.profile }}
+            CACHE_DIR=/mnt/wl_nas/github/comm/${{ github.run_id }}-${{ github.run_attempt }}/cache/${{ matrix.profile }}/${{ env.EXPECTED_SHA }}
+            RESULT_ROOT=/mnt/wl_nas/github/comm/${{ github.run_id }}-${{ github.run_attempt }}/results/${{ matrix.platform }}/${{ matrix.profile }}
             rm -rf "$RESULT_ROOT"
             mkdir -p "$(dirname "$RESULT_ROOT")"
             unset PIP_INDEX_URL PIP_EXTRA_INDEX_URL 2>/dev/null || true
@@ -774,7 +786,7 @@ jobs:
       - id: build-cache
         name: Check the NAS cache before hardware allocation
         env:
-          CACHE_DIR: /wl_nas/devops/${{ github.run_id }}-${{ github.run_attempt }}/cache/standard/${{ env.EXPECTED_SHA }}
+          CACHE_DIR: /wl_nas/github/comm/${{ github.run_id }}-${{ github.run_attempt }}/cache/standard/${{ env.EXPECTED_SHA }}
         run: |
           STATE=$(python3 -S -B pccl/.github/xtest/artifact_cache.py probe \
             --directory "$CACHE_DIR" --profile standard \
@@ -799,12 +811,14 @@ jobs:
       - name: Restore a cleaned NAS cache from the build artifact
         if: steps.build-cache.outputs.state == 'miss'
         env:
-          CACHE_DIR: /wl_nas/devops/${{ github.run_id }}-${{ github.run_attempt }}/cache/standard/${{ env.EXPECTED_SHA }}
+          CACHE_DIR: /wl_nas/github/comm/${{ github.run_id }}-${{ github.run_attempt }}/cache/standard/${{ env.EXPECTED_SHA }}
         run: |
           python3 -S -B pccl/.github/xtest/artifact_cache.py publish \
             --download build-download --cache "$CACHE_DIR" --profile standard \
             --pccl-revision '${{ github.sha }}' --pccl-tests-revision '${{ needs.prepare.outputs.pccl_tests_revision }}' \
             --expected-sha256 '${{ env.EXPECTED_SHA }}'
+      - name: Initialize the run-owned NAS directory
+        run: mkdir -p "/wl_nas/github/comm/${{ github.run_id }}-${{ github.run_attempt }}"
       - name: Restore the shared NAS cache and run on master
         uses: t-head/ci-infra/cluster-run@main
         with:
@@ -821,7 +835,9 @@ jobs:
             privileged: true
             host_network: true
             dns_policy: ClusterFirstWithHostNet
-          host_volumes: /dev/infiniband:/dev/infiniband
+          host_volumes: >-
+            /dev/infiniband:/dev/infiniband,
+            /wl_nas/github/comm/${{ github.run_id }}-${{ github.run_attempt }}:/mnt/wl_nas/github/comm/${{ github.run_id }}-${{ github.run_attempt }}:rw
           setup_command: |
             set -euo pipefail
             source /usr/local/PPU_SDK/envsetup.sh
@@ -832,14 +848,22 @@ jobs:
             bash /workspace/source/pccl/.github/workflows/scripts/install_hpn_sdk.sh
             MPI_INTERFACE=$(awk '$2 == "00000000" {print $1; exit}' /proc/net/route)
             test -n "$MPI_INTERFACE"
-            # Keep hostfile names and MPI/NCCL control traffic on the management route.
+            # Keep hostfile names and MPI control traffic on the management route.
             export HWLOC_COMPONENTS=-gl
             export OMPI_MCA_plm_rsh_agent=cluster-ssh
             export OMPI_MCA_orte_base_help_aggregate=0
             export OMPI_MCA_orte_keep_fqdn_hostnames=1
             export OMPI_MCA_oob_tcp_if_include="$MPI_INTERFACE"
             export OMPI_MCA_btl_tcp_if_include="$MPI_INTERFACE"
-            export NCCL_SOCKET_IFNAME="$MPI_INTERFACE"
+            if [[ '${{ matrix.platform }}' == 'oam810e_eic' ]]; then
+              # PCCL bootstrap uses the EIC data interface; MPI remains on the management route.
+              export NCCL_SOCKET_FAMILY=AF_INET6
+              export NCCL_SOCKET_IFNAME=bond0
+              export PCCL_SOCKET_FAMILY="$NCCL_SOCKET_FAMILY"
+              export PCCL_SOCKET_IFNAME="$NCCL_SOCKET_IFNAME"
+            else
+              export NCCL_SOCKET_IFNAME="$MPI_INTERFACE"
+            fi
             ulimit -l unlimited
             ulimit -s 65536
             if ! command -v ibv_devinfo >/dev/null || ! command -v rdma >/dev/null || ! command -v ip >/dev/null; then
@@ -851,7 +875,8 @@ jobs:
             else
               echo 'alixpu_peermem is not loaded; DMA-BUF support is still possible'
             fi
-            echo "MPI and NCCL control interface: $MPI_INTERFACE"
+            echo "MPI management interface: $MPI_INTERFACE"
+            echo "NCCL bootstrap interface: $NCCL_SOCKET_IFNAME (${NCCL_SOCKET_FAMILY:-default})"
             ip -4 -o addr show dev "$MPI_INTERFACE"
             ibv_devinfo
             rdma link show
@@ -877,10 +902,10 @@ jobs:
             set -euo pipefail
             umask 022
             cd "$SOURCE_DIR"
-            CACHE_DIR=/mnt/wl_nas/devops/${{ github.run_id }}-${{ github.run_attempt }}/cache/standard/${{ env.EXPECTED_SHA }}
-            SHARED_ROOT=/mnt/wl_nas/devops/${{ github.run_id }}-${{ github.run_attempt }}/shared-standard/${{ matrix.platform }}/${{ env.EXPECTED_SHA }}
+            CACHE_DIR=/mnt/wl_nas/github/comm/${{ github.run_id }}-${{ github.run_attempt }}/cache/standard/${{ env.EXPECTED_SHA }}
+            SHARED_ROOT=/mnt/wl_nas/github/comm/${{ github.run_id }}-${{ github.run_attempt }}/shared-standard/${{ matrix.platform }}/${{ env.EXPECTED_SHA }}
             export build_output="$SHARED_ROOT/output_standard"
-            RESULT_ROOT=/mnt/wl_nas/devops/${{ github.run_id }}-${{ github.run_attempt }}/results/${{ matrix.platform }}/cluster
+            RESULT_ROOT=/mnt/wl_nas/github/comm/${{ github.run_id }}-${{ github.run_attempt }}/results/${{ matrix.platform }}/cluster
             rm -rf "$RESULT_ROOT" "$SHARED_ROOT"
             mkdir -p "$(dirname "$RESULT_ROOT")" "$SHARED_ROOT"
             cleanup_shared_build() {
@@ -907,7 +932,14 @@ jobs:
             unset PCCL_PATH
             MPI_INTERFACE=$(awk '$2 == "00000000" {print $1; exit}' /proc/net/route)
             test -n "$MPI_INTERFACE"
-            test "$NCCL_SOCKET_IFNAME" = "$MPI_INTERFACE"
+            if [[ '${{ matrix.platform }}' == 'oam810e_eic' ]]; then
+              test "$NCCL_SOCKET_FAMILY" = AF_INET6
+              test "$NCCL_SOCKET_IFNAME" = bond0
+              test "$PCCL_SOCKET_FAMILY" = AF_INET6
+              test "$PCCL_SOCKET_IFNAME" = bond0
+            else
+              test "$NCCL_SOCKET_IFNAME" = "$MPI_INTERFACE"
+            fi
             test "$OMPI_MCA_orte_keep_fqdn_hostnames" = 1
             test "$(wc -l < "$CLUSTER_HOSTS_FILE")" -eq 2
             checked_hosts=0
@@ -918,6 +950,10 @@ jobs:
             test "$checked_hosts" -eq 2
             timeout -k 10s 60s mpirun --allow-run-as-root \
               --hostfile "$CLUSTER_HOSTS_FILE" -np 2 -npernode 1 hostname
+            if [[ '${{ matrix.platform }}' == 'oam810e_eic' ]]; then
+              bash "$build_output/pccl/.github/workflows/scripts/configure_eic_ipv6.sh" \
+                "$build_output/pccl-tests/run_test.py"
+            fi
             /workspace/minimal-csv-cluster-env/bin/python -B \
               "$build_output/pccl/.github/xtest/run_cases.py" \
               --input "$build_output/pccl/${{ env.INPUT_DIR }}" \
@@ -964,7 +1000,7 @@ jobs:
           status=0
           python3 -S -B pccl/.github/xtest/reconcile_results.py \
             --input pccl/.github/xtest/minimal-csv \
-            --results /wl_nas/devops/${{ github.run_id }}-${{ github.run_attempt }}/results/m890p \
+            --results /wl_nas/github/comm/${{ github.run_id }}-${{ github.run_attempt }}/results/m890p \
             --public public-results/m890p \
             --pccl-revision '${{ github.sha }}' \
             --pccl-tests-revision '${{ needs.prepare.outputs.pccl_tests_revision }}' \
@@ -973,7 +1009,7 @@ jobs:
             --cards-per-node '${{ env.VALIDATION_CARDS }}' || status=$?
           python3 -S -B pccl/.github/xtest/reconcile_results.py \
             --input pccl/.github/xtest/minimal-csv-oam810e-eic \
-            --results /wl_nas/devops/${{ github.run_id }}-${{ github.run_attempt }}/results/oam810e_eic \
+            --results /wl_nas/github/comm/${{ github.run_id }}-${{ github.run_attempt }}/results/oam810e_eic \
             --public public-results/oam810e_eic \
             --pccl-revision '${{ github.sha }}' \
             --pccl-tests-revision '${{ needs.prepare.outputs.pccl_tests_revision }}' \
@@ -988,8 +1024,8 @@ jobs:
           name: single-node-source-sanity-results
           path: |
             public-results/
-            /wl_nas/devops/${{ github.run_id }}-${{ github.run_attempt }}/results/**/raw.log
-            /wl_nas/devops/${{ github.run_id }}-${{ github.run_attempt }}/results/**/dmesg*.log
+            /wl_nas/github/comm/${{ github.run_id }}-${{ github.run_attempt }}/results/**/raw.log
+            /wl_nas/github/comm/${{ github.run_id }}-${{ github.run_attempt }}/results/**/dmesg*.log
           if-no-files-found: warn
           overwrite: true
           retention-days: 90
@@ -1016,11 +1052,11 @@ jobs:
           )
           if [ "$PRESERVE" = 1 ]; then
             python3 -S -B pccl/.github/xtest/artifact_cache.py cleanup \
-              --root /wl_nas/devops/${{ github.run_id }}-${{ github.run_attempt }} \
+              --root /wl_nas/github/comm/${{ github.run_id }}-${{ github.run_attempt }} \
               --run-id '${{ github.run_id }}' --run-attempt '${{ github.run_attempt }}' --preserve-cache
           else
             python3 -S -B pccl/.github/xtest/artifact_cache.py cleanup \
-              --root /wl_nas/devops/${{ github.run_id }}-${{ github.run_attempt }} \
+              --root /wl_nas/github/comm/${{ github.run_id }}-${{ github.run_attempt }} \
               --run-id '${{ github.run_id }}' --run-attempt '${{ github.run_attempt }}'
           fi
 
