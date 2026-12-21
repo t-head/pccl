@@ -1,0 +1,21 @@
+{
+  "classification": {
+    "base_ref": "release/v2.3.0",
+    "head_sha": "79469e1c2ff0919dfa94c1c6dbbaf2423f0fc5ef",
+    "input_fingerprint": "7123efa9cca68ca00fbe778b04eaa8456f2f1871892b3e9494e3c57b91db8546",
+    "omitted_patches": [],
+    "pr_number": 406,
+    "proposal": {
+      "additional_modules": [],
+      "modules": [
+        "ci"
+      ],
+      "reason": "The main functional change is CI workflow runtime/storage orchestration: `.github/workflows/pccl-daily-full.yml` and `.github/workflows/source-sanity.yml` systematically switch NAS cache/results roots from `/wl_nas/devops` to `/wl_nas/github/comm` (and matching `/mnt` paths), affecting cache probe/publish, results collection, and cleanup behavior in test execution pipelines. `.github/xtest/test_workflow_contract.py` and `test_performance_report.py` only update assertions to match that CI contract, so no separate module is needed."
+    },
+    "run_number": 770
+  },
+  "pending_run_id": 50746406857,
+  "reviewers": {
+    "ci": 359605308
+  }
+}
