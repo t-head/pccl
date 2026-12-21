@@ -301,10 +301,10 @@ static ncclResult_t doLaunches(ncclComm_t head) {
         moreRounds |= comm->planner.unlaunchedPlansHead != nullptr;
       }
       if (moreRounds) {
-        // Pop next unlaunched kernel
+        // Advance only after the callback or the launch thread owns reclamation.
         struct ncclKernelPlan* plan = comm->planner.unlaunchedPlansHead;
+        struct ncclKernelPlan* next = plan ? plan->next : nullptr;
         if (plan != nullptr) {
-          comm->planner.unlaunchedPlansHead = plan->next;
           HGGCCHECKGOTO(hggcSetDevice(comm->hggcDev), ret, end);
           if (plan->isCeColl) {
             NCCLCHECKGOTO(ncclLaunchCeColl(comm, plan), ret, end);
@@ -317,9 +317,10 @@ static ncclResult_t doLaunches(ncclComm_t head) {
           }
         }
         // Barrier reduction input indicates if we require further rounds.
-        if (useBarrier) ncclCommIntraBarrierIn(comm, comm->planner.unlaunchedPlansHead != nullptr ? 1 : 0);
+        if (useBarrier) ncclCommIntraBarrierIn(comm, next != nullptr ? 1 : 0);
         if (plan != nullptr) {
           NCCLCHECKGOTO(ncclLaunchKernelAfter_NoHggc(comm, plan), ret, end);
+          comm->planner.unlaunchedPlansHead = next;
         }
       } else { // Final round.
         HGGCCHECKGOTO(hggcSetDevice(comm->hggcDev), ret, end);
@@ -362,17 +363,24 @@ static void groupCleanup(ncclComm_t* groupCommHeadPtr, struct ncclIntruQueue<str
         comm->preconnectNext = reinterpret_cast<ncclComm_t>(0x1);
         // Reclaim abandoned kernel plan memory. Note ncclWork structs were already
         // reclaimed by a `ncclMemoryStackPop(&comm->memScoped)` during `ncclGroupCommLeave()`.
-        while (!ncclIntruQueueEmpty(&comm->planner.planQueue)) {
-          struct ncclKernelPlan* plan = ncclIntruQueueDequeue(&comm->planner.planQueue);
-          // Persistent plans will be reclaimed via the callbackQueue when the
-          // graph drops its UserObject reference.
-          if (!plan->persistent) {
+        // Submitted plans already have a reclaimer. An unlaunched plan may
+        // also belong to a graph or to a previously submitted host callback.
+        while (comm->planner.unlaunchedPlansHead != nullptr) {
+          struct ncclKernelPlan* plan = comm->planner.unlaunchedPlansHead;
+          comm->planner.unlaunchedPlansHead = plan->next;
+          if (!plan->persistent && !plan->isHostCbEnq) {
             while (!ncclIntruQueueEmpty(&plan->proxyOpQueue)) {
               struct ncclProxyOp* pxop = ncclIntruQueueDequeue(&plan->proxyOpQueue);
               ncclMemoryPoolFree(&comm->memPool_ncclProxyOp, pxop);
             }
             while (!ncclIntruQueueEmpty(&plan->rmaTaskQueueCe)) {
               ncclMemoryPoolFree(&comm->memPool_ncclTaskRma, ncclIntruQueueDequeue(&plan->rmaTaskQueueCe));
+            }
+            if (plan->isSymColl && plan->workStorageType == ncclDevWorkStorageTypeArgs
+                && plan->kernelSymkArgs != nullptr) {
+              ncclMemoryPoolFree<pcclSymkDevWorkArgs4K>(&comm->memPool_kernelSymkArgs,
+                  reinterpret_cast<pcclSymkDevWorkArgs4K*>(plan->kernelSymkArgs));
+              plan->kernelSymkArgs = nullptr;
             }
             ncclMemoryPoolFree(&comm->memPool_ncclKernelPlan, plan);
           }

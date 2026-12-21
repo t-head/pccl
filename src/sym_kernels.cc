@@ -199,6 +199,7 @@ ncclResult_t ncclSymkInitOnce(struct pcclComm* comm) {
   symk->initInProgress = true;
   {
     struct ncclDevCommRequirements reqs = NCCL_DEV_COMM_REQUIREMENTS_INITIALIZER;
+    reqs.lsaMultimem = false;
     reqs.lsaBarrierCount = ncclSymkMaxBlocks;
 
     struct ncclDevResourceRequirements lla2aReq;
@@ -253,31 +254,6 @@ ncclResult_t ncclSymkInitOnce(struct pcclComm* comm) {
 
     NCCLCHECKGOTO(ncclDevrCommCreateInternal(comm, &reqs, &symk->kcomm.devComm, true), ret, exit);
 
-    // symk's ncclSymDevBase prefix (barInbox/llEpoch/LL buffer) in a devr
-    // window. kcomm.base = lsa-flat self slot so ncclSymPrims::peerPtr lands
-    // on peers' barInbox via the window's IPC mapping.
-    {
-      uint8_t* symkDevBase = nullptr;
-      size_t symkDevBaseSize = ncclSymDevBase::size_symk(ncclTeamLsa(comm).nRanks);
-      ncclWindow_vidmem* symkWinDev = nullptr;
-      ncclWindow_vidmem* symkWinDevHost = nullptr;
-      NCCLCHECKGOTO(pcclMemAlloc((void**)&symkDevBase, symkDevBaseSize), ret, fail_symkdev);
-      NCCLCHECKGOTO(ncclDevrWindowRegisterInGroup(
-          comm, symkDevBase, symkDevBaseSize, NCCL_WIN_COLL_SYMMETRIC, &symkWinDev), ret, fail_symkdev);
-      NCCLCHECKGOTO(ncclShadowPoolToHost(&comm->devrState.shadows, symkWinDev, &symkWinDevHost), ret, fail_symkdev);
-      symk->symkWin = (struct ncclDevrWindow*)symkWinDevHost->winHost;
-      HGGCCHECKGOTO(hggcMemset(symk->symkWin->userPtr, 0, symkDevBaseSize), ret, exit);
-      {
-        char* selfSlot = (char*)symkWinDevHost->lsaFlatBase
-                         + (size_t)symkWinDevHost->lsaRank * comm->devrState.bigSize;
-        symk->kcomm.base = (struct ncclSymDevBase*)selfSlot;
-      }
-      goto symkdev_ok;
-    fail_symkdev:
-      if (symkDevBase) pcclMemFree(symkDevBase);
-      goto exit;
-    symkdev_ok:;
-    }
     NCCLCHECKGOTO(ncclCeInit(comm), ret, exit);
     symk->initialized = true;
   }
@@ -291,12 +267,7 @@ ncclResult_t ncclSymkFinalize(struct pcclComm* comm) {
   struct ncclSymkState* symk = &comm->symkState;
   if (symk->initialized) {
     NCCLCHECKIGNORE(ncclDevCommDestroy(comm, &symk->kcomm.devComm), ret);
-    if (symk->symkWin) {
-      void* userPtr = symk->symkWin->userPtr;
-      NCCLCHECKIGNORE(ncclCommWindowDeregister(comm, symk->symkWin->vidmem), ret);
-      NCCLCHECKIGNORE(pcclMemFree(userPtr), ret);
-      symk->symkWin = nullptr;
-    }
+    symk->initialized = false;
   }
   return ret;
 }
@@ -424,8 +395,8 @@ bool ncclSymkAvailable(struct pcclComm* comm, ncclFunc_t coll, int/*ncclDevRedOp
                        ncclDataType_t ty, size_t nElts) {
   if (!comm->symmetricSupport)
     return false;
-  // Multi-node symk is disabled: surviving kernels are LSA-only.
-  if (comm->nNodes > 1)
+  // Surviving kernels require the whole communicator to be one LSA team.
+  if (comm->nNodes > 1 || ncclTeamLsa(comm).nRanks < comm->nRanks)
     return false;
   if (!ncclSymkImplemented(coll, red, ty))
     return false;
@@ -440,6 +411,10 @@ ncclResult_t ncclSymkPickKernel(
   uint32_t kmask = ncclSymkMask(comm, coll, red, ty, nEltsMax);
 
   *forced = !(kernelMask_user() == (1<<(int)ncclSymkKernelId_Count)-1);
+  *nWarps = (pcclParamSymWarps() > 0 && pcclParamSymWarps() <= DEFAULT_SYM_WARPS) ? pcclParamSymWarps() : DEFAULT_SYM_WARPS;
+  // Each bulk barrier uses thread r to signal and wait for rank r.
+  // A forced kernel must satisfy the same participation requirement.
+  if (*nWarps * WARP_SIZE < comm->nRanks) kmask &= kernelMask_LL;
   // LL bodies don't unpack per-work; multi-task batches require non-LL.
   if (nWorks > 1) kmask &= ~kernelMask_LL;
 
@@ -475,7 +450,6 @@ ncclResult_t ncclSymkPickKernel(
   *kernelId = bestKernel;
   *estTimeUs = kmask==0 || kernelMask_user() == (1<<ncclSymkKernelId_Count)-1 ? bestTime : 0.0f;
   *nBlocks = bestBlocks;
-  *nWarps = (pcclParamSymWarps() > 0 && pcclParamSymWarps() <= DEFAULT_SYM_WARPS) ? pcclParamSymWarps() : DEFAULT_SYM_WARPS;
   return ncclSuccess;
 }
 

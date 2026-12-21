@@ -1210,10 +1210,9 @@ static ncclResult_t reclaimPlan(ncclComm_t comm, struct ncclCommCallback* me) {
   }
   NCCLCHECK(result);
 
-  // Multi-task path pool-allocates 4KB args; fast-path uses memScoped.
+  // Symk always owns a 4 KiB pool slot, even when the launch uses a shorter prefix.
   if (plan->isSymColl && plan->workStorageType == ncclDevWorkStorageTypeArgs
-      && plan->kernelSymkArgs != nullptr
-      && plan->kernelArgsSize == sizeof(pcclSymkDevWorkArgs4K)) {
+      && plan->kernelSymkArgs != nullptr) {
     ncclMemoryPoolFree<pcclSymkDevWorkArgs4K>(&comm->memPool_kernelSymkArgs,
         reinterpret_cast<pcclSymkDevWorkArgs4K*>(plan->kernelSymkArgs));
     plan->kernelSymkArgs = nullptr;
@@ -1821,7 +1820,10 @@ static ncclResult_t finishPlan(ncclComm_t comm, struct ncclKernelPlan* plan) {
   size_t workBytes = plan->workBytes;
   size_t batchBytes = plan->nWorkBatches*sizeof(struct ncclDevWorkBatch);
 
-  if (plan->isSymColl) return ncclSuccess;
+  if (plan->isSymColl) {
+    if (!supportsVariableKernelArgs()) plan->kernelArgsSize = sizeof(pcclSymkDevWorkArgs4K);
+    return ncclSuccess;
+  }
   plan->threadPerBlock = std::max(plan->threadPerBlock, NCCL_MIN_NTHREADS);
 
   // Debug: dump the sizes that decide whether we promote to Args mode, and
@@ -2009,7 +2011,14 @@ ncclResult_t ncclLaunchPrepare(ncclComm_t comm) {
         nPlans += 1;
       } else {
         if (!ncclIntruQueueEmpty(&planner->collSymTaskQueue)) {
-          NCCLCHECKGOTO(ncclSymmetricTaskScheduler(comm, &planner->collSymTaskQueue, plan), result, failure);
+          result = ncclSymmetricTaskScheduler(comm, &planner->collSymTaskQueue, plan);
+          if (result != ncclSuccess || plan->workBytes == 0) {
+            // This plan never reached the queue or acquired a graph reference.
+            plan->persistent = false;
+            NCCLCHECKIGNORE(reclaimPlan(comm, &plan->reclaimer), result);
+            if (result != ncclSuccess) goto failure;
+            continue;
+          }
         }
         else {
           if (planner->isExtKernel) {
@@ -2073,29 +2082,39 @@ ncclResult_t ncclLaunchPrepare(ncclComm_t comm) {
 
   NCCLCHECKGOTO(ncclStrongStreamWaitStream(planner->capturingGraph, launchStream, &comm->sharedRes->deviceStream), result, failure);
 
+  // A captured host node retains a plan pointer. Give the graph the entire
+  // list before adding any such node, including for mixed Symk/proxy groups.
+  if (persistent) {
+    NCCLCHECKGOTO(ncclCudaGraphAddDestructor(planner->capturingGraph, persistentDestructor, (void*)planHead), result, failure);
+    comm->sharedRes->persistentRefs += nPlans;
+    comm->localPersistentRefs += nPlans;
+  }
+
   if (persistent || ncclCudaLaunchBlocking || comm->sharedRes->persistentRefs != 0) {
     // We have to launch host tasks to push proxy args. We are careful to only
     // do this if necessary since host tasks impose a high performance cost in HGGC.
 
     for (struct ncclKernelPlan* plan=planHead; plan != nullptr; plan = plan->next) {
       if (plan->hasProxyOps) {
-        NCCLCHECKGOTO(ncclStrongStreamAcquire(planner->capturingGraph, &comm->sharedRes->hostStream), result, failure);
+        NCCLCHECK(ncclStrongStreamAcquire(planner->capturingGraph, &comm->sharedRes->hostStream));
+        NCCLCHECK(ncclStrongStreamLaunchHost(planner->capturingGraph, &comm->sharedRes->hostStream, hostStreamPlanCallback, plan));
         plan->isHostCbEnq = true;
-        NCCLCHECKGOTO(ncclStrongStreamLaunchHost(planner->capturingGraph, &comm->sharedRes->hostStream, hostStreamPlanCallback, plan), result, failure);
         // Make to-be-launched kernels dependent on just-launched host stream tasks.
-        NCCLCHECKGOTO(ncclStrongStreamWaitStream(planner->capturingGraph, launchStream, &comm->sharedRes->hostStream), result, failure);
-        NCCLCHECKGOTO(ncclStrongStreamRelease(planner->capturingGraph, &comm->sharedRes->hostStream), result, failure);
+        NCCLCHECK(ncclStrongStreamWaitStream(planner->capturingGraph, launchStream, &comm->sharedRes->hostStream));
+        NCCLCHECK(ncclStrongStreamRelease(planner->capturingGraph, &comm->sharedRes->hostStream));
       }
     }
   }
 
-  if (persistent) {
-    comm->sharedRes->persistentRefs += nPlans;
-    comm->localPersistentRefs += nPlans;
-    NCCLCHECKGOTO(ncclCudaGraphAddDestructor(planner->capturingGraph, persistentDestructor, (void*)planHead), result, failure);
-  }
+  return ncclSuccess;
 
 failure:
+  // No host task or graph destructor owns these plans yet.
+  planner->unlaunchedPlansHead = ncclIntruQueueHead(&planner->planQueue);
+  if (persistent) {
+    for (struct ncclKernelPlan* plan = planner->unlaunchedPlansHead; plan != nullptr; plan = plan->next)
+      plan->persistent = false;
+  }
   return result;
 }
 
