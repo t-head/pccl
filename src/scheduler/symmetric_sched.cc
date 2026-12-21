@@ -9,6 +9,7 @@
 
 #include "scheduler.h"
 #include "sym_kernels.h"
+#include "check_items.h"
 #include "dev_runtime.h"
 #include "comm.h"
 #include "core.h"
@@ -382,6 +383,30 @@ ncclResult_t ncclSymmetricTaskScheduler(
       }
     }
   }
+  // A 1 KiB cell can require several RS_LL send passes on Zhenwu 810E. Use at most
+  // the tuned CTA budget, and keep the regular table when one pass suffices.
+  if (comm->compCap == 80 && kernelId == ncclSymkKernelId_ReduceScatter_LL &&
+      workIndex == 1 && curChannel > 0 && curChannel < nMaxChannels &&
+      size_t(totalCount) == size_t(curChannel)*cellCount) {
+    const size_t packs = DIVUP(size_t(logCount)*ncclTypeSize(datatype), size_t(8));
+    auto const* device = pcclGetPpuDevInfo();
+    if (device && device->ppuType == _PPU_ZW810E) {
+      const int blocks = int(DIVUP(packs*comm->nRanks, size_t(plan->threadPerBlock)));
+      launchChannels = std::max(launchChannels, std::min(blocks, nMaxChannels));
+    }
+    // A zero end boundary would wrap to 0xffff in the inclusive encoding.
+    launchChannels = std::min(launchChannels, int(packs));
+    if (launchChannels > curChannel) {
+      // Rewrite every launched channel, including any fabric expansion above.
+      // At most 64 cells (8192 packs) fit here, so 16-bit fractions decode exactly.
+      for (int c=0; c < launchChannels; ++c) {
+        const size_t end = (c+1)*packs/launchChannels;
+        workRangePtr[c].workHi = 0;
+        workRangePtr[c].fracHi = uint16_t(DIVUP(end*65536, packs)-1);
+      }
+      workBufPtr[0].nChannels = launchChannels;
+    }
+  }
   plan->channelMask = launchChannels == 0 ? 0 : uint64_t(-1) >> (64 - launchChannels);
   if (fixed) {
     pcclSymkFixedArgs single = {};
@@ -390,6 +415,12 @@ ncclResult_t ncclSymmetricTaskScheduler(
       // Normal LL partitions use integral 1 KiB cells. One LL pack is 8 bytes.
       single.ll.packsPerCtaQ16 = (uint64_t(cellPerChannel) * (NCCL_SYM_KERNEL_CELL_SIZE / 8)) << 16;
       single.ll.kcomm = comm->symkState.kcomm;
+      if (comm->compCap == 80 && launchChannels > curChannel) {
+        // floor(c*packs/launchChannels) is exact with the rounded-up Q16
+        // stride: both c and launchChannels are at most 64.
+        const size_t packs = DIVUP(size_t(logCount)*ncclTypeSize(datatype), size_t(8));
+        single.ll.packsPerCtaQ16 = DIVUP(packs << 16, launchChannels);
+      }
     } else {
       single.args.kcomm = comm->symkState.kcomm;
       // getWorks(0) points immediately after the header. All CTAs run the

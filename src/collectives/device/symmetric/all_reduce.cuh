@@ -317,7 +317,7 @@ __device__ __forceinline__ void pccl_symRun_AllReduce_AGxLL_R_impl(Args const* a
 
     using Pack = BytePack<8>;
     constexpr int EltPerPack = 8/sizeof(T);
-    constexpr int UnrollPeers = sizeof(T) == 2 ? 4 : 8;
+    constexpr int UnrollPeers = !symkPpu10 && sizeof(T) == 2 ? 4 : 8;
     int nElts = nSliceElts;
     int nPacks = divUp(nElts, EltPerPack);
     T* input = inputPtr.localPtr();

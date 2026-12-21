@@ -286,6 +286,16 @@ __device__ __forceinline__ void pccl_symRun_ReduceScatter_LL_body(
   #pragma unroll 1
   while (0 < nElts) {
     int nIterPacks = min(nPacks, tn);
+#if defined(__HGGC_ARCH__) && __HGGC_ARCH__ == 100
+    // For a short slice compute the destination only on lanes that actually send.
+    #pragma unroll 1
+    for (unsigned i = t; i < unsigned(nRanks*nIterPacks); i += tn) {
+      int peer = i/unsigned(nIterPacks);
+      int pack = i - peer*nIterPacks;
+      Pack got = loadPack<Pack>(input + peer*nStrideElts, pack*EltPerPack, nElts);
+      prim.sendLL(peer, rank*nIterPacks + pack, got);
+    }
+#else
     int tn_div_nPacks = tn/nIterPacks;
     int tn_mod_nPacks = tn%nIterPacks;
     int peer = t/nIterPacks;
@@ -299,7 +309,7 @@ __device__ __forceinline__ void pccl_symRun_ReduceScatter_LL_body(
       pack += tn_mod_nPacks;
       if (nIterPacks <= pack) { peer += 1; pack -= nIterPacks; }
     }
-
+#endif
     if (t < nIterPacks) {
       Pack got = prim.template recvReduceLL<Pack, T>(t, nIterPacks, red);
       storePack(output, t*EltPerPack, nElts, got);
@@ -319,8 +329,9 @@ __device__ __forceinline__ void pccl_symRun_ReduceScatter_LL(Args const* args) {
                                  blockIdx.x, ncclSymkMaxThreads);
   uint64_t redOpArg = handler.devWork[0].redOpArg;
   Red<typename ncclSymAccumType<Red, T>::Type> red(redOpArg);
-  const bool splitCell = gridDim.x > 1 && handler.devWork[0].nElts*sizeof(T) == NCCL_SYM_KERNEL_CELL_SIZE;
-  handler.singleWork<T>([&](size_t nSliceElts, size_t nAllElts,
+  const bool splitCell = !symkPpu10 && gridDim.x > 1 &&
+                         handler.devWork[0].nElts*sizeof(T) == NCCL_SYM_KERNEL_CELL_SIZE;
+  handler.singleWork<T, /*splitPacks=*/true>([&](size_t nSliceElts, size_t nAllElts,
                            ncclSymPtr<T> inputPtr, ncclSymPtr<T> outputPtr) {
     ncclSymkPrims prim(handler.comm, 0, 1, handler.comm.resourceWindow_inlined.stride4G, ll);
 

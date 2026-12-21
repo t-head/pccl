@@ -103,7 +103,7 @@ static_assert(sizeof(pcclSymkDevWorkArgs) == alignUp(sizeof(ncclSymkDevComm)+2*s
 
 // One by-value work on drivers without short argument buffers. Bulk uses
 // the ordinary wholeWork handler with an empty range table. LL only needs
-// the uniform pack stride.
+// the uniform pack stride, including expanded grids on Zhenwu 810E.
 struct pcclSymkFixedArgs {
   union {
     pcclSymkDevWorkArgs args;

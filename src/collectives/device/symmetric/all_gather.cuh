@@ -278,7 +278,8 @@ static __device__ void allgather_LL_body(
     int tn_mod_nPacks = tn%nIterPacks;
     int peer = t/nIterPacks;
     int pack = t%nIterPacks;
-    #if 1
+    // The existing single-slot loop uses fewer registers on Zhenwu 810E.
+    #if !defined(__HGGC_ARCH__) || __HGGC_ARCH__ != 100
       // NOTE: Unrolling speedup on eos nranks=8 size=64K: 5.7us vs 6.7us
       constexpr int Unroll = 4;
       // Reuse the tile quotient for the tail; this works for any block width.
@@ -313,7 +314,7 @@ static __device__ void allgather_LL_body(
         }
       }
     #else
-      // The non-unrolled but "obviously correct" implementation for reference.
+      // One slot per lane and iteration.
       #pragma unroll 1
       for (int i = t; i < nRanks*nIterPacks; i += tn) {
         Pack got = prim.template recvLL<Pack>(i);

@@ -69,6 +69,12 @@ using ncclLsaBarrierSession = pcclLsaBarrierSession<Coop>;
 template<typename Coop>
 using ncclLLA2ASession = pcclLLA2ASession<Coop>;
 
+#if defined(__HGGC_ARCH__) && __HGGC_ARCH__ == 100
+constexpr bool symkPpu10 = true;
+#else
+constexpr bool symkPpu10 = false;
+#endif
+
 struct ncclSymkArgsHandler {
   ncclDevComm const& comm;
   ncclLLA2AHandle const& lsaLLA2A;
@@ -76,7 +82,7 @@ struct ncclSymkArgsHandler {
   ncclGinInboxA2AHandle const& ginInboxRail;
   ncclGinCounter_t ginCounterPerBlock;
   ncclGinSyncHandle const& ginSyncHandle;
-  struct pcclSymkChannelWorkRange* channelWorkRange;
+  pcclSymkChannelWorkRange const* __restrict__ channelWorkRange;
   pcclSymkDevWork const* __restrict__ devWork;
   struct pcclSymkDevWork const* currentWork;
   bool wholeWork;
@@ -127,14 +133,16 @@ struct ncclSymkArgsHandler {
 
   template<typename T, bool directSingleton=false, bool localOffsets=false, typename Fn>
   __device__ void forEachWork(Fn const& fn, bool preferDirect = true) {
-    if (directSingleton && preferDirect && wholeWork) {
+    // For a fully fused work every launched CTA belongs to that work.
+    const bool direct = symkPpu10 || (directSingleton && preferDirect);
+    if (direct && (symkPpu10 ? __builtin_expect(wholeWork, true) : wholeWork)) {
       auto const& dw = devWork[0];
       currentWork = &dw;
-      fn(int(blockIdx.x), int(dw.nChannels), dw.nElts, dw.nElts,
+      fn(int(blockIdx.x), symkPpu10 ? int(gridDim.x) : int(dw.nChannels), dw.nElts, dw.nElts,
          ncclSymPtr<T>(localOffsets ? nullptr : dw.inputWin, dw.inputOff), ncclSymPtr<T>(localOffsets ? nullptr : dw.outputWin, dw.outputOff));
       return;
     }
-    const bool full = (!directSingleton || !preferDirect) && wholeWork;
+    const bool full = !direct && wholeWork;
     constexpr int EltPerCell = NCCL_SYM_KERNEL_CELL_SIZE / sizeof(T);
     uint16_t workLo=0, workHi=0;
     uint32_t fracLo=0, fracHi=0;
@@ -178,10 +186,10 @@ struct ncclSymkArgsHandler {
     }
   }
 
-  template<typename T, typename Fn>
+  template<typename T, bool splitPacks=false, typename Fn>
   __device__ void singleWork(Fn const& fn, unsigned channel = blockIdx.x) {
     constexpr int EltPerCell = NCCL_SYM_KERNEL_CELL_SIZE / sizeof(T);
-    // The single-work contract makes work index zero invariant.
+    // LL always receives one work with both local addresses resolved by the host.
     struct pcclSymkDevWork const& dw = devWork[0];
     if (channelWorkRange == nullptr) {
       constexpr int EltPerPack = 8/sizeof(T);
@@ -193,14 +201,19 @@ struct ncclSymkArgsHandler {
       return;
     }
     size_t nCells = divUp(dw.nElts, EltPerCell);
+    // Use the upstream range encoding for both cell and pack boundaries.
+    // Zhenwu 810E expands only single-work RS_LL grids beyond the cell count.
+    const bool packUnits = symkPpu10 && splitPacks && gridDim.x > nCells;
+    const size_t units = packUnits ? divUp(dw.nElts, size_t(8/sizeof(T))) : nCells;
+    const int elements = packUnits ? 8/sizeof(T) : EltPerCell;
     uint32_t fracLo = channel == 0 ? 0 : channelWorkRange[channel-1].fracHi + 1;
     uint32_t fracHi = channelWorkRange[channel].fracHi + 1;
-    size_t indexLo = ((fracLo * nCells) >> 16) * EltPerCell;
-    size_t indexHi = min(((fracHi * nCells) >> 16) * EltPerCell, dw.nElts);
+    size_t indexLo = ((fracLo * units) >> 16) * elements;
+    size_t indexHi = min(((fracHi * units) >> 16) * elements, dw.nElts);
     currentWork = &dw;
     fn(indexHi - indexLo, dw.nElts,
-       ncclSymPtr<T>(dw.inputWin, dw.inputOff) + indexLo,
-       ncclSymPtr<T>(dw.outputWin, dw.outputOff) + indexLo);
+       ncclSymPtr<T>(symkPpu10 ? nullptr : dw.inputWin, dw.inputOff) + indexLo,
+       ncclSymPtr<T>(symkPpu10 ? nullptr : dw.outputWin, dw.outputOff) + indexLo);
   }
 
 };
@@ -356,6 +369,8 @@ private:
   __device__ uint32_t* barInbox(int owner, int peer) {
     uint32_t* state = (uint32_t*)pcclGetResourceBufferLsaPointer(
       barSession->comm, barSession->handle.bufHandle, owner);
+    // Symk reserves ncclSymkMaxBlocks barriers for one LSA team, indexed by physical CTA.
+    if (symkPpu10) return state + 3*ncclSymkMaxBlocks + blockIdx.x*nRanks + peer;
     return state + 3*barSession->handle.nBarriers + barSession->index*barSession->comm.lsaSize + peer;
   }
 
@@ -395,8 +410,14 @@ public:
     if (r != barSession->comm.lsaRank && r < barSession->comm.lsaSize) {
       uint32_t* inbox = barInbox(barSession->comm.lsaRank, r);
       uint32_t steps = 0;
+      // On Zhenwu 810E a loop-tail abort test avoids a second divergent exit on every
+      // failed poll. Both paths check abort only after a missed epoch.
       #pragma unroll 1
+#if defined(__HGGC_ARCH__) && __HGGC_ARCH__ == 100
+      do {
+#else
       while (true) {
+#endif
         uint32_t got;
         if (acquire) {
           asm volatile("ppu.ld.acquire.sys.u32 %0,[%1];" : "=r"(got) : "l"(inbox));
@@ -404,8 +425,12 @@ public:
           asm volatile("ppu.ld.relaxed.sys.u32 %0,[%1];" : "=r"(got) : "l"(inbox));
         }
         if (got-(barSession->epoch+1) <= uint32_t(-1)>>1) break;
+#if defined(__HGGC_ARCH__) && __HGGC_ARCH__ == 100
+      } while (!pccl::utility::testAbort(barSession->comm.abortFlag, steps));
+#else
         if (pccl::utility::testAbort(barSession->comm.abortFlag, steps)) break;
       }
+#endif
     }
     barSession->epoch += 1;
     cta.sync();
@@ -470,8 +495,11 @@ public:
 
   template<typename T>
   __device__ void sendLL(int peer, int slot, T val) {
-    uint4* buf = (uint4*)pcclGetResourceBufferPeerPointer(
-      llSession->comm, llSession->handle.bufHandle, llSession->team, peer);
+    // RS_LL uses the full LSA team. The local row plus the peer stride gives
+    // the same remote row without recomputing the team-relative base.
+    uint4* buf = symkPpu10
+      ? peerPtr(peer, (uint4*)pcclGetResourceBufferLocalPointer(llSession->comm, llSession->handle.bufHandle))
+      : (uint4*)pcclGetResourceBufferPeerPointer(llSession->comm, llSession->handle.bufHandle, llSession->team, peer);
     storeLL(buf + llSession->slotsOffset + llSlot(slot), val);
   }
 
@@ -550,6 +578,12 @@ public:
 
   template<typename Pack, typename T, typename Red, int Unroll=8>
   __device__ Pack recvReduceLL(int slot, int stride, Red red) {
+    // On PPU 1.0 avoid carrying unused peer slots through the polling loop.
+    if PCCL_IF_CONSTEXPR (symkPpu10 && Unroll > 2) {
+      // With pre-C++17 compilers even the discarded call must have a valid width.
+      constexpr int next = Unroll > 2 ? Unroll/2 : 2;
+      if (nRanks <= next) return recvReduceLL<Pack, T, Red, next>(slot, stride, red);
+    }
     using Acc = typename Red::EltType;
     using AccPack = BytePack<sizeof(Pack)*sizeof(Acc)/sizeof(T)>;
     AccPack acc;
