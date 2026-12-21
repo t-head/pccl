@@ -98,7 +98,7 @@
     "dispatch": {
       "name": "CU/CE hardware dispatch",
       "description": "CU/CE hardware resource masks, affinity and driver launch policies, including blocks per CU and batches per CE. Device-side function tables, IDs and specialization matching belong to kernels; built-in algorithm/protocol choice to tuning; symmetric kernel/CE path choice to symmetric.",
-      "key_files": ["src/misc/drv_extension.cc", "src/pccl_device/kernel_dispatch.cc"],
+      "key_files": ["src/misc/dispatch*.cc", "src/pccl_device/kernel_dispatch.cc"],
       "maintainer": {"login": "honganlxh", "id": 335730053},
       "reviewers": [
         {"login": "ck-milo", "id": 341349555},

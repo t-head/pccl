@@ -16,6 +16,7 @@
 #include "drv_eit/drv_eit_common_types.h"
 #include "drv_eit/drv_eit_pccl.h"
 #include "check_items.h"
+#include <cstddef>
 #include <vector>
 #include <string>
 
@@ -33,9 +34,9 @@
 #define CE_DISPATCH_MASK_8_15 0xFF00
 #define MAX_SELECT_CE_IDX 15
 
-// ppu1.5: 64-bit CU dispatch mask, CE_NUM_PER_DIE_PPU0015 CEs populated per die
-#define DIE_NUM_PPU0015 2
-#define CE_NUM_PER_DIE_PPU0015 5
+// ppu1.5: 64-bit CU dispatch mask, CE_NUM_PER_DIE_SM89 CEs populated per die
+#define DIE_NUM_SM89 2
+#define CE_NUM_PER_DIE_SM89 5
 
 #define HG_DMA_RING_PER_DIE 8
 
@@ -79,7 +80,7 @@ union ppuIcnCeInfo {
   int val;
 };
 
-union  ppuDispatchStrategy_0010 {
+union ppuDispatchStrategySm80 {
   struct {
     unsigned int        disp_mode             : 1;
     unsigned int        jump_dim              : 1;
@@ -96,7 +97,7 @@ union  ppuDispatchStrategy_0010 {
   unsigned int          val;
 };
 
-union ppuDispatchMask_0010 {
+union ppuDispatchMaskSm80 {
   struct {
     unsigned int        ce_mask              : 18;
     unsigned int        rsvd_27_18           : 10;
@@ -105,7 +106,7 @@ union ppuDispatchMask_0010 {
   unsigned int          val;
 };
 
-struct ppuDispatchStrategy_0015 {
+struct ppuDispatchStrategySm89 {
   union {
     struct {
       uint32_t dispMode          : 1;
@@ -144,13 +145,13 @@ struct ppuDispatchStrategy_0015 {
   } strategy2;
 };
 
-struct ppuDispatchMask_0015 {
+struct ppuDispatchMaskSm89 {
   uint64_t cu_mask;
   uint64_t cu_mask1;
   uint64_t cu_mask2;
 };
 
-union ppukernelControl_0015 {
+union ppuKernelControlSm89 {
   struct {
     uint32_t rsvd_13_0       : 14;
     uint32_t fbStallStEn     : 1;
@@ -212,8 +213,17 @@ public:
   }
 
   bool checkDispatchExtTable() {
-    if (pFuncTable == NULL || pFuncTable->hgEitFuncSetAttribute == NULL) return false;
-    else return true;
+    return pFuncTable != NULL &&
+           pFuncTable->struct_size >= offsetof(HGeitPccl, hgEitFuncSetAttribute) +
+                                         sizeof(pFuncTable->hgEitFuncSetAttribute) &&
+           pFuncTable->hgEitFuncSetAttribute != NULL;
+  }
+
+  bool checkDispatchDeviceInfo() {
+    return pFuncTable != NULL &&
+           pFuncTable->struct_size >= offsetof(HGeitPccl, hgGetExtDeviceInfo) +
+                                         sizeof(pFuncTable->hgGetExtDeviceInfo) &&
+           pFuncTable->hgGetExtDeviceInfo != NULL;
   }
 
   hggcError_t wrapHggcDeviceGetP2PAttributeMinPath(int* value, int srcDevice, int dstDevice) {
@@ -224,18 +234,18 @@ public:
     return hggcDeviceGetAttribute(value, (hggcDeviceAttr)(ppuDevAttrPpuId), device);
   }
 
-  hggcError_t wrapHggcDeviceGetAttributeDevDispatchMask(int* value, int device) {
+  static hggcError_t wrapHggcDeviceGetAttributeDevDispatchMask(int* value, int device) {
     return hggcDeviceGetAttribute(value, (hggcDeviceAttr)(ppuDevAttrDevDispatchMask), device);
   }
 
-  hggcError_t wrapHggcDeviceGetAttributeIcnDispatchMask(int* value, int device) {
+  static hggcError_t wrapHggcDeviceGetAttributeIcnDispatchMask(int* value, int device) {
     return hggcDeviceGetAttribute(value, (hggcDeviceAttr)(ppuDevAttrIcnDispatchMask), device);
   }
 
   hggcError_t wrapHggcDeviceGetAttributeCuMasks(uint8_t* value, int device) {
     hggcError_t res = hggcSuccess;
-    if (pFuncTable != NULL && pFuncTable->hgGetExtDeviceInfo != NULL) {
-      HGextDeviceInfo_v2 devInfo;
+    if (checkDispatchDeviceInfo()) {
+      HGextDeviceInfo_v2 devInfo{};
       res = (hggcError_t)pFuncTable->hgGetExtDeviceInfo(device, &devInfo);
 
       if (res == hggcSuccess) {
@@ -245,6 +255,7 @@ public:
       }
     } else {
       WARN("EIT: hgGetExtDeviceInfo not available.");
+      return hggcErrorNotSupported;
     }
     return res;
   }
@@ -408,7 +419,7 @@ struct smResourceConfig_t {
   int defaultMaxChannelNum;
 };
 
-struct SmArchConfig {
+struct SmResourceRule {
   // --- Conditions ---
   int compCap;                            // Compute Capability (e.g., 80, 89)
   PPU_TYPE ppuType;                       // Specific PPU Type (-1 for any)
@@ -448,6 +459,9 @@ struct ncclFuncDispatchStrategy {
   uint32_t kernelControl;
   struct dispatchStrategyExAD launchConfig;
   bool applied;
+  // FORCE_DEFAULT can suppress either write while the requested values are cached.
+  bool strategyIgnored;
+  bool maskIgnored;
 };
 
 typedef enum {
@@ -467,10 +481,10 @@ struct ncclDispatchStrategy {
 };
 
 typedef enum {
-  dispatchTypeSchedule_0010,
-  dispatchTypeSchedule_0015,
-  dispatchTypeSchedule1_0015,
-  dispatchTypeSchedule2_0015,
+  dispatchTypeScheduleSm80,
+  dispatchTypeScheduleSm89,
+  dispatchTypeSchedule1Sm89,
+  dispatchTypeSchedule2Sm89,
   dispatchTypeMask,
   dispatchTypeKernelControl
 } pcclDispatchType_t;
@@ -494,23 +508,9 @@ typedef struct {
     dispatchMatcher matcher;
     pcclDispatchType_t dispType;
     std::vector<std::pair<std::string, int>> modifier;
-    uint32_t finalValue;
 } dispatchTuner;
 
 /* --- Functions --- */
-bool checkIcnDispatchMask(int icnDispatchMask, PPU_TYPE ppuType);
-bool checkFullCeLeft(int icnDispatchMask, PPU_TYPE ppuType);
-bool checkFullCeRight(int icnDispatchMask, PPU_TYPE ppuType);
-ncclResult_t initDefaultDispatchStrategy(ncclComm_t comm, int nDies);
+ncclResult_t initLegacyDispatchDefaults(ncclComm_t comm, int nDies);
 ncclResult_t invalidateDispatchStrategyCache();
-ncclResult_t setNativeDispatchStrategy(const void* func, struct ncclDispatchStrategy defaultStrategy, const char* funcName,
-                                int compCap, dispatchInfo dInfo, struct dispatchStrategyExAD* launchConfig);
-ncclResult_t setUserDispatchStrategy(const struct pcclDispatchFunc* fn, const char* policyName, int compCap,
-                                     int oneBatchPerCe, int tbPerCu, int d2dDispPingPongEn,
-                                     int cuMaskPolicy, uint64_t cuMask, uint32_t ceMask);
-// for dispatch strategy tuning
-ncclResult_t setProfileVal (pcclDispatchType_t dispType, uint32_t& lastVal, std::string bitFieldName, int configVal);
-ncclResult_t initProfileValue(pcclDispatchType_t dispType, uint32_t defaultVal);
-ncclResult_t checkProfileMatcher (pcclDispatchType_t dispType, size_t nBytes, dispatchMatcher mather, uint32_t &defaultVal);
-ncclResult_t matchDispatchInfoPpu0010(dispatchInfo info, uint64_t* defaultDispMask, uint32_t* schedule, uint32_t* dispMask);
 #endif

@@ -7,10 +7,9 @@
  *************************************************************************/
 
 #include "core.h"
-#include "drv_extension.h"
-#include "pccl_device/kernel_dispatch.h"
+#include "dispatch_internal.h"
 
-static const char* policyNameUser(int policy) {
+static const char* utilPolicyName(int policy) {
   switch (policy) {
     case PCCLX_KERNEL_DISPATCH_AUTO:         return "policy AUTO";
     case PCCLX_KERNEL_DISPATCH_DRV_DEFAULT:  return "policy DRV_DEFAULT";
@@ -19,51 +18,58 @@ static const char* policyNameUser(int policy) {
   }
 }
 
-// Translate the public policy into the mask decision the host layer expects,
-// then hand the whole job over to it.
-static pcclResult_t setUserDispatchConfig(const struct pcclDispatchFunc* fn,
+static pcclResult_t applyUserDispatch(const struct pcclDispatchFunc* fn,
                                       const pcclxKernelDispatchConfig_t* config) {
-  int compCap = ncclHggcCompCap();
-  if (compCap != 80 && compCap != 89) return ncclSuccess;
-
+  int device, major, minor;
+  HGGCCHECK(hggcGetDevice(&device));
+  HGGCCHECK(hggcDeviceGetAttribute(&major, hggcDevAttrComputeCapabilityMajor, device));
+  HGGCCHECK(hggcDeviceGetAttribute(&minor, hggcDevAttrComputeCapabilityMinor, device));
+  const int compCap = major * 10 + minor;
   pcclxKernelDispatchConfig_t cfg = PCCLX_KERNEL_DISPATCH_CONFIG_INITIALIZER;
   if (config != NULL) {
-    // The struct has a fixed size, so a mismatch means the caller never ran it
-    // through PCCLX_KERNEL_DISPATCH_CONFIG_INITIALIZER.
     if (config->size != sizeof(*config)) {
       WARN("DevApi: bad config size %zu", config->size);
       return ncclInvalidArgument;
     }
-    if (config->policy < 0 || config->policy >= PCCLX_KERNEL_DISPATCH_POLICY_COUNT) {
-      WARN("DevApi: bad config policy %d", config->policy);
+    memcpy(&cfg, config, sizeof(cfg));
+    // Validate the representation before reading a potentially invalid enum value.
+    int policy;
+    static_assert(sizeof(policy) == sizeof(cfg.policy), "Unexpected dispatch policy size");
+    memcpy(&policy, &cfg.policy, sizeof(policy));
+    if (policy < 0 || policy >= PCCLX_KERNEL_DISPATCH_POLICY_COUNT) {
+      WARN("DevApi: bad config policy %d", policy);
       return ncclInvalidArgument;
     }
-    cfg.policy = config->policy;
-    cfg.oneBatchPerCe = config->oneBatchPerCe;
-    cfg.tbPerCu = config->tbPerCu;
-    cfg.d2dDispPingPongEn = config->d2dDispPingPongEn;
-
-    if (cfg.policy == PCCLX_KERNEL_DISPATCH_CUSTOM) {
-      cfg.cuMask = config->cuMask;
-      cfg.ceMask = config->ceMask;
+    int sm;
+    const auto* payload = reinterpret_cast<const unsigned char*>(&cfg) + offsetof(pcclxKernelDispatchConfig_t, sm80);
+    memcpy(&sm, payload, sizeof(sm));
+    if (sm == 0) {
+      static const unsigned char empty[sizeof(cfg.reserved)] = {};
+      if (memcmp(payload, empty, sizeof(empty)) != 0) {
+        WARN("DevApi: nonzero dispatch payload with sm=0; use PCCLX_KERNEL_DISPATCH_CONFIG_INITIALIZER_SM%d", compCap);
+        return ncclInvalidArgument;
+      }
+    } else if (sm != compCap) {
+      WARN("DevApi: dispatch architecture %d does not match device sm%d", sm, compCap);
+      return ncclInvalidArgument;
     }
   }
 
-  return setUserDispatchStrategy(fn, policyNameUser(cfg.policy), compCap, cfg.oneBatchPerCe,
-                                 cfg.tbPerCu, cfg.d2dDispPingPongEn, (int)cfg.policy,
-                                 cfg.cuMask, cfg.ceMask);
+  const DispatchOps* ops = utilFindDispatchOps(compCap);
+  if (!ops) return ncclSuccess;
+  return ops->applyUser(fn, utilPolicyName(cfg.policy), device, &cfg);
 }
 
 NCCL_API(pcclResult_t, pcclxKernelSetDispatchConfig, const void* func, const pcclxKernelDispatchConfig_t* config);
 pcclResult_t pcclxKernelSetDispatchConfig(const void* func, const pcclxKernelDispatchConfig_t* config) {
   if (func == NULL) { WARN("DevApi: NULL kernel"); return ncclInvalidArgument; }
   struct pcclDispatchFunc fn = {.symbol = func, .handle = NULL};
-  return setUserDispatchConfig(&fn, config);
+  return applyUserDispatch(&fn, config);
 }
 
 NCCL_API(pcclResult_t, pcclxKernelSetDispatchConfigByHandle, HGfunction func, const pcclxKernelDispatchConfig_t* config);
 pcclResult_t pcclxKernelSetDispatchConfigByHandle(HGfunction func, const pcclxKernelDispatchConfig_t* config) {
   if (func == NULL) { WARN("DevApi: NULL kernel handle"); return ncclInvalidArgument; }
   struct pcclDispatchFunc fn = {.symbol = NULL, .handle = func};
-  return setUserDispatchConfig(&fn, config);
+  return applyUserDispatch(&fn, config);
 }

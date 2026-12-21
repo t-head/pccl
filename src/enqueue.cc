@@ -7,6 +7,7 @@
  *************************************************************************/
 
 #include "enqueue.h"
+#include "dispatch_internal.h"
 #include "argcheck.h"
 #include "gdrwrap.h"
 #include "channel.h"
@@ -157,7 +158,9 @@ static ncclResult_t ncclSetDispatchStrategy(const void* ncclKernFunc, ncclComm_t
     getKerFuncStr(funcIndex, funcStr);
   }
   dispatchInfo dInfo = {comm->collType, comm->nNodes, nChannels, comm->nBytes};
-  NCCLCHECK(setNativeDispatchStrategy(ncclKernFunc, comm->defaultStrategy, funcStr, comm->compCap, dInfo, &launchConfig));
+  if (const DispatchOps* ops = utilFindDispatchOps(comm->compCap)) {
+    NCCLCHECK(ops->applyLegacy(ncclKernFunc, comm->defaultStrategy, funcStr, dInfo, &launchConfig));
+  }
   HGGCCHECK(hggcSetDevice(savedDev));
   return ncclSuccess;
 }

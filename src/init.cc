@@ -1597,7 +1597,7 @@ static ncclResult_t initTransportsRank(ncclComm_t comm, ncclComm_t parent, uint6
 
   // ensure that the die detecting / channel computing is done
   NCCLCHECKGOTO(invalidateDispatchStrategyCache(), res, fail);
-  NCCLCHECKGOTO(initDefaultDispatchStrategy(comm, ppuDiesNum), res, fail);
+  NCCLCHECKGOTO(initLegacyDispatchDefaults(comm, ppuDiesNum), res, fail);
 
   // AllGather3 - end
   timers[TIMER_INIT_ALLGATHER] += clockNano() - timers[TIMER_INIT_CONNECT];
