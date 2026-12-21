@@ -11,7 +11,7 @@ case "${1:?stage or test required}" in
     chmod a+rwx "$root"
     scratch=$(mktemp -d)
     trap 'python3 -S -c "import shutil, sys; shutil.rmtree(sys.argv[1])" "$scratch"' EXIT
-    for item in 17400998696:build 17400713954:deps; do
+    for item in 17422336974:build 17419029775:deps; do
       id=${item%:*}
       part=${item#*:}
       mkdir "$root/$part"
@@ -50,6 +50,15 @@ PY
   test)
     root="/mnt/wl_nas$root_suffix"
     cd "$SOURCE_DIR"
+    umask 022
+    mkdir -p "$root/results"
+    publish_results() {
+      # Publish regular files only; work directories may hold links into the build.
+      find "$root/results" -type d -exec chmod a+rx {} +
+      find "$root/results" -type f -exec chmod a+r {} +
+      python3 -S -c 'import shutil, sys; shutil.rmtree(sys.argv[1], ignore_errors=True)' "$root/output_standard"
+    }
+    trap publish_results EXIT
     export build_output="$root/output_standard"
     tar -xzf "$root/build/output_standard.tar.gz" -C "$root"
     git config --global --add safe.directory "$build_output/pccl"
@@ -66,7 +75,23 @@ PY
     test -n "$mpi_interface"
     test "$(wc -l < "$CLUSTER_HOSTS_FILE")" -eq 2
     timeout -k 10s 60s mpirun --allow-run-as-root \
-      --hostfile "$CLUSTER_HOSTS_FILE" -np 2 -npernode 1 hostname
+      --hostfile "$CLUSTER_HOSTS_FILE" -np 2 -npernode 1 hostname | tee "$root/results/nodes.txt"
+    run_cases() {
+      local arm=$1 rc=0
+      echo "=== $arm: socket family=${NCCL_SOCKET_FAMILY:-unset}, socket interface=${NCCL_SOCKET_IFNAME:-unset}; MPI=$mpi_interface ==="
+      "$runner" -B "$build_output/pccl/.github/xtest/run_cases.py" \
+        --input "$build_output/pccl/.github/xtest/minimal-csv-oam810e-eic" \
+        --profile standard --nodes 2 --map-nvidia-devices \
+        --test-root "$build_output" --binary-dir "$build_output/pccl-tests/build" \
+        --hostfile "$CLUSTER_HOSTS_FILE" --mpi-interface "$mpi_interface" \
+        --build-record "$root/build/output_standard.build.json" --pccl-revision "$PCCL_REVISION" \
+        --pccl-tests-revision "$TESTS_REVISION" --expected-sha256 "$BUNDLE_SHA256" \
+        --output "$root/results/$arm" || rc=$?
+      echo "=== $arm: run_cases exit code $rc ==="
+    }
+    # Do not carry either alias from the environment into the control arm.
+    unset NCCL_SOCKET_FAMILY NCCL_SOCKET_IFNAME PCCL_SOCKET_FAMILY PCCL_SOCKET_IFNAME
+    run_cases control
     export NCCL_SOCKET_FAMILY=AF_INET6 NCCL_SOCKET_IFNAME=bond0
     # PCCL_* takes precedence over NCCL_* in PCCL. Keep both names consistent.
     export PCCL_SOCKET_FAMILY="$NCCL_SOCKET_FAMILY" PCCL_SOCKET_IFNAME="$NCCL_SOCKET_IFNAME"
@@ -100,13 +125,33 @@ with manifest.open('w', newline='') as f:
 for row in selected:
     print(f"IPv6 bond0 experiment: {row['name']}", flush=True)
 PY
-    "$runner" -B "$build_output/pccl/.github/xtest/run_cases.py" \
-      --input "$build_output/pccl/.github/xtest/minimal-csv-oam810e-eic" \
-      --profile standard --nodes 2 --map-nvidia-devices \
-      --test-root "$build_output" --binary-dir "$build_output/pccl-tests/build" \
-      --hostfile "$CLUSTER_HOSTS_FILE" --mpi-interface "$mpi_interface" \
-      --build-record "$root/build/output_standard.build.json" --pccl-revision "$PCCL_REVISION" \
-      --pccl-tests-revision "$TESTS_REVISION" --expected-sha256 "$BUNDLE_SHA256" --output "$root/results"
+    run_cases ipv6-bond0
+    "$runner" - "$root/results" <<'PY'
+import csv, sys
+from pathlib import Path
+
+root = Path(sys.argv[1])
+expected = {
+    'test_op_all_reduce_perf_ranks_4_nnodes2',
+    'test_op_all_reduce_perf_algo_Ring_proto_LL_redop_sum_ranks_4_datatype_int8_datasize_8MB_iters_10_threads_1_process_2_nnodes2_autodetect_rdma_gdr',
+}
+results = {}
+for arm in ('control', 'ipv6-bond0'):
+    with (root / arm / 'results.csv').open(newline='') as stream:
+        rows = list(csv.DictReader(stream))
+    if len(rows) != len(expected) or {r['name'] for r in rows} != expected:
+        sys.exit(f'{arm}: the expected two case results were not collected')
+    if any(r['status'] not in {'PASSED', 'FAILED', 'TIMEOUT'} for r in rows):
+        sys.exit(f'{arm}: at least one case did not finish execution')
+    results[arm] = {r['name']: r['status'] for r in rows}
+with (root / 'comparison.csv').open('w', newline='') as stream:
+    writer = csv.writer(stream)
+    writer.writerow(('case', 'control', 'ipv6-bond0'))
+    for name in sorted(expected):
+        pair = [results[arm][name] for arm in ('control', 'ipv6-bond0')]
+        writer.writerow([name, *pair])
+        print(f'{name}: control={pair[0]}, ipv6-bond0={pair[1]}')
+PY
     ;;
   *) exit 2 ;;
 esac

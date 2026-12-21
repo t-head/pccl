@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
     inputs:
       eic_ipv6_probe:
-        description: Run only the two PR 379 810E EIC cases with IPv6 and bond0
+        description: Compare default and IPv6 bond0 settings for the two PR 379 810E EIC cases
         type: boolean
         default: false
       hpn_sdk_url:
