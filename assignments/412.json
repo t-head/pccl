@@ -1,0 +1,21 @@
+{
+  "classification": {
+    "base_ref": "main",
+    "head_sha": "a3dd2e0e0dda4cc7aaa7794fecdb92993921d328",
+    "input_fingerprint": "67cbfc8cc976bec495ed9277d29f2fe45814d059f62af3f6c5cb92e7e330aec1",
+    "omitted_patches": [],
+    "pr_number": 412,
+    "proposal": {
+      "additional_modules": [],
+      "modules": [
+        "kernel-plugin"
+      ],
+      "reason": "plugins/kernel/src/customDeviceUtils.h, customAllReduceKernels.h, and ext_topo.h change extension-kernel host/device parameter types (eltsPerBlock, bounds, switch-point) plus kernelLaunchConfig signatures, which is a substantive extension-kernel contract and execution-path update owned by kernel-plugin; the related .cu and plugin.c edits consistently apply that new type contract through plugin-provided AllReduce/AllGather/ReduceScatter launch and eligibility logic."
+    },
+    "run_number": 780
+  },
+  "pending_run_id": 50758758922,
+  "reviewers": {
+    "kernel-plugin": 335730053
+  }
+}
