@@ -1,0 +1,25 @@
+{
+  "classification": {
+    "base_ref": "main",
+    "head_sha": "f83bc925b198c8c568096fac2471113e9fa719d0",
+    "input_fingerprint": "e6ef267b08bb0c3a62946a21dda290b6f8bdce79a7d588a1161fd071130d0631",
+    "omitted_patches": [],
+    "pr_number": 408,
+    "proposal": {
+      "additional_modules": [
+        "enqueue"
+      ],
+      "modules": [
+        "network",
+        "kernels"
+      ],
+      "reason": "- network: Core behavior is NET user-buffer registration and direct NET proxy I/O; `src/transport/net.cc` adds proxy register/deregister handlers (`netProxyRegBuffer`, `netProxyDeregBuffer`), registered-buffer address mapping (`getNetRegBuffer`), and SIMPLE proxy progress changes, while `src/register/net_reg.cc`/`src/register/register.cc` add NET handle lifecycle and deregistration.\n- kernels: Device execution semantics change for registered NET paths in `src/collectives/device/prims_simple_base.h` (netReg send/recv flow, readiness/fence/completion handling) plus SIMPLE chunk-boundary behavior in `src/collectives/device/sendrecv.h` and ring collectives.\n- enqueue: `src/enqueue.cc` introduces plan-time NET registration wiring (`netRegUsed`, P2P net handles, proxy op metadata) and persistent-plan cleanup transfer on failure, an independently substantive runtime-planning change."
+    },
+    "run_number": 771
+  },
+  "pending_run_id": 50747401265,
+  "reviewers": {
+    "kernels": 340404662,
+    "network": 341355176
+  }
+}
