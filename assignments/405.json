@@ -1,0 +1,21 @@
+{
+  "classification": {
+    "base_ref": "main",
+    "head_sha": "df3b55aa428a16e07719d0eb72c71615be5bf54c",
+    "input_fingerprint": "b171d27dc15a65aeb922af33112f7c6aae8a02ddf3a2190c4e0a752f73f2c03c",
+    "omitted_patches": [],
+    "pr_number": 405,
+    "proposal": {
+      "additional_modules": [],
+      "modules": [
+        "ci"
+      ],
+      "reason": ".github/workflows/pccl-daily-full.yml and .github/workflows/source-sanity.yml change the CI NAS root for run-scoped staging/cache/results/cleanup from /wl_nas/devops to /wl_nas/github/comm, which is a workflow execution/storage contract change owned by CI orchestration; .github/xtest/test_workflow_contract.py and test_performance_report.py are supporting CI contract-test updates confirming the new path scope."
+    },
+    "run_number": 769
+  },
+  "pending_run_id": 50746394620,
+  "reviewers": {
+    "ci": 359605308
+  }
+}
