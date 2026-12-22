@@ -167,6 +167,17 @@ class CsvRunnerTests(unittest.TestCase):
         self.assertEqual(rows[0]['status'], 'PASSED')
         self.assertEqual((self.root / 'output-1/plan/suite/case_0/raw.log').read_text().strip(), '0,3')
 
+    def test_pccl_socket_environment_is_forwarded_when_explicitly_selected(self):
+        selected = {'PCCL_SOCKET_FAMILY': 'AF_INET6', 'PCCL_SOCKET_IFNAME': 'bond0'}
+        with mock.patch.dict(os.environ, selected, clear=False):
+            direct = run_cases._with_pccl_socket_environment('mpirun -np 2 true')
+            self.assertIn('mpirun -x PCCL_SOCKET_FAMILY=AF_INET6 -x PCCL_SOCKET_IFNAME=bond0 -np 2', direct)
+            quoted = run_cases._with_pccl_socket_environment("python run_test.py --mpi-options='-np 2'")
+            self.assertIn("--mpi-options='-x PCCL_SOCKET_FAMILY=AF_INET6 -x PCCL_SOCKET_IFNAME=bond0 -np 2'", quoted)
+            existing = run_cases._with_pccl_socket_environment(
+                'mpirun -x PCCL_SOCKET_FAMILY=AF_INET -x PCCL_SOCKET_IFNAME=eth0 -np 2 true')
+            self.assertEqual(existing, 'mpirun -x PCCL_SOCKET_FAMILY=AF_INET -x PCCL_SOCKET_IFNAME=eth0 -np 2 true')
+
     def test_device_environment_preserves_terminal_mpi_options_path_quotes(self):
         for quote in ("'", '"'):
             with self.subTest(quote=quote):
