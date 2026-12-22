@@ -216,6 +216,13 @@ public:
     else return true;
   }
 
+  bool checkCopyStreamExtTable() {
+    return pFuncTable != NULL &&
+           pFuncTable->struct_size >= offsetof(HGeitPccl, hgStreamCreate) + sizeof(pFuncTable->hgStreamCreate) &&
+           pFuncTable->struct_size >= offsetof(HGeitPccl, hgStreamHintChannel) + sizeof(pFuncTable->hgStreamHintChannel) &&
+           pFuncTable->hgStreamCreate != NULL && pFuncTable->hgStreamHintChannel != NULL;
+  }
+
   hggcError_t wrapHggcDeviceGetP2PAttributeMinPath(int* value, int srcDevice, int dstDevice) {
     return hggcDeviceGetP2PAttribute(value, (hggcDeviceP2PAttr)(ppuDevP2PAttrMinPath), srcDevice, dstDevice);
   }
