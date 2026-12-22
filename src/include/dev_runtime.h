@@ -62,6 +62,7 @@ struct ncclDevrState {
   size_t granularity;         // hgMemGetAllocationGranularity
   bool ginEnabled;
   struct ncclDevrMemory* memHead;
+  uint64_t nextRegistryId; // Assigned in collective registration order.
   struct ncclDevrWindowSorted* winSorted;
   int winSortedCapacity, winSortedCount;
   struct ncclDevrTeam* teamHead;

@@ -40,6 +40,7 @@ struct multiSegmentGinInfo {
 // Complete types from src/include/dev_runtime.h
 struct ncclDevrMemory {
   int refCount;
+  uint64_t registryId; // Identifies the same backing registration across ranks.
   struct ncclDevrMemory* next;
   HGmemGenericAllocationHandle* memHandles;
   void* primaryAddr; // What we hope is the VA of this memory's first mapping.
@@ -496,7 +497,8 @@ static ncclResult_t symMemoryObtain(
 
   struct ncclDevrMemory* mem = devr->memHead;
   while (mem != nullptr) {
-    if (mem->primaryAddr == memAddr && mem->size == size && mem->numSegments == numSegments) {
+    if (mem->primaryAddr == memAddr && mem->size == size &&
+        mem->numSegments == numSegments && mem->winFlags == winFlags) {
       // Check if all memHandles that [memAddr, memAddr + size] spans also match
       bool allMatch = true;
       for (int segment = 0; segment < mem->numSegments; segment++) {
@@ -505,18 +507,41 @@ static ncclResult_t symMemoryObtain(
           break;
         }
       }
-      if (allMatch) {
-        for (int segment = 0; segment < mem->numSegments; segment++) {
-          HGCHECKIGNORE(hgMemRelease(memHandles[segment]));
-        }
-        goto leave;
-      }
+      if (allMatch) break;
     }
     mem = mem->next;
   }
 
+  // Reuse only if every rank selected the same registration. A miss vetoes reuse.
+  uint64_t* candidateIds = nullptr;
+  uint64_t registryId;
+  NCCLCHECK(ncclCalloc(&candidateIds, comm->nRanks));
+  candidateIds[comm->rank] = mem != nullptr ? mem->registryId : UINT64_MAX;
+  ret = bootstrapAllGather(comm->bootstrap, candidateIds, sizeof(*candidateIds));
+  if (ret == ncclSuccess && mem != nullptr) {
+    for (int r = 0; r < comm->nRanks; r++) {
+      if (candidateIds[r] != mem->registryId) {
+        mem = nullptr;
+        break;
+      }
+    }
+  }
+  NCCLCHECKIGNORE(ncclFree(candidateIds), ret);
+  if (ret != ncclSuccess) return ret;
+  if (mem != nullptr) {
+    for (int segment = 0; segment < mem->numSegments; segment++) {
+      HGCHECKIGNORE(hgMemRelease(memHandles[segment]));
+    }
+    goto leave;
+  }
+
+  // Consume the ID before any rank can fail during creation.
+  if (devr->nextRegistryId == UINT64_MAX) return ncclInternalError;
+  registryId = devr->nextRegistryId++;
+
   // New memory.
   NCCLCHECKGOTO(ncclCalloc(&mem, 1), ret, fail_mem);
+  mem->registryId = registryId;
   NCCLCHECKGOTO(ncclCalloc(&mem->memHandles, numSegments), ret, fail_mem);
   memcpy(mem->memHandles, memHandles, sizeof(*mem->memHandles) * numSegments);
   mem->primaryAddr = memAddr;
@@ -813,14 +838,22 @@ static ncclResult_t symWindowDestroy(struct pcclComm* comm, struct ncclWindow_vi
   NCCLCHECKGOTO(ncclCommDeregister(comm, winHost->localRegHandle), ret, remove_winSorted);
 
 remove_winSorted:
-  { int i = listFindSortedLub(&ncclDevrWindowSorted::userAddr, devr->winSorted, devr->winSortedCount, reinterpret_cast<uintptr_t>(winHost->userPtr));
-    i -= 1; // least upper bound is just after ours.
-    listRemove(devr->winSorted, &devr->winSortedCount, i);
+  { uintptr_t userAddr = reinterpret_cast<uintptr_t>(winHost->userPtr);
+    int i = listFindSortedLub(&ncclDevrWindowSorted::userAddr, devr->winSorted, devr->winSortedCount, userAddr);
+    // Several windows can share the same start address.
+    i -= 1;
+    while (i >= 0 && devr->winSorted[i].userAddr == userAddr && devr->winSorted[i].win != winHost) i--;
+    if (i >= 0 && devr->winSorted[i].win == winHost) {
+      listRemove(devr->winSorted, &devr->winSortedCount, i);
+    } else {
+      WARN("Window %p not found in sorted window list.", winHost);
+      if (ret == ncclSuccess) ret = ncclInternalError;
+    }
   }
   // Remove the just deallocated window from the table storing the communicator pointer
   {
     std::lock_guard<std::mutex> lock(ncclWindowMapMutex);
-    NCCLCHECKGOTO(ncclIntruAddressMapRemove(&ncclWindowMap, winDev), ret, fail);
+    NCCLCHECKIGNORE(ncclIntruAddressMapRemove(&ncclWindowMap, winDev), ret);
   }
 
   free(winHost);
