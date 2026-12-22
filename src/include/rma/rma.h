@@ -34,6 +34,7 @@ struct ncclRmaState {
   struct ncclRmaCeState rmaCeState;
 };
 
+bool ncclRmaProxyEnabled(struct pcclComm* comm);
 bool ncclRmaInitialized(struct pcclComm* comm);
 
 // Main RMA function declarations

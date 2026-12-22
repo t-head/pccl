@@ -669,12 +669,13 @@ struct pcclComm {
   struct ncclIntruQueue<struct ncclRmaCeInitTask, &ncclRmaCeInitTask::next> rmaCeInitTaskQueue;
 
   bool symmetricSupport;
+  pcclGinConnectionType_t globalGinSupport; // negotiated across all ranks; NONE if no GIN hw
+  bool globalRmaProxySupport;
   bool hostRmaSupport;
 
   struct ncclDevrState devrState;
   struct ncclSymkState symkState;
   struct pcclP2pDmaState p2pDmaState;
-  pcclGinConnectionType_t globalGinSupport; // negotiated across all ranks; NONE if no GIN hw
 
   void* ginContext;       // per-comm GIN plugin instance context
   int ginPluginIndex;     // index into ginPluginLibs[] in plugin/gin.cc

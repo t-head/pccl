@@ -493,6 +493,10 @@ static ncclResult_t commFree(ncclComm_t comm) {
 
   if (hasSharedRes) NCCLCHECK(ncclGinHostFinalize(comm));
 
+  // Tear the RMA proxy down last, after ncclDevrFinalize released the windows it
+  // had registered and after the device GIN path closed its connections.
+  NCCLCHECK(ncclRmaProxyFinalize(comm));
+
   int sharedResRefCount = 0;
   if (comm->sharedRes) {
     sharedResRefCount = ncclAtomicRefCountDecrement(&comm->sharedRes->refCount);

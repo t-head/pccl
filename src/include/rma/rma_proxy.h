@@ -138,6 +138,16 @@ struct ncclRmaProxyState {
   ncclResult_t asyncResult;
 };
 
+// RMA Proxy lifecycle functions
+ncclResult_t ncclRmaProxyConnectOnce(struct pcclComm* comm);
+ncclResult_t ncclRmaProxyFinalize(struct pcclComm* comm);
+
+// Memory registration on the RMA proxy's own GIN communicators.
+ncclResult_t ncclRmaProxyRegister(struct pcclComm* comm, void* address, size_t size,
+                                  void* rmaHostWins[NCCL_GIN_MAX_CONNECTIONS],
+                                  ncclGinWindow_t rmaDevWins[NCCL_GIN_MAX_CONNECTIONS], int winFlags);
+ncclResult_t ncclRmaProxyDeregister(struct pcclComm* comm, void* rmaHostWins[NCCL_GIN_MAX_CONNECTIONS]);
+
 // RMA Proxy context management
 ncclResult_t ncclRmaProxyCreateContext(struct pcclComm* comm, void* collComm, ncclNetProperties_v12_t props,
                                      void** outRmaProxyCtx, ncclNetDeviceHandle_t** outDevHandle);
