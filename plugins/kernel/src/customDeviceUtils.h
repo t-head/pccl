@@ -13,6 +13,9 @@
 #include "pccl/ext_kernel_dispatch.h"
 #include <sys/types.h>
 
+// Keep the four launch arguments separate so the device can use them directly.
+#define EXT_KERNEL_MONITOR_ARGS uint64_t kernelIdx, uint64_t timeoutCycles, uint64_t* timeoutIndex, pcclExtKernelProgress* progress
+
 // ============================================================================
 // Device memory layout — region-based model
 // ============================================================================
@@ -152,6 +155,7 @@ struct extKernelHostParams {
   struct ncclFuncDispatchStrategy *funcStrategy;
   struct ncclDispatchStrategy defaultStrategy;
   ncclFunc_t currentFunc;
+  const pcclExtKernelMonitor* monitor;  // Set only during a monitored launch.
 };
 
 struct extKernelParams {

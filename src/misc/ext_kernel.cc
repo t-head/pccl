@@ -156,6 +156,11 @@ ncclResult_t pcclExtKernelPluginLoad(ncclComm_t comm) {
   extKernelPluginStatus = extKernelPluginLoadSuccess;
 
 exit:
+  if (comm->extKernel) {
+    // Older v1 plugins can still run, but cannot publish completion to RAS.
+    comm->extKernelPluginWorkspace.executeMonitored = reinterpret_cast<pcclExtKernelExecuteMonitored_t>(
+        dlsym(extKernelPluginLib, PCCL_EXT_KERNEL_MONITOR_SYMBOL));
+  }
   pthread_mutex_unlock(&extKernelPluginLock);
   return ncclSuccess;
 
@@ -169,6 +174,7 @@ fail:
 ncclResult_t pcclExtKernelPluginUnload(ncclComm_t comm) {
   pthread_mutex_lock(&extKernelPluginLock);
   comm->extKernel = NULL;
+  comm->extKernelPluginWorkspace.executeMonitored = nullptr;
   if (0 == (--extKernelPluginRefCount) && extKernelPluginLib != NULL) {
     VERBOSE(NCCL_EXT, "Closing extKernel: '%s'", extKernelSymbol->name);
     dlclose(extKernelPluginLib);

@@ -24,7 +24,7 @@
 // instantiated in customAllGatherKernels.cu; declared here so the unified
 // customKernels[] array (customKernels.cu) can reference it.
 template <typename T, int NRANKS, int INPUT_ALIGN, int OUTPUT_ALIGN>
-__global__ void pcclKernel_oneShotAllGatherKernel(struct oneShotDevParams params);
+__global__ void pcclKernel_oneShotAllGatherKernel(struct oneShotDevParams params, EXT_KERNEL_MONITOR_ARGS);
 
 // ---- AllGather kernel function pointer array macros ----
 
@@ -55,7 +55,7 @@ __global__ void pcclKernel_oneShotAllGatherKernel(struct oneShotDevParams params
 // ---- AllGather template instantiation macros ----
 
 #define AG_ONE_SHOT_FUNCS_IMPL_NAME(input_align, output_align, nRanks, dtype) \
-  template __global__ void pcclKernel_oneShotAllGatherKernel<dtype, nRanks, input_align, output_align>(struct oneShotDevParams params);
+  template __global__ void pcclKernel_oneShotAllGatherKernel<dtype, nRanks, input_align, output_align>(struct oneShotDevParams params, EXT_KERNEL_MONITOR_ARGS);
 
 #define AG_ONE_SHOT_FUNCS_IMPL_ALIGN(input_align, output_align, nRanks, dtype) \
   AG_ONE_SHOT_FUNCS_IMPL_NAME(input_align, output_align, nRanks, dtype)

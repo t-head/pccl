@@ -35,9 +35,10 @@ typedef enum {
 //    hostDevIndexLevel1, the kernelIdx the kernel itself wrote when checkAbort
 //    detected a suspected hang.  Sticky; never written = 0 (and Valid=true);
 //    Valid=false means the device read failed.
-//  - devCompletedKernelIdx / devCompletedKernelIdxValid: value of
-//    devIndexLevel1 (stateMonitorLevel==1) or hostDevIndexLevel2 (==2), the
-//    kernelIdx of the most recently completed kernel.  0 with Valid=true means
+//  - devCompletedKernelIdx / devCompletedKernelIdxValid: latest completed
+//    index from the standard kernel counter and, on channel 0, the external
+//    kernel progress slots. External completion records block exit, including
+//    abort, and does not imply collective success. Zero with Valid=true means
 //    no kernel has FINI'd yet on this channel; Valid=false means the read
 //    failed.  Each *Valid flag tracks success of its own read independently.
 struct pcclCommDiagCollector {
@@ -93,6 +94,9 @@ static inline uint64_t safeReadDevU64(uint64_t* devPtr) {
   hggcEit.wrapHggcMemUnlock((HGdeviceptr)devPtr);
   return val;
 }
+
+// Merge standard kernel progress with external grid completions on channel 0.
+hggcError_t readExtKernelProgress(ncclComm_t comm, int channelId, uint64_t* index);
 
 // Device-memory u64 read via MemDump with validity flag (full u64 range is legitimate).
 static inline uint64_t readDevU64(uint64_t* devPtr, bool* outValid) {

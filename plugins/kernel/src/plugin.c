@@ -430,6 +430,14 @@ ncclResult_t pluginExecute(void* params, hggcStream_t stream) {
   return ncclSuccess;
 }
 
+extern "C" pcclResult_t pcclExtKernelExecuteMonitored_v1(void* params, hggcStream_t stream,
+                                                        const pcclExtKernelMonitor* monitor) {
+  auto& hostParams = static_cast<extKernelParams*>(params)->hostParams;
+  hostParams.monitor = monitor;
+  ncclResult_t result = pluginExecute(params, stream);
+  hostParams.monitor = nullptr;
+  return result;
+}
 
 void dumpBarrierToFile(FILE* file, const char* barrierName, uint32_t* hostBarriers, uint32_t* devBarriers, ssize_t flagSize, int nRanks) {
   fprintf(file, "%s Barrier:\n", barrierName);

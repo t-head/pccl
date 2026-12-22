@@ -189,15 +189,15 @@ struct oneShotPushDevParams {
 // explicit instantiations live in customAllReduceKernels.cu; these declarations
 // let the unified customKernels[] array (customKernels.cu) reference them.
 template <typename T, int NRANKS, int INPUT_ALIGN, int OUTPUT_ALIGN>
-__global__ void pcclKernel_oneShotAllReduceKernel(struct oneShotDevParams params);
+__global__ void pcclKernel_oneShotAllReduceKernel(struct oneShotDevParams params, EXT_KERNEL_MONITOR_ARGS);
 template <typename T, int NRANKS, int INPUT_ALIGN, int OUTPUT_ALIGN>
-__global__ void pcclKernel_oneShotLLAllReduceKernel(struct oneShotLLDevParams params);
+__global__ void pcclKernel_oneShotLLAllReduceKernel(struct oneShotLLDevParams params, EXT_KERNEL_MONITOR_ARGS);
 template <typename T, int NRANKS>
-__global__ void pcclKernel_oneShotPushAllReduceKernel(struct oneShotPushDevParams params);
+__global__ void pcclKernel_oneShotPushAllReduceKernel(struct oneShotPushDevParams params, EXT_KERNEL_MONITOR_ARGS);
 template <typename T, int NRANKS, int DOUBLE_BUFFER, int INPUT_ALIGN, int OUTPUT_ALIGN>
-__global__ void pcclKernel_twoShotAllReduceKernel(struct twoShotDevParams params);
+__global__ void pcclKernel_twoShotAllReduceKernel(struct twoShotDevParams params, EXT_KERNEL_MONITOR_ARGS);
 template <typename T, int NRANKS, int INPUT_ALIGN, int OUTPUT_ALIGN>
-__global__ void pcclKernel_twoShotRegAllReduceKernel(struct twoShotRegDevParams params);
+__global__ void pcclKernel_twoShotRegAllReduceKernel(struct twoShotRegDevParams params, EXT_KERNEL_MONITOR_ARGS);
 
 template <typename T>
 pcclResult_t invokeOneOrTwoShotAllReduceKernel(struct extKernelDevParams& devParams, extKernelStrategyType strat, hggcStream_t stream);

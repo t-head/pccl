@@ -191,6 +191,13 @@ ncclResult_t dumpKernelInfoToFile(FILE* file, ncclComm_t comm, KernelInfoMonitor
     return ncclInternalError;
   }
 
+  if (kernelArgs->channelMask == 0) {
+    pcclExtKernelRecord record;
+    memcpy(&record, &kernelInfoMonitor->kernelArgs, sizeof(record));
+    fprintf(file, "extKernel:%s, channelId:0, datatype:%s, count:%zu\n",
+            ncclFuncToString(record.func), ncclDatatypeToString(record.datatype), record.count);
+    return ncclSuccess;
+  }
   fprintf(file, "channelMask:%lx, workStorageType:%d, workMask:%x ", kernelArgs->channelMask, kernelArgs->workStorageType, kernelArgs->workMask);
   fprintf(file, "\n");
 
@@ -211,8 +218,9 @@ ncclResult_t dumpKernelInfoToFile(FILE* file, ncclComm_t comm, KernelInfoMonitor
 static ncclResult_t dumpKernelInfoFifoToFile(ncclComm_t comm, int stateMonitorLevel, FILE* file, int indentLevel) {
   const char* indentStr = getIndentStr(indentLevel);
   fprintf(file, "%sDevKernelArgs: \n", indentStr);
-  uint64_t maxKernelNum = comm->kernelNum > pcclDevKernelArgsFifoDepth() ? pcclDevKernelArgsFifoDepth() : comm->kernelNum;
-  uint64_t startIdx = comm->kernelNum > pcclDevKernelArgsFifoDepth() ? comm->kernelNum - pcclDevKernelArgsFifoDepth() : 0;
+  const uint64_t kernelNum = __atomic_load_n(&comm->kernelNum, __ATOMIC_ACQUIRE);
+  const uint64_t maxKernelNum = std::min<uint64_t>(kernelNum, pcclDevKernelArgsFifoDepth());
+  const uint64_t startIdx = kernelNum - maxKernelNum;
   for (uint64_t i = startIdx; i < startIdx + maxKernelNum; i++) {
     NCCLCHECK(dumpKernelInfoToFile(file, comm, comm->kernelInfoMonitorPtr + i % pcclDevKernelArgsFifoDepth(), i, indentLevel+1));
   }
@@ -312,6 +320,23 @@ ncclResult_t dumpPeerInfoToFile(FILE* file, int peer, struct ncclChannelPeer* ho
   return ncclSuccess;
 }
 
+hggcError_t readExtKernelProgress(ncclComm_t comm, int channelId, uint64_t* index) {
+  // RAS registers the communicator before plugin setup. The initState release publishes the workspace.
+  if (channelId != 0 || __atomic_load_n(&comm->initState, __ATOMIC_ACQUIRE) != ncclSuccess) return hggcSuccess;
+  auto* progress = comm->extKernelPluginWorkspace.progress;
+  if (!progress) return hggcSuccess;
+
+  // Every small grid updates every slot, even when consecutive grid sizes
+  // differ. A stalled block leaves at least one slot at the previous index.
+  pcclExtKernelProgress snapshot = {};
+  hggcError_t err = hggcEitInterface::getInstance().wrapHggcMemDump(&snapshot, (HGdeviceptr)progress, sizeof(snapshot));
+  if (err != hggcSuccess) return err;
+  uint64_t completed = snapshot.completed[0];
+  for (uint64_t seq : snapshot.completed) completed = std::min(completed, seq);
+  *index = std::max(*index, std::max(completed, snapshot.largeGridCompleted));
+  return hggcSuccess;
+}
+
 static ncclResult_t dumpChannelToFile(ncclComm_t comm, int channelId, int nRanks, int stateMonitorLevel, FILE* file, int indentLevel,
                                       pcclCommDiagCollector* collector) {
   struct ncclChannel* channel = comm->channels + channelId;
@@ -319,13 +344,13 @@ static ncclResult_t dumpChannelToFile(ncclComm_t comm, int channelId, int nRanks
   const char* indentStr = getIndentStr(indentLevel);
 
   // TODO: to make the logic simpler, we would dump hostDevIndex after watch dog.
-  fprintf(file, "%schannelKernelIdx:%lu ", indentStr, comm->channelKernelIdx[channelId]);
+  fprintf(file, "%schannelKernelIdx:%lu ", indentStr,
+          __atomic_load_n(&comm->channelKernelIdx[channelId], __ATOMIC_ACQUIRE));
   bool unknown = false;
   // Two distinct kernel indices captured for the collector:
   //   hangReported = hostDevIndexLevel1 (written by primitives.h checkAbort when
   //     the kernel detects it has been spinning; level-agnostic, sticky 0).
-  //   completed    = devIndexLevel1 (level==1) or hostDevIndexLevel2 (level==2),
-  //     written at kernel FINI; ground truth of how many kernels actually ran.
+  //   completed    = latest completed standard or external kernel on this channel.
   // Each has its own `valid` bool so 0 (legitimate "never written") is distinct
   // from a failed device read.
   uint64_t hangReportedIdx = 0; bool hangReportedValid = false;
@@ -344,7 +369,8 @@ static ncclResult_t dumpChannelToFile(ncclComm_t comm, int channelId, int nRanks
       fprintf(file, " unknownTimeoutKernelIndex");
     }
     if (stateMonitorLevel == 1) {
-      if (hggcEit.wrapHggcMemDump(&currentDevIndex, (HGdeviceptr)(channel->devIndexLevel1), sizeof(uint64_t)) == hggcSuccess) {
+      if (hggcEit.wrapHggcMemDump(&currentDevIndex, (HGdeviceptr)(channel->devIndexLevel1), sizeof(uint64_t)) == hggcSuccess &&
+          readExtKernelProgress(comm, channelId, &currentDevIndex) == hggcSuccess) {
         completedIdx = currentDevIndex;
         completedValid = true;
         fprintf(file, " completeKernelIndex:%lu", currentDevIndex);
@@ -355,7 +381,8 @@ static ncclResult_t dumpChannelToFile(ncclComm_t comm, int channelId, int nRanks
         fprintf(file, " completePerKernelBatchCounter:%lu", currentDevIndex);
       }
     } else if (stateMonitorLevel == 2) {
-      if (hggcEit.wrapHggcMemDump(&currentDevIndex, (HGdeviceptr)(channel->hostDevIndexLevel2), sizeof(uint64_t)) == hggcSuccess) {
+      if (hggcEit.wrapHggcMemDump(&currentDevIndex, (HGdeviceptr)(channel->hostDevIndexLevel2), sizeof(uint64_t)) == hggcSuccess &&
+          readExtKernelProgress(comm, channelId, &currentDevIndex) == hggcSuccess) {
         completedIdx = currentDevIndex;
         completedValid = true;
         fprintf(file, " completeCount:%lu", currentDevIndex);
@@ -427,7 +454,7 @@ static ncclResult_t dumpRoughComm(ncclComm_t comm, char* commDumpRoughFile, pccl
 
   if (collector && collector->initRankDiagHeader) collector->initRankDiagHeader(collector->ctx, comm);
 
-  fprintf(roughDumpFile, "%stotalKernelNum:%lu ", indentStr, comm->kernelNum);
+  fprintf(roughDumpFile, "%stotalKernelNum:%lu ", indentStr, __atomic_load_n(&comm->kernelNum, __ATOMIC_ACQUIRE));
   // Match on-demand runtime sampling: P2P may initialize
   // channels beyond comm->nChannels (ncclTopoComputeP2pChannels), so dump
   // every initialized channel instead of only the coll ones.
