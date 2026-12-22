@@ -12,6 +12,7 @@
 #include "pccl_internal.h"
 #include "pccl_common.h"
 #include "rma/rma_ce.h"
+#include "rma/rma_proxy.h"
 
 struct ncclKernelPlan;
 
@@ -29,6 +30,7 @@ struct ncclRmaArgs{
 };
 
 struct ncclRmaState {
+  struct ncclRmaProxyState rmaProxyState;
   struct ncclRmaCeState rmaCeState;
 };
 

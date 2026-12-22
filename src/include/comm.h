@@ -437,6 +437,8 @@ struct pcclComm {
   ncclConn_t maxConnType;
   bool peerInfoValid;
 
+  void* rmaGinContext;
+  int rmaPluginIndex;
   void* bootstrap;
   bool isGrow;
   // Bitmasks for ncclTransportP2pSetup
