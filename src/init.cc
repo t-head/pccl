@@ -317,6 +317,7 @@ ncclResult_t buildConnectionForExtKernelPlugin(ncclComm_t comm) {
           err = hggcGetLastError();  // should do nothing
         } else if (err != hggcSuccess) {
           WARN("failed to enable peer access between rank %d-%d with error %s. Ignore Ext Kernel.", rank, peer,hggcGetErrorString(err));
+          hggcGetLastError();
           goto fail;
         }
         // hgMem API support
