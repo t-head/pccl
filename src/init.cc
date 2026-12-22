@@ -2449,6 +2449,7 @@ static ncclResult_t ncclCommInitRankDev(ncclComm_t* newcomm, int nranks, int nId
   }
 
   NCCLCHECKGOTO(ncclCalloc(&comm, 1), res, fail);
+  comm->ginPluginIndex = comm->rmaPluginIndex = -1;
   for (int c = 0; c < MAXCHANNELS; c++) comm->channels[c].id = -1;
   NCCLCHECKGOTO(ncclCalloc(&comm->abortFlag, 1), res, fail);
   NCCLCHECKGOTO(ncclHggcHostCalloc((uint32_t**)&comm->abortFlagDev, 1, &(comm->pinnedMemUsed)), res, fail);
@@ -3086,6 +3087,7 @@ static ncclResult_t ncclCommInitChildComm(ncclComm_t comm, ncclComm_t* newcomm, 
     INFO(NCCL_INIT, "Rank %d has color with PCCL_SPLIT_NOCOLOR, not creating a new communicator", comm->rank);
   } else {
     NCCLCHECKGOTO(ncclCalloc(&childComm, 1), res, fail);
+    childComm->ginPluginIndex = childComm->rmaPluginIndex = -1;
     for (int c = 0; c < MAXCHANNELS; c++) childComm->channels[c].id = -1;
 
     // Set the shareResource field, this is used throughout the init and must be reset every time.
