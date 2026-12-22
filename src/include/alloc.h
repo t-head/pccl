@@ -18,6 +18,7 @@
 #include <hggc.h>
 #include "cudawrap.h"
 #include "mem_manager.h"
+#include "shm.h"
 
 #include "assert.h"
 #include <unistd.h>
@@ -122,13 +123,12 @@ enum {
   MEM_U2MM = 1,         // u2mm mem alloc & free mode.
   MEM_ALIGN_2M = 2,     // u2mm host mem alloc for old rund arch
   MEM_U2MM_DIRECT = 3,  // direct alloc u2mm cuda mem
-  MEM_LEGACY = 4        // runtime device allocation; caller initializes memory
+  MEM_LEGACY = 4,       // runtime device allocation; caller initializes memory
+  MEM_NUMA = 5          // registered host mapping with a preferred NUMA node
 };
 
-// use allocFlag to check if we need other memory allocation method like u2mm alloc
 template <typename T>
-static ncclResult_t ncclHggcHostCallocU2mmDebug(T** ptr, size_t nelem, uint64_t* pPinnedMemUsed, int memMode,
-                                             int dev, ncclNet_t* net, const char *filefunc, int line) {
+static ncclResult_t ncclHggcHostAllocU2mm(T** ptr, size_t nelem, int memMode, int dev, ncclNet_t* net) {
   ncclResult_t result = ncclSuccess;
   hggcStreamCaptureMode mode = hggcStreamCaptureModeRelaxed;
   HGGCCHECK(hggcThreadExchangeStreamCaptureMode(&mode));
@@ -165,20 +165,36 @@ static ncclResult_t ncclHggcHostCallocU2mmDebug(T** ptr, size_t nelem, uint64_t*
     VERBOSE(NCCL_ALLOC, "hggcHostAlloc(ptr=%p)", *ptr);
     HGGCCHECKGOTO(hggcHostAlloc(ptr, nelem*sizeof(T), hggcHostAllocMapped), result, finish);
     memset(*ptr, 0, nelem*sizeof(T));
-    VERBOSE(NCCL_ALLOC, "%s:%d Hggc Host Alloc Size %ld pointer %p", filefunc, line, nelem*ncclSizeOfT<T>(), *ptr);
   }
 
 finish:
   HGGCCHECK(hggcThreadExchangeStreamCaptureMode(&mode));
-  if (result == ncclSuccess && pPinnedMemUsed) *pPinnedMemUsed += nelem * sizeof(T);
   return result;
 }
 
-#define ncclHggcHostCallocU2mm(...) ncclHggcHostCallocU2mmDebug(__VA_ARGS__, __FILENAME__, __LINE__)
+template <typename T>
+static ncclResult_t ncclHggcHostCallocU2mmDebug(const char* filefunc, int line, T** ptr, size_t nelem,
+                                               uint64_t* pPinnedMemUsed, int memMode, int dev, ncclNet_t* net,
+                                               T** devPtr = nullptr, int numaId = -1) {
+  size_t size = nelem*ncclSizeOfT<T>();
+  if (memMode == MEM_NUMA) {
+    NCCLCHECK(ncclShmOpen(NULL, size, (void**)ptr, (void**)devPtr, 1, numaId));
+  } else {
+    NCCLCHECK(ncclHggcHostAllocU2mm(ptr, nelem, memMode, dev, net));
+    if (devPtr) *devPtr = *ptr;
+  }
+  if (memMode == MEM_NORMAL || memMode == MEM_NUMA) {
+    VERBOSE(NCCL_ALLOC, "%s:%d Hggc Host Alloc Size %zu pointer %p", filefunc, line, size, *ptr);
+  }
+  if (pPinnedMemUsed) *pPinnedMemUsed += size;
+  return ncclSuccess;
+}
+
+#define ncclHggcHostCallocU2mm(...) ncclHggcHostCallocU2mmDebug(__FILENAME__, __LINE__, __VA_ARGS__)
 
 template <typename T>
 static ncclResult_t ncclHggcHostCallocDebug(T** ptr, size_t nelem, uint64_t* pPinnedMemUsed, const char *filefunc, int line) {
-  return ncclHggcHostCallocU2mmDebug(ptr, nelem, pPinnedMemUsed, MEM_NORMAL, 0, nullptr, filefunc, line);
+  return ncclHggcHostCallocU2mmDebug(filefunc, line, ptr, nelem, pPinnedMemUsed, MEM_NORMAL, 0, nullptr);
 }
 
 #define ncclHggcHostCalloc(...) ncclHggcHostCallocDebug(__VA_ARGS__, __FILENAME__, __LINE__)
@@ -413,11 +429,12 @@ finish:
 #define ncclHggcCallocAsync(...) ncclHggcCallocAsyncDebug(__FILENAME__, __LINE__, __VA_ARGS__)
 
 
-static ncclResult_t ncclHggcHostFree(void* ptr, int memMode=MEM_NORMAL) {
+static ncclResult_t ncclHggcHostFree(void* ptr, int memMode=MEM_NORMAL, void* devPtr=NULL, int size=0) {
   ncclResult_t result = ncclSuccess;
   if (ptr == NULL) return result;
   hggcStreamCaptureMode mode = hggcStreamCaptureModeRelaxed;
   VERBOSE(NCCL_ALLOC, "Hggc Host Free pointer %p", ptr);
+  if (memMode == MEM_NUMA) return ncclShmClose(ptr, devPtr, size);
   HGGCCHECK(hggcThreadExchangeStreamCaptureMode(&mode));
 
   if (memMode == MEM_U2MM_DIRECT) {

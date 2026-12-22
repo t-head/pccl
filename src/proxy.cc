@@ -8,6 +8,7 @@
 
 #include "comm.h"
 #include "info.h"
+#include "net.h"
 #include "collectives.h"
 #include "socket.h"
 #include "shm.h"
@@ -1045,6 +1046,7 @@ out:
 
 void* ncclProxyProgress(void *proxyState_) {
   struct ncclProxyState* proxyState = (struct ncclProxyState*)proxyState_;
+  pcclNetAbortScope abortScope(proxyState->abortFlag);
   struct ncclProxyProgressState* state = &proxyState->progressState;
   state->nextOps = -1;
   const int sig = ncclParamProxyDumpSignal();
@@ -1883,12 +1885,16 @@ enum {
 
 void* ncclProxyService(void* _args) {
   struct ncclProxyState* proxyState =  (struct ncclProxyState*) _args;
+  pcclNetAbortScope abortScope(proxyState->abortFlag);
   if (setProxyThreadContext(proxyState)) {
     INFO(NCCL_INIT, "[Proxy Progress] Set HGGC context on device %d", proxyState->hggcDev);
   } else if (hggcSetDevice(proxyState->hggcDev) != hggcSuccess) {
     WARN("[Proxy Service] Failed to set HGGC device %d", proxyState->hggcDev);
   }
-  if (CPU_COUNT(&proxyState->ownerComm->cpuAffinity)) sched_setaffinity(0, sizeof(cpu_set_t), &proxyState->ownerComm->cpuAffinity);
+  if (CPU_COUNT(&proxyState->ownerComm->cpuAffinity) &&
+      sched_setaffinity(0, sizeof(cpu_set_t), &proxyState->ownerComm->cpuAffinity) != 0) {
+    proxyState->numaId = -1;
+  }
 
   // Prepare poll descriptor
   struct ncclProxyConnectionPool connectionPool;
@@ -2178,6 +2184,7 @@ ncclResult_t ncclProxyCreate(ncclComm_t comm) {
     proxyState->tpnRanks = comm->nRanks;
     proxyState->tpLocalnRanks = comm->localRanks;
     proxyState->hggcDev = comm->hggcDev;
+    proxyState->numaId = comm->numaId;
     proxyState->abortFlag = comm->abortFlag;
     proxyState->p2pnChannels = comm->p2pnChannels;
     proxyState->nChannels = comm->nChannels;

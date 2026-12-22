@@ -1103,6 +1103,7 @@ ncclResult_t ncclDevrCommCreateInternal(
   struct ncclTeam world = ncclTeamWorld(comm);
   struct ncclTeam lsa = ncclTeamInnerFactor(world, devr->lsaSize);
   bool ginActivated = false;
+  struct pcclGinStateDevComm* ginDevComm = nullptr;
   struct ncclDevrTeam* tmLsa;
   size_t bufSizeTotal;
   int nGinContexts = reqs->ginContextCount;
@@ -1235,10 +1236,10 @@ ncclResult_t ncclDevrCommCreateInternal(
   if (devr->ginEnabled) {
     reqs->ginSignalCount = ginSignalTotal;
     reqs->ginCounterCount = ginCounterTotal;
-    NCCLCHECK(ncclGinDevCommSetup(comm, reqs, outDevComm));
+    NCCLCHECK(ncclGinDevCommSetup(comm, reqs, outDevComm, &ginDevComm));
   }
 
-  HGGCCHECKGOTO(hggcStreamCreateWithFlags(&stream, hggcStreamNonBlocking), ret, fail);
+  HGGCCHECKGOTO(hggcStreamCreateWithFlags(&stream, hggcStreamNonBlocking), ret, fail_gin);
 
   if (ginActivated) {
     // Now update the GIN handles in all existing windows. Registration of memories happened above.
@@ -1305,17 +1306,21 @@ ncclResult_t ncclDevrCommCreateInternal(
   NCCLCHECKGOTO(bootstrapBarrier(comm->bootstrap, comm->rank, comm->nRanks, 0xbeef), ret, fail_stream_mem_win);
   HGGCCHECKGOTO(hggcStreamDestroy(stream), ret, fail_stream_mem_win);
 
+  // Shared communicators can query GIN contexts as soon as they are published.
+  if (ginDevComm) pcclGinDevCommPublish(comm, ginDevComm);
   //ncclDevCommDump(outDevComm);
   return ret;
 
 fail_stream_mem_win:
-  symWindowDestroy(comm, win->vidmem, stream);
+  if (win) symWindowDestroy(comm, win->vidmem, stream);
   hggcStreamSynchronize(stream);
 fail_stream_mem:
   if (memHandle != 0x0) { HGCHECKIGNORE(hgMemRelease(memHandle)); }
   symMemoryDropRef(comm, mem);
 fail_stream:
   hggcStreamDestroy(stream);
+fail_gin:
+  if (ginDevComm) NCCLCHECKIGNORE(pcclGinDevCommDestroy(comm, ginDevComm), ret);
 fail:
   return ret;
 }

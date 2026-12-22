@@ -53,7 +53,7 @@ ncclResult_t ncclTopoGetLocalRank(ncclComm_t comm, int rank, int* localRank);
 ncclResult_t ncclGetUserP2pLevel(int* level);
 
 // Find CPU affinity
-ncclResult_t ncclTopoGetCpuAffinity(struct ncclTopoSystem* system, int rank, cpu_set_t* affinity);
+ncclResult_t ncclTopoGetCpuAffinity(struct ncclTopoSystem* system, int rank, cpu_set_t* affinity, int* numaId);
 
 #define NCCL_TOPO_CPU_ARCH_X86 1
 #define NCCL_TOPO_CPU_ARCH_POWER 2

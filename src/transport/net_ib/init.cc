@@ -127,16 +127,21 @@ ncclResult_t ncclIbGetBondingIf(struct ibv_device** devices, char* ncclIbBondIfN
         continue;
       }
       FILE * slavesfile = fopen(slaves_p, "r");
+      if (slavesfile == NULL) continue;
       while ((_read = getline(&_line, &_length, slavesfile)) != -1) {
         if (_line[_read-1] == '\n') _line[_read-1] = '\0';
-        char *contents = strtok(_line, " ");
-        while(contents != NULL) {
+        for (char *contents = strtok(_line, " "); contents != NULL; contents = strtok(NULL, " ")) {
           snprintf(netResPath, PATH_MAX, "/sys/class/net/%s/device/resource", contents);
           char *net_p = realpath(netResPath, realPath);
           if (net_p != NULL) {
-            bool sameRes = true;
             FILE * devfile = fopen(devResPath, "r");
+            if (devfile == NULL) continue;
             FILE * netfile = fopen(netResPath, "r");
+            if (netfile == NULL) {
+              fclose(devfile);
+              continue;
+            }
+            bool sameRes = true;
             int ch1, ch2;
             while ((ch1 = fgetc(devfile)) != EOF && (ch2 = fgetc(netfile)) != EOF) {
               if (ch1 != ch2) {
@@ -151,7 +156,6 @@ ncclResult_t ncclIbGetBondingIf(struct ibv_device** devices, char* ncclIbBondIfN
               strcpy(ncclIbBondIfName+d*(MAX_IF_NAME_SIZE+1), bondingMasters+n*(MAX_IF_NAME_SIZE+1));
             }
           }
-          contents = strtok(NULL, " ");
         }
       }
       fclose(slavesfile);
@@ -305,7 +309,7 @@ ncclResult_t ncclIbInit(ncclDebugLogger_t logFunction) {
         res = ncclInternalError;
         goto exit;
       }
-      if (nIbDevs > 0 && pcclParamIbDisableAccBondingPort() == 0) {
+      if (nIbDevs > 0) {
         if (ncclCalloc(&ncclIbBondIfName, nIbDevs*(MAX_IF_NAME_SIZE+1)) != ncclSuccess
             || ncclIbGetBondingIf(devices, ncclIbBondIfName, nIbDevs) != ncclSuccess) {
           WARN("NET/IB : Unable to get bonding ifs");

@@ -278,7 +278,7 @@ ncclResult_t ncclGinIbConnect(void* ctx, void* handles[], int nranks, int rank,
     if (cComm->sendComm == NULL) {
       // Connect owns cleanup on failure; cancel only a successful pending call.
       pendingHandle = NULL;
-      NCCLCHECKGOTO(ncclNetIb.connect(lComm->dev, handles[next], &cComm->sendComm), ret, fail);
+      NCCLCHECKGOTO(pcclIbConnectForGin(lComm->dev, handles[next], &cComm->sendComm), ret, fail);
       if (cComm->sendComm == NULL) pendingHandle = handles[next];
     }
     if (cComm->recvComm == NULL) {
@@ -521,9 +521,8 @@ ncclResult_t ncclGinIbProxyCreateContext(void* collComm, ncclGinConfig_v13_t* co
       do {
         if (gc->fullSendComm[connectPeer] == NULL) {
           pendingHandle = NULL;
-          NCCLCHECKGOTO(ncclNetIb.connect(cComm->dev,
-                                          handles + NCCL_NET_HANDLE_MAXSIZE * connectPeer,
-                                          &gc->fullSendComm[connectPeer]),
+          NCCLCHECKGOTO(pcclIbConnectForGin(cComm->dev, handles + NCCL_NET_HANDLE_MAXSIZE * connectPeer,
+                                            &gc->fullSendComm[connectPeer]),
                         ret, end);
           if (gc->fullSendComm[connectPeer] == NULL)
             pendingHandle = handles + NCCL_NET_HANDLE_MAXSIZE * connectPeer;

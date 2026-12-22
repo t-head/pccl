@@ -8,6 +8,8 @@
 
 #include <sys/types.h>
 #include <sys/mman.h>
+#include <sys/syscall.h>
+#include <linux/mempolicy.h>
 #include <sys/stat.h>
 #include <fcntl.h>
 #include <errno.h>
@@ -182,8 +184,8 @@ ncclResult_t ncclShmUnlink(ncclShmHandle_t handle) {
   return ret;
 }
 
-static ncclResult_t ncclShmSetup(char* shmPath, const int shmSize, int* fd, void** ptr, int create) {
-  if (create) {
+static ncclResult_t ncclShmSetup(char* shmPath, const int shmSize, int* fd, void** ptr, int create, int numaId) {
+  if (create && shmPath) {
     if (shmPath[0] == '\0') {
       sprintf(shmPath, "/dev/shm/pccl-XXXXXX");
       *fd = mkstemp(shmPath);
@@ -194,6 +196,29 @@ static ncclResult_t ncclShmSetup(char* shmPath, const int shmSize, int* fd, void
       ERROR("Error: failed to extend %s to %d bytes", shmPath, shmSize);
       return ncclSystemError;
     }
+  } else if (!create) {
+    SYSCHECKVAL(open(shmPath, O_RDWR, S_IRUSR | S_IWUSR), "open", *fd);
+  }
+  int flags = shmPath ? MAP_SHARED : MAP_PRIVATE | MAP_ANONYMOUS;
+  *ptr = (char*)mmap(NULL, shmSize, PROT_READ|PROT_WRITE, flags, *fd, 0);
+  if (*ptr == MAP_FAILED) {
+    ERROR("Could not map %s, size %d : %s", shmPath ? shmPath : "host buffer", shmSize, strerror(errno));
+    return ncclSystemError;
+  }
+  if (create && numaId >= 0) {
+    // tmpfs allocates pages during fallocate, so bind the mapping first.
+    const int bits = sizeof(unsigned long)*8;
+    const size_t nWords = numaId/bits+1;
+    unsigned long* mask = NULL;
+    if (ncclCalloc(&mask, nWords) == ncclSuccess) {
+      mask[numaId/bits] = 1UL << (numaId%bits);
+      if (syscall(SYS_mbind, *ptr, shmSize, MPOL_PREFERRED, mask, nWords*bits+1, 0) != 0) {
+        INFO(NCCL_ALLOC, "Could not bind host buffer to NUMA node %d : %s", numaId, strerror(errno));
+      }
+      NCCLCHECK(ncclFree(mask));
+    }
+  }
+  if (create && shmPath) {
     // Reserve the backing pages now: ftruncate only sets the logical size, and
     // running out of tmpfs space would otherwise surface as a SIGBUS on first
     // touch instead of a clean error here. posix_fallocate returns the error
@@ -204,44 +229,62 @@ static ncclResult_t ncclShmSetup(char* shmPath, const int shmSize, int* fd, void
             err == ENOSPC ? " (out of space, check the size of /dev/shm)" : "");
       return ncclSystemError;
     }
-  } else {
-    SYSCHECKVAL(open(shmPath, O_RDWR, S_IRUSR | S_IWUSR), "open", *fd);
   }
-  *ptr = (char*)mmap(NULL, shmSize, PROT_READ|PROT_WRITE, MAP_SHARED, *fd, 0);
-  if (*ptr == MAP_FAILED) {
-    ERROR("Could not map %s, size %d : %s", shmPath, shmSize, strerror(errno));
-    return ncclSystemError;
+  if (*fd != -1) {
+    close(*fd);
+    *fd = -1;
   }
-  close(*fd);
-  *fd = -1;
   if (create) memset(*ptr, 0, shmSize);
   return ncclSuccess;
 }
 
-ncclResult_t ncclShmOpen(char* shmPath, const int shmSize, void** shmPtr, void** devShmPtr, int create) {
+static ncclResult_t ncclShmUnmap(void* ptr, int shmSize, bool registered) {
+  if (registered) {
+    hggcStreamCaptureMode mode = hggcStreamCaptureModeRelaxed;
+    HGGCCHECK(hggcThreadExchangeStreamCaptureMode(&mode));
+    hggcError_t unregisterErr = hggcHostUnregister(ptr);
+    HGGCCHECK(hggcThreadExchangeStreamCaptureMode(&mode));
+    HGGCCHECK(unregisterErr);
+  }
+  if (ptr && munmap(ptr, shmSize) != 0) {
+    ERROR("munmap of shared memory failed");
+    return ncclSystemError;
+  }
+  return ncclSuccess;
+}
+
+ncclResult_t ncclShmOpen(char* shmPath, const int shmSize, void** shmPtr, void** devShmPtr, int create, int numaId) {
   int fd = -1;
   void* ptr = MAP_FAILED;
   ncclResult_t res = ncclSuccess;
+  hggcStreamCaptureMode mode = hggcStreamCaptureModeRelaxed;
+  bool registered = false;
 
-  NCCLCHECKGOTO(ncclShmSetup(shmPath, shmSize, &fd, &ptr, create), res, sysError);
+  NCCLCHECKGOTO(ncclShmSetup(shmPath, shmSize, &fd, &ptr, create, numaId), res, sysError);
   if (devShmPtr) {
-    hggcStreamCaptureMode mode = hggcStreamCaptureModeRelaxed;
+    unsigned int flags = hggcHostRegisterMapped;
+    // With PXN, the sender may use a host buffer registered in another PPU's context.
+    if (shmPath == NULL) flags |= hggcHostRegisterPortable;
     HGGCCHECKGOTO(hggcThreadExchangeStreamCaptureMode(&mode), res, cudaError);
-    HGGCCHECKGOTO(hggcHostRegister(ptr, shmSize, hggcHostRegisterMapped), res, cudaError);
-    HGGCCHECKGOTO(hggcHostGetDevicePointer(devShmPtr, ptr, 0), res, cudaError);
+    HGGCCHECKGOTO(hggcHostRegister(ptr, shmSize, flags), res, restore);
+    registered = true;
+    HGGCCHECKGOTO(hggcHostGetDevicePointer(devShmPtr, ptr, 0), res, restore);
     HGGCCHECKGOTO(hggcThreadExchangeStreamCaptureMode(&mode), res, cudaError);
   }
 
   *shmPtr = ptr;
   return ncclSuccess;
 sysError:
-  ERROR("Error while %s shared memory segment %s (size %d)", create ? "creating" : "attaching to", shmPath, shmSize);
+  ERROR("Error while %s %s (size %d)", create ? "creating" : "attaching to", shmPath ? shmPath : "host buffer", shmSize);
+  goto cudaError;
+restore:
+  HGGCCHECKIGNORE(hggcThreadExchangeStreamCaptureMode(&mode));
 cudaError:
   if (fd != -1) close(fd);
   // The file was created via open/mkstemp with a full path, so it must be
   // removed with unlink(); shm_unlink() expects a "/name" and would fail here.
-  if (create) unlink(shmPath);
-  if (ptr != MAP_FAILED) munmap(ptr, shmSize);
+  if (create && shmPath) unlink(shmPath);
+  if (ptr != MAP_FAILED) NCCLCHECKIGNORE(ncclShmUnmap(ptr, shmSize, registered), res);
   *shmPtr = NULL;
   return res;
 }
@@ -257,10 +300,5 @@ ncclResult_t ncclShmUnlink(const char* shmPath) {
 }
 
 ncclResult_t ncclShmClose(void* shmPtr, void* devShmPtr, const int shmSize) {
-  if (devShmPtr) HGGCCHECK(hggcHostUnregister(shmPtr));
-  if (shmPtr && munmap(shmPtr, shmSize) != 0) {
-    ERROR("munmap of shared memory failed");
-    return ncclSystemError;
-  }
-  return ncclSuccess;
+  return ncclShmUnmap(shmPtr, shmSize, devShmPtr != NULL);
 }

@@ -61,7 +61,10 @@ ncclResult_t getGlobalRailedGinType(struct pcclComm* comm, ncclGinType_t* ginTyp
 
 ncclResult_t ncclGinConnectOnce(struct pcclComm* comm);
 ncclResult_t ncclGinHostFinalize(struct pcclComm* comm);
-ncclResult_t ncclGinDevCommSetup(struct pcclComm* comm, struct ncclDevCommRequirements const* reqs, struct ncclDevComm* devComm);
+ncclResult_t ncclGinDevCommSetup(struct pcclComm* comm, struct ncclDevCommRequirements const* reqs,
+    struct ncclDevComm* devComm, struct pcclGinStateDevComm** out);
+void pcclGinDevCommPublish(struct pcclComm* comm, struct pcclGinStateDevComm* dc);
+ncclResult_t pcclGinDevCommDestroy(struct pcclComm* comm, struct pcclGinStateDevComm* dc);
 ncclResult_t ncclGinDevCommFree(struct pcclComm* comm, struct ncclDevComm const* devComm);
 ncclResult_t ncclGinRegister(struct pcclComm* comm, void* address, size_t size,
                              void* ginHostWins[NCCL_GIN_MAX_CONNECTIONS],

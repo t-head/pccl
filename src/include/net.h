@@ -20,6 +20,20 @@ extern int nccl_use_u2mm_dev;
 extern int nccl_eic_gpu_offset;
 typedef char ncclNetHandle_t[NCCL_NET_HANDLE_MAXSIZE];
 
+// Network callbacks have no abort argument. Keep the caller's flag for the duration of the call.
+class pcclNetAbortScope {
+ public:
+  explicit pcclNetAbortScope(volatile uint32_t* flag) : saved(abortFlag) { abortFlag = flag; }
+  ~pcclNetAbortScope() { abortFlag = saved; }
+  static bool checkAbort() {
+    return abortFlag && __atomic_load_n(abortFlag, __ATOMIC_ACQUIRE);
+  }
+
+ private:
+  static thread_local volatile uint32_t* abortFlag;
+  volatile uint32_t* saved;
+};
+
 ncclResult_t ncclNetInit(ncclComm_t comm);
 ncclResult_t ncclNetFinalize(ncclComm_t comm);
 int ncclNetVersion(ncclComm_t comm);

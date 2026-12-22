@@ -1067,7 +1067,7 @@ ncclResult_t ncclTopoCpuType(struct ncclTopoSystem* system, int* arch, int* vend
 
 NCCL_PARAM(IgnoreCpuAffinity, "IGNORE_CPU_AFFINITY", 0);
 
-ncclResult_t ncclTopoGetCpuAffinity(struct ncclTopoSystem* system, int rank, cpu_set_t* affinity) {
+ncclResult_t ncclTopoGetCpuAffinity(struct ncclTopoSystem* system, int rank, cpu_set_t* affinity, int* numaId) {
   struct ncclTopoNode* cpu = NULL, *gpu = NULL;
   for (int g=0; g<system->nodes[GPU].count; g++) {
     if (system->nodes[GPU].nodes[g].gpu.rank == rank) {
@@ -1121,6 +1121,7 @@ ncclResult_t ncclTopoGetCpuAffinity(struct ncclTopoSystem* system, int rank, cpu
     CPU_AND(&finalMask, &mask, &cpuMask);
 
   memcpy(affinity, &finalMask, sizeof(cpu_set_t));
+  *numaId = CPU_COUNT(&finalMask) ? (int)NCCL_TOPO_ID_LOCAL_ID(cpu->id) : -1;
 
   // If there is a non empty set, use it to set affinity
   if (CPU_COUNT(&finalMask)) {

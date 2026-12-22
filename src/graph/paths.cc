@@ -578,6 +578,7 @@ ncclResult_t ncclTopoGetIntermediateRank(struct ncclTopoSystem* system, int rank
 }
 
 NCCL_PARAM(PxnDisable, "PXN_DISABLE", 0);
+PCCL_PARAM(PxnAffinityMode, "PXN_AFFINITY_MODE", 3);
 
 // Net v4 plugins don't have non-blocking connect/accept. We can't therefore use
 // remote proxies without risking deadlocks
@@ -678,11 +679,13 @@ ncclResult_t ncclTopoComputePaths(struct ncclTopoSystem* system, ncclComm_t comm
   // Otherwise a PHBH relay can be rejected using its unadjusted PHB/SYS path.
   NCCLCHECK(ncclTopoAdjustSystem(system));
 
+  const int64_t pxnAffinityMode = pcclParamPxnAffinityMode();
   for (int n=0; n<system->nodes[NET].count; n++) {
     struct ncclTopoNode* netNode = system->nodes[NET].nodes+n;
     for (int g=0; g<system->nodes[GPU].count; g++) {
       // Check whether we can access the NIC through another NVLink-connected GPU (PXN)
       struct ncclTopoNode* gpu = system->nodes[GPU].nodes+g;
+      const bool affinityNet = gpu->gpu.netAffinity == netNode->id;
       // Prefer native NIC attachment anywhere on this host, including g.
       bool allowPhbh = true;
       for (int p=0; p<system->nodes[GPU].count; p++) {
@@ -695,6 +698,7 @@ ncclResult_t ncclTopoComputePaths(struct ncclTopoSystem* system, ncclComm_t comm
       }
       // Keep PHBH fallback endpoints direct so relays cannot route through each other.
       if (ncclPxnDisable(comm) != 1 && gpu->paths[NET][n].type > PATH_PXB &&
+          !(affinityNet && pxnAffinityMode == 2) &&
           !(allowPhbh && gpu->paths[NET][n].type == PATH_PHBH)) {
         int pxnGpu = -1;
         int nHops = INT_MAX;
@@ -706,6 +710,9 @@ ncclResult_t ncclTopoComputePaths(struct ncclTopoSystem* system, ncclComm_t comm
           const bool canProxyNet = peerNetType <= PATH_PXB || (allowPhbh && peerNetType == PATH_PHBH);
           if (p == g || NCCL_TOPO_ID_SYSTEM_ID(peerNode->id) != NCCL_TOPO_ID_SYSTEM_ID(gpu->id)
               || !canProxyNet || peerNode->paths[GPU][g].type > PATH_NVB) continue;
+
+          if (affinityNet && pxnAffinityMode != 1 &&
+              std::min(gpu->paths[GPU][p].width, peerNode->paths[NET][n].width) <= gpu->paths[NET][n].width) continue;
 
           // To ensure proper balancing, use only a local GPU which advertised that NIC as its preferred one.
           int64_t netId;

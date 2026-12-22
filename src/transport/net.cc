@@ -335,9 +335,9 @@ static ncclResult_t netCreateU2mmShm(struct connectMapMem* mem, int netDev, nccl
   return ncclSuccess;
 }
 
-static ncclResult_t netCreateShm(struct connectMapMem* mem) {
+static ncclResult_t netCreateShm(struct connectMapMem* mem, int numaId) {
   mem->shmPath[0] = '\0'; // Let ncclShmOpen create a tmp file
-  NCCLCHECK(ncclShmOpen(mem->shmPath, mem->size, (void**)&mem->cpuPtr, NULL, 1));
+  NCCLCHECK(ncclShmOpen(mem->shmPath, mem->size, (void**)&mem->cpuPtr, NULL, 1, numaId));
   return ncclSuccess;
 }
 
@@ -808,18 +808,19 @@ static ncclResult_t sendProxyConnect(struct ncclProxyConnection* connection, str
       map->mems[NCCL_NET_MAP_DEVMEM].cpuPtr = map->mems[NCCL_NET_MAP_DEVMEM].gpuPtr;
     }
   }
+  struct connectMapMem* hostMem = map->mems+NCCL_NET_MAP_HOSTMEM;
+  int numaId = resources->buffSizes[NCCL_PROTO_LL] ? proxyState->numaId : -1;
   if (map->sameProcess) {
-    NCCLCHECK(ncclHggcHostCallocU2mm(&map->mems[NCCL_NET_MAP_HOSTMEM].cpuPtr,
-                                      map->mems[NCCL_NET_MAP_HOSTMEM].size,
-                                      proxyState->pPinnedMemUsed,
-                                      proxyState->useU2mmHost,
-                                      resources->netDev, proxyState->ncclNet));
-    map->mems[NCCL_NET_MAP_HOSTMEM].gpuPtr = map->mems[NCCL_NET_MAP_HOSTMEM].cpuPtr;
+    // Keep the LL buffer local to the proxy polling its flags.
+    if (resources->buffSizes[NCCL_PROTO_LL] && map->useU2mmHost == MEM_NORMAL) map->useU2mmHost = MEM_NUMA;
+    NCCLCHECK(ncclHggcHostCallocU2mm(&hostMem->cpuPtr, hostMem->size, proxyState->pPinnedMemUsed,
+                                     map->useU2mmHost, resources->netDev, proxyState->ncclNet,
+                                     &hostMem->gpuPtr, numaId));
   } else {
-    if (proxyState->useU2mmHost) {
-      NCCLCHECK(netCreateU2mmShm(map->mems+NCCL_NET_MAP_HOSTMEM, resources->netDev, proxyState->ncclNet, &resources->u2mmMkeyPtr));
+    if (map->useU2mmHost) {
+      NCCLCHECK(netCreateU2mmShm(hostMem, resources->netDev, proxyState->ncclNet, &resources->u2mmMkeyPtr));
     } else {
-      NCCLCHECK(netCreateShm(map->mems+NCCL_NET_MAP_HOSTMEM));
+      NCCLCHECK(netCreateShm(hostMem, numaId));
     }
     void* sendMem = (void*)NCCL_NET_MAP_GET_POINTER(map, cpu, sendMem);
     void* recvMem = (void*)NCCL_NET_MAP_GET_POINTER(map, cpu, recvMem);
@@ -1082,7 +1083,8 @@ static ncclResult_t sendProxyFree(struct ncclProxyConnection* connection, struct
     }
     struct connectMapMem* mems = resources->map.mems;
     if (resources->map.sameProcess) {
-      NCCLCHECK(ncclHggcHostFree(mems[NCCL_NET_MAP_HOSTMEM].cpuPtr, proxyState->useU2mmHost));
+      struct connectMapMem* hostMem = mems+NCCL_NET_MAP_HOSTMEM;
+      NCCLCHECK(ncclHggcHostFree(hostMem->cpuPtr, resources->map.useU2mmHost, hostMem->gpuPtr, hostMem->size));
     } else {
       if (proxyState->useU2mmHost) {
         NCCLCHECK(ncclU2mmShmDestroy(resources->u2mmMkeyPtr, mems[NCCL_NET_MAP_HOSTMEM].cpuPtr));
