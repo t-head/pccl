@@ -1,0 +1,21 @@
+{
+  "classification": {
+    "base_ref": "main",
+    "head_sha": "d8afe791fb536a118358b899e28cfd6d9466f78a",
+    "input_fingerprint": "f6e3af3861a575318ed43de6f41d568a9b526ddb80dce4c28545f59b5f850ea4",
+    "omitted_patches": [],
+    "pr_number": 418,
+    "proposal": {
+      "additional_modules": [],
+      "modules": [
+        "copy-engine"
+      ],
+      "reason": "src/rma/rma_ce.cc and src/include/rma/rma_ce.h implement the core behavioral change: host RMA CE payload copies now stripe peer transfers across two die-specific copy streams at/above a 2 MiB threshold, then explicitly rejoin both chunks before signaling/next-task progression; the same code also hardens CE-stream/event/context teardown and retry paths tied to this transfer path. Supporting edits in src/group.cc, drv_extension checks, and unit-test/docs updates are feature-coupled to this CE/RMA execution change rather than independent module behavior."
+    },
+    "run_number": 829
+  },
+  "pending_run_id": 50966582134,
+  "reviewers": {
+    "copy-engine": 333277982
+  }
+}
