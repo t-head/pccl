@@ -376,7 +376,7 @@ __global__ void pcclKernel_oneShotLLAllReduceKernel(struct oneShotLLDevParams pa
   const int32_t eltsOffset = params.eltsPerBlock * bidx;
   int32_t eltsPerBlock = params.eltsTotal - eltsOffset;
   if (eltsPerBlock <= 0) return;
-  eltsPerBlock = min(eltsPerBlock, (int32_t)params.eltsPerBlock);
+  eltsPerBlock = min(eltsPerBlock, params.eltsPerBlock);
 
   int nPacks = (eltsPerBlock + EltPerPack - 1) / EltPerPack;
   T* input = (T*)params.sendbuff + eltsOffset;
@@ -830,7 +830,7 @@ ncclResult_t dispatchAllReduceKernels(extKernelHostParams& hostParams, extKernel
 }
 
 ncclResult_t customAllReduceImpl(struct extKernelDevParams& devParams, struct extKernelHostParams& hostParams, hggcStream_t stream) {
-  size_t eltsPerThread = PACKED_ELEMS_SIZE / hostParams.dtypeSize;
+  int32_t eltsPerThread = PACKED_ELEMS_SIZE / hostParams.dtypeSize;
   int blocksPerGrid = 1;
   int threadsPerBlock = WARP_SIZE;
   NCCLCHECK(kernelLaunchConfig(devParams, hostParams, eltsPerThread, &blocksPerGrid, &threadsPerBlock));

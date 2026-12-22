@@ -102,8 +102,8 @@ typedef enum {
 
 struct extKernelDevParams {
   int32_t eltsTotal;
-  uint32_t eltsPerBlock;
-  uint32_t buffEltsPerBlock;
+  int32_t eltsPerBlock;
+  int32_t buffEltsPerBlock;
   uint8_t myRank;
   uint32_t* abortFlag;
 
@@ -121,12 +121,12 @@ struct extKernelDevParams {
 };
 
 struct extKernelHostParams {
-  uint32_t nRanks;
-  int32_t boundLow;
-  int32_t boundHigh;
-  int32_t agBoundHigh;           // AG-specific upper bound (from topoConfigs column 6)
-  int32_t rsBoundHigh;           // RS-specific upper bound (from topoConfigs)
-  int32_t twoShotSwitchPoint;
+  int nRanks;
+  size_t boundLow;
+  size_t boundHigh;
+  size_t agBoundHigh;           // AG-specific upper bound (from topoConfigs column 6)
+  size_t rsBoundHigh;           // RS-specific upper bound (from topoConfigs)
+  ssize_t twoShotSwitchPoint;
   uint8_t doubleBuffer;
   int compCap;
 
@@ -135,7 +135,7 @@ struct extKernelHostParams {
   size_t peerRmtAddrSize;
   struct devRegionConfig regionConfig[DEV_REGION_COUNT];
 
-  int32_t oneShotLLBoundHigh;
+  size_t oneShotLLBoundHigh;
   size_t llBufferSize;
   uint32_t pushStrideVecs;
 
@@ -207,8 +207,8 @@ static inline int ranksToIndex(const int nRanks) {
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 struct oneShotDevParams {
   int32_t eltsTotal;
-  uint32_t eltsPerBlock;
-  uint32_t buffEltsPerBlock;
+  int32_t eltsPerBlock;
+  int32_t buffEltsPerBlock;
   uint32_t barrierFlag;
   uint8_t myRank;
   uint32_t* abortFlag;
@@ -240,6 +240,6 @@ struct oneShotDevParams {
 // Host-side dispatch functions (defined in customDeviceUtils.cu)
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 ncclResult_t extKernelSetDispatchStrategy(const void* func, const char* funcName, extKernelHostParams& hostParams, int blocksPerGrid, ncclFunc_t collFunc);
-ncclResult_t kernelLaunchConfig(extKernelDevParams& devParams, extKernelHostParams& hostParams, size_t eltsPerThread, int* blocksPerGrid, int* threadsPerBlock);
+ncclResult_t kernelLaunchConfig(extKernelDevParams& devParams, extKernelHostParams& hostParams, int32_t eltsPerThread, int* blocksPerGrid, int* threadsPerBlock);
 
 #endif  // CUSTOM_DEVICE_UTILS_HOST_H_

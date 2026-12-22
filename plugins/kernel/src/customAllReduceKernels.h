@@ -61,8 +61,8 @@ static inline size_t computeDevMemTotalSize(const struct devRegionConfig config[
 
 struct twoShotDevParams{
   int32_t eltsTotal;
-  uint32_t eltsPerBlock;
-  uint32_t buffEltsPerBlock;
+  int32_t eltsPerBlock;
+  int32_t buffEltsPerBlock;
   uint32_t barrierFlag;
   uint8_t myRank;
   uint32_t* abortFlag;
@@ -98,8 +98,8 @@ struct twoShotDevParams{
 
 struct twoShotRegDevParams{
   int32_t eltsTotal;
-  uint32_t eltsPerBlock;
-  uint32_t buffEltsPerBlock;
+  int32_t eltsPerBlock;
+  int32_t buffEltsPerBlock;
   uint32_t barrierFlag;
   uint8_t myRank;
   uint32_t* abortFlag;
@@ -141,7 +141,7 @@ struct twoShotRegDevParams{
 
 struct oneShotLLDevParams {
   int32_t eltsTotal;
-  uint32_t eltsPerBlock;
+  int32_t eltsPerBlock;
   uint8_t myRank;
   uint32_t* abortFlag;
 

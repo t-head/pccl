@@ -13,9 +13,9 @@
 #include "customDeviceUtils.h"
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
-ncclResult_t kernelLaunchConfig(extKernelDevParams& devParams, extKernelHostParams& hostParams, size_t eltsPerThread, int* blocksPerGrid, int* threadsPerBlock) {
+ncclResult_t kernelLaunchConfig(extKernelDevParams& devParams, extKernelHostParams& hostParams, int32_t eltsPerThread, int* blocksPerGrid, int* threadsPerBlock) {
   if (devParams.eltsTotal % eltsPerThread != 0) {
-    ERROR("EXT: eltsTotal %zu is not a multiple of %d", devParams.eltsTotal, eltsPerThread);
+    ERROR("EXT: eltsTotal %d is not a multiple of %d", devParams.eltsTotal, eltsPerThread);
     return ncclInvalidUsage;
   }
   int nBlocks = 0;
@@ -43,18 +43,18 @@ ncclResult_t kernelLaunchConfig(extKernelDevParams& devParams, extKernelHostPara
       nBlocks = 1;
       nThreads = maxThreadNum;
 
-      const size_t totalThreads = devParams.eltsTotal / eltsPerThread;
+      const int totalThreads = devParams.eltsTotal / eltsPerThread;
       if (totalThreads <= maxThreadNum) { // local reduce
         nThreads = WARP_SIZE * divUp(totalThreads, WARP_SIZE);
         nBlocks = 1;
       } else { // local reduce
         nThreads = maxThreadNum;
         nBlocks = divUp(totalThreads, maxThreadNum);
-        nBlocks = std::min(static_cast<int>(maxBlockNum), nBlocks);
+        nBlocks = std::min(maxBlockNum, nBlocks);
       }
       devParams.eltsPerBlock = divUp(devParams.eltsTotal, nBlocks);
       devParams.eltsPerBlock = ROUNDUP(devParams.eltsPerBlock, eltsPerThread*nThreads);
-      devParams.eltsPerBlock = std::min(devParams.eltsPerBlock, (uint32_t)devParams.eltsTotal);
+      devParams.eltsPerBlock = std::min(devParams.eltsPerBlock, devParams.eltsTotal);
       break;
     }
     case TWOSHOT:
@@ -77,8 +77,8 @@ ncclResult_t kernelLaunchConfig(extKernelDevParams& devParams, extKernelHostPara
       nThreads = std::min(maxThreadNum, EXT_KERNEL_LL_MAX_THREADS);
       const int llEltsPerThread = eltsPerThread / 2;
 
-      const size_t totalThreads = devParams.eltsTotal / llEltsPerThread;
-      if (totalThreads <= (size_t)nThreads) {
+      const int totalThreads = devParams.eltsTotal / llEltsPerThread;
+      if (totalThreads <= nThreads) {
         nThreads = WARP_SIZE * divUp(totalThreads, WARP_SIZE);
         nBlocks = 1;
       } else {
@@ -87,7 +87,7 @@ ncclResult_t kernelLaunchConfig(extKernelDevParams& devParams, extKernelHostPara
       }
       devParams.eltsPerBlock = divUp(devParams.eltsTotal, nBlocks);
       devParams.eltsPerBlock = ROUNDUP(devParams.eltsPerBlock, llEltsPerThread * nThreads);
-      devParams.eltsPerBlock = std::min(devParams.eltsPerBlock, (uint32_t)devParams.eltsTotal);
+      devParams.eltsPerBlock = std::min(devParams.eltsPerBlock, devParams.eltsTotal);
       break;
     }
     default: {
@@ -101,12 +101,12 @@ ncclResult_t kernelLaunchConfig(extKernelDevParams& devParams, extKernelHostPara
   if (strategy != ONESHOT_LL && strategy != ONESHOT_PUSH) {
     devParams.buffEltsPerBlock = hostParams.bufSize / hostParams.dtypeSize / maxBlockNum;
     if (devParams.buffEltsPerBlock % eltsPerThread != 0) {
-      ERROR("buffEltsPerBlock %d must be aligned to %d (eltsPerThread)", devParams.buffEltsPerBlock, (int)eltsPerThread);
+      ERROR("buffEltsPerBlock %d must be aligned to %d (eltsPerThread)", devParams.buffEltsPerBlock, eltsPerThread);
       return ncclInternalError;
     }
   }
 
-  INFO(PCCL_EXT, "EXT: blocksPerGrid:%d threadsPerBlock:%d, eltsPerBlock:%u, eltsTotal:%u, bufEltsPerBlock: %u",
+  INFO(PCCL_EXT, "EXT: blocksPerGrid:%d threadsPerBlock:%d, eltsPerBlock:%d, eltsTotal:%d, bufEltsPerBlock: %d",
                    nBlocks, nThreads, devParams.eltsPerBlock, devParams.eltsTotal, devParams.buffEltsPerBlock);
 
   return ncclSuccess;
