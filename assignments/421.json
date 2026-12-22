@@ -1,0 +1,21 @@
+{
+  "classification": {
+    "base_ref": "release/v2.3.1",
+    "head_sha": "cf4980ead90b2f1e9838467b4bef82757700d6c4",
+    "input_fingerprint": "5a21801a950f29809942f42b07596c3cac0d827d569f4410b6bd975f199e96d1",
+    "omitted_patches": [],
+    "pr_number": 421,
+    "proposal": {
+      "additional_modules": [],
+      "modules": [
+        "kernel-plugin"
+      ],
+      "reason": "ext-kernel/src/customAllReduceKernels.cu adds empty-block early return and signed min casts in oneShot/twoShot plugin kernels, and ext-kernel/src/customDeviceUtils.cu recomputes oneShot nBlocks after alignment; these are substantive fixes to plugin-provided kernel execution behavior, so kernel-plugin is the most specific owner over native kernels or broader runtime modules."
+    },
+    "run_number": 866
+  },
+  "pending_run_id": 51053530360,
+  "reviewers": {
+    "kernel-plugin": 341751581
+  }
+}
