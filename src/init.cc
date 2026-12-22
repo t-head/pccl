@@ -937,6 +937,7 @@ static ncclResult_t fillInfo(ncclComm_t comm, struct ncclPeerInfo* info, uint64_
   HGCHECK(hgDeviceGetAttribute(&cuMemGdrFlag, HG_DEVICE_ATTRIBUTE_GPU_DIRECT_RDMA_WITH_HGGC_VMM_SUPPORTED, comm->hggcDev));
   info->cuMemGdrSupport = (cuMemGdrFlag == 1);
   info->supportedGinType = comm->sharedRes->ginState.ginType;
+  info->rmaPluginAvailable = (comm->rmaState.rmaProxyState.ncclGin != nullptr);
   info->rmaPlatformSupport = pcclHostRmaPlatformSupported(comm);
   INFO(NCCL_INIT, "Rank %d device %d Host RMA platform support %d (compCap %d icnRmtType %s)",
        comm->rank, comm->hggcDev, info->rmaPlatformSupport, comm->compCap, icnRmtTypeStr[comm->icnRmtType]);
@@ -1287,6 +1288,7 @@ static ncclResult_t initTransportsRank(ncclComm_t comm, ncclComm_t parent, uint6
   int p2pLevel = -1;
   bool globalGinSupport = false;
   bool globalCrossNicSupport = true;
+  bool globalRmaPluginSupport = true;
   bool globalCuMemGdrSupport = true;
   bool globalRmaPlatformSupport = true;
   bool cuMemHostEnabled = true;
@@ -1344,6 +1346,7 @@ static ncclResult_t initTransportsRank(ncclComm_t comm, ncclComm_t parent, uint6
     cuMemHostEnabled &= comm->peerInfo[i].cuMemHostSupport;
     globalGinSupport &= (comm->peerInfo[i].supportedGinType == comm->sharedRes->ginState.ginType);
     globalCrossNicSupport &= comm->peerInfo[i].crossNicSupport;
+    globalRmaPluginSupport &= comm->peerInfo[i].rmaPluginAvailable;
     globalCuMemGdrSupport &= comm->peerInfo[i].cuMemGdrSupport;
     globalRmaPlatformSupport &= comm->peerInfo[i].rmaPlatformSupport;
 #if PCCL_HGGC_VERSION >= PCCL_HGGC_DRIVER_VERSION(2, 2, 0)
@@ -1829,9 +1832,10 @@ static ncclResult_t initTransportsRank(ncclComm_t comm, ncclComm_t parent, uint6
   comm->symmetricSupport = ncclParamWinEnable() && ncclCuMemEnable() &&
       (comm->globalGinSupport != NCCL_GIN_CONNECTION_NONE || (comm->localP2pSupport && ncclDevrIsOneLsaTeam(comm)));
 
-  // One-sided RMA capability. Peers are reached through CE, so every rank must
-  // be in a single LSA team.
-  comm->hostRmaSupport = globalRmaPlatformSupport && comm->symmetricSupport && ncclDevrIsOneLsaTeam(comm);
+  comm->globalRmaProxySupport = globalRmaPlatformSupport && globalRmaPluginSupport &&
+      globalCrossNicSupport && globalCuMemGdrSupport;
+  comm->hostRmaSupport = globalRmaPlatformSupport && comm->symmetricSupport &&
+      (ncclDevrIsOneLsaTeam(comm) || comm->globalRmaProxySupport);
   if (comm->nNodes != 1 || !comm->symmetricSupport || !ncclDevrIsOneLsaTeam(comm))
     comm->ceColl.shmMode = ceShmKernel;
   // Automatic AllGather needs the same streams/events and strategy resources as

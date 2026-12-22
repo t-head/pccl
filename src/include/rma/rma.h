@@ -26,6 +26,7 @@ struct ncclRmaArgs{
   int ctx;
   ncclFunc_t func;
   int nRmaTasks;
+  int nRmaTasksProxy;
   int nRmaTasksCe;
 };
 
