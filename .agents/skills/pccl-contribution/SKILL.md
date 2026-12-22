@@ -59,13 +59,15 @@ When changing only the message, keep committed content unchanged. Do not rewrite
 3. If HEAD lacks the latest target tip, automatically rebase before pushing. Require a clean worktree and verified target; abort and report conflicts.
 4. Verify the remote branch tip. For rewrites, use `--force-with-lease=<ref>:<expected-sha>`; stop on unexpected changes. Never push directly to protected targets.
 5. Use the PR template and English text covering the final change, actual validation, limitations, and a relevant open issue. For existing PRs, compare the title and description with the full `target...HEAD` diff and propose updates when behavior, design or validation changes. Check that documentation links describe the stated version. Apply authorized edits and read them back.
-6. Check CI and reviews for the current HEAD. Report pending or failed checks separately; an AI gate passing does not prove a completed review.
+6. Prefer opening a PR as a draft (`gh pr create --draft`)—or converting an existing PR back to draft—when the change is still in progress, seeking early feedback, blocked on another PR or decision, paused, or undergoing substantial rework.
+7. Check CI and reviews for the current HEAD. Report pending or failed checks separately; an AI gate passing does not prove a completed review.
 
 ## Review Comments and Feedback
 
 - Write all PR review comments and thread replies in polite, constructive, and specific English on the relevant diff line or discussion thread, explaining the behavior or rationale clearly.
 - Evaluate each incoming comment against the code, rules, and discussion: actionable, inapplicable/incorrect, or needing evidence. Fix and validate actionable findings within the authorized scope.
-- Always reply before resolving a review thread: confirm the fix (citing the update or commit) when addressed, or explain the reason and evidence when not fixing it. Resolve fixed threads only after publishing and verifying the fix, and get a human decision before resolving unadopted suggestions.
+- Always reply before resolving a review thread: confirm the fix (citing the update or commit) when addressed, or explain the reason and evidence when not fixing it. Resolve fixed threads only after publishing and verifying the fix, and get a human decision before resolving unadopted human review comments.
+- Treat automated AI review comments separately from human reviews: fix or answer high-risk correctness, safety, resource, or test-gap findings on the current HEAD before merging; low-severity AI suggestions do not require human sign-off to leave unadopted.
 
 ## Merge
 
@@ -80,5 +82,5 @@ When changing only the message, keep committed content unchanged. Do not rewrite
 - [Review rules](../../review_rules.yaml): code-review checklist.
 - [PR template](../../../.github/pull_request_template.md): PR description structure.
 - [Issue templates](../../../.github/ISSUE_TEMPLATE/): Bug, Feature, Question, and Task forms.
-- [CI workflow](../../../.github/workflows/source-sanity.yml): source checks and PPU build/test jobs.
+- [Review and merge workflows](../../../.github/docs/review.md): reviewer assignment, `PCCL Review Gate`, and squash previews.
 - [README.md](../../../README.md): build and validation.
