@@ -174,8 +174,8 @@ struct xmlHandler {
 ncclResult_t xmlLoadSub(FILE* file, struct ncclXml* xml, struct ncclXmlNode* head, struct xmlHandler handlers[], int nHandlers) {
   if (head && head->type == NODE_TYPE_SINGLE) return ncclSuccess;
   while (1) {
-    if (xml->maxIndex == MAX_NODES) {
-      ERROR("Error : XML parser is limited to 1024 nodes");
+    if (xml->maxIndex == xml->maxNodes) {
+      ERROR("Error : XML parser is limited to %d nodes", xml->maxNodes);
       return ncclInternalError;
     }
     struct ncclXmlNode* node = xml->nodes+xml->maxIndex;
@@ -200,6 +200,7 @@ ncclResult_t xmlLoadSub(FILE* file, struct ncclXml* xml, struct ncclXmlNode* hea
     int found = 0;
     for (int h=0; h<nHandlers; h++) {
       if (strcmp(node->name, handlers[h].name) == 0) {
+        NCCLCHECK(xmlCheckSubCount(head));
         if (head) head->subs[head->nSubs++] = node;
         node->parent = head;
         node->nSubs = 0;
@@ -406,9 +407,9 @@ ncclResult_t ncclTopoGetXmlFromFile(const char* xmlTopoFile, struct ncclXml* xml
   INFO(NCCL_GRAPH, "Loading topology file %s", xmlTopoFile);
   struct xmlHandler handlers[] = { { "system", ncclTopoXmlLoadSystem } };
   xml->maxIndex = 0;
-  NCCLCHECK(xmlLoadSub(file, xml, NULL, handlers, 1));
+  ncclResult_t res = xmlLoadSub(file, xml, NULL, handlers, 1);
   fclose(file);
-  return ncclSuccess;
+  return res;
 }
 
 /**********************/
@@ -705,7 +706,7 @@ ncclResult_t ncclTopoGetXmlFromSys(struct ncclXmlNode* pciNode, struct ncclXml* 
           NCCLCHECK(xmlFindTag(xml, "system", &topNode));
           NCCLCHECK(xmlGetSubKv(topNode, "cpu", &parent, "numaid", numaIdStr));
           if (parent == NULL) {
-            NCCLCHECK(xmlAddNode(xml, topNode, "cpu", &parent));
+            NCCLCHECKGOTO(xmlAddNode(xml, topNode, "cpu", &parent), res, end);
             NCCLCHECK(xmlSetAttrLong(parent, "host_hash", getHostHash()));
             NCCLCHECK(xmlSetAttr(parent, "numaid", numaIdStr));
           }
@@ -715,7 +716,7 @@ ncclResult_t ncclTopoGetXmlFromSys(struct ncclXmlNode* pciNode, struct ncclXml* 
             if (path[i] == '/') {
               NCCLCHECK(xmlFindTagKv(xml, "pci", &parent, "busid", path+i+1));
               if (parent == NULL) {
-                NCCLCHECK(xmlAddNode(xml, NULL, "pci", &parent));
+                NCCLCHECKGOTO(xmlAddNode(xml, NULL, "pci", &parent), res, end);
                 NCCLCHECK(xmlSetAttr(parent, "busid", path+i+1));
               }
               break;
@@ -725,13 +726,14 @@ ncclResult_t ncclTopoGetXmlFromSys(struct ncclXmlNode* pciNode, struct ncclXml* 
       }
       if (parent) break;
     }
+    NCCLCHECKGOTO(xmlCheckSubCount(parent), res, end);
     pciNode->parent = parent;
     if (parent) {
       parent->subs[parent->nSubs++] = pciNode;
     }
   }
   if (strcmp(parent->name, "pci") == 0) {
-    NCCLCHECK(ncclTopoGetXmlFromSys(parent, xml));
+    NCCLCHECKGOTO(ncclTopoGetXmlFromSys(parent, xml), res, end);
   } else if (strcmp(parent->name, "cpu") == 0) {
     NCCLCHECK(ncclTopoGetXmlFromCpu(parent, xml));
   }
@@ -1067,7 +1069,7 @@ ncclResult_t ncclTopoGetXmlGraphFromFile(const char* xmlGraphFile, struct ncclXm
   }
   struct xmlHandler handlers[] = { { "graphs", ncclTopoXmlGraphLoadGraphs } };
   xml->maxIndex = 0;
-  NCCLCHECK(xmlLoadSub(file, xml, NULL, handlers, 1));
+  ncclResult_t res = xmlLoadSub(file, xml, NULL, handlers, 1);
   fclose(file);
-  return ncclSuccess;
+  return res;
 }

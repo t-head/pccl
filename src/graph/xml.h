@@ -321,11 +321,20 @@ static ncclResult_t xmlGetSubKvInt(struct ncclXmlNode* node, const char* subName
   return ncclSuccess;
 }
 
-static ncclResult_t xmlAddNode(struct ncclXml* xml, struct ncclXmlNode* parent, const char* subName, struct ncclXmlNode** sub) {
-  if (xml->maxIndex == MAX_NODES) {
-    ERROR("Error : too many XML nodes (max %d)", MAX_NODES);
+static ncclResult_t xmlCheckSubCount(struct ncclXmlNode* parent) {
+  if (parent && parent->nSubs >= MAX_SUBS) {
+    ERROR("Error : too many XML subnodes (max %d)", MAX_SUBS);
     return ncclInternalError;
   }
+  return ncclSuccess;
+}
+
+static ncclResult_t xmlAddNode(struct ncclXml* xml, struct ncclXmlNode* parent, const char* subName, struct ncclXmlNode** sub) {
+  if (xml->maxIndex >= xml->maxNodes) {
+    ERROR("Error : too many XML nodes (max %d)", xml->maxNodes);
+    return ncclInternalError;
+  }
+  NCCLCHECK(xmlCheckSubCount(parent));
   struct ncclXmlNode* s = xml->nodes+xml->maxIndex++;
   s->nSubs = 0;
   s->nAttrs = 0;
@@ -351,20 +360,15 @@ static ncclResult_t xmlRemoveNode(struct ncclXmlNode* node) {
 }
 
 static ncclResult_t xmlAddTree(struct ncclXml* dst, struct ncclXmlNode* parent, struct ncclXmlNode* srcNode) {
-  if (dst->maxIndex == dst->maxNodes) {
+  if (dst->maxIndex >= dst->maxNodes) {
     WARN("Error : too many XML nodes (max %d)", dst->maxNodes);
     return ncclInternalError;
   }
+  NCCLCHECK(xmlCheckSubCount(parent));
   struct ncclXmlNode* dstNode = dst->nodes+dst->maxIndex++;
   *dstNode = *srcNode;
   dstNode->parent = parent;
-  if (parent) {
-    if (parent->nSubs == MAX_SUBS) {
-      WARN("Error : too many XML subnodes (max %d)", MAX_SUBS);
-      return ncclInternalError;
-    }
-    parent->subs[parent->nSubs++] = dstNode;
-  }
+  if (parent) parent->subs[parent->nSubs++] = dstNode;
   dstNode->nSubs = 0;
   // Recursively copy the subtree(s)
   for (int i=0; i<srcNode->nSubs; i++)
