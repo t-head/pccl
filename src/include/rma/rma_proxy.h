@@ -138,6 +138,10 @@ struct ncclRmaProxyState {
   ncclResult_t asyncResult;
 };
 
+// Proxy-specific function declarations
+ncclResult_t ncclRmaProxyPutLaunch(ncclComm_t comm, struct ncclKernelPlan* plan, hggcStream_t stream);
+ncclResult_t ncclRmaProxyWaitLaunch(ncclComm_t comm, struct ncclKernelPlan* plan, hggcStream_t stream);
+
 // RMA Proxy lifecycle functions
 ncclResult_t ncclRmaProxyConnectOnce(struct pcclComm* comm);
 ncclResult_t ncclRmaProxyFinalize(struct pcclComm* comm);
