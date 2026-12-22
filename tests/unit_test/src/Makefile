@@ -91,7 +91,7 @@ build: info ${BIN_FILES}
 
 clean:
 	rm -rf ${BUILDDIR}
-	rm -f *.o *.s *.hgfb* *.hggci *.lk *.bc a.out* *host-* *hggc-* *splitter*
+	rm -f *.o *.s *.hgfb* *.hggci *.lk *.bc *.gcno *.gcda a.out* *host-* *hggc-* *splitter*
 
 $(TEST_BINS): ${BUILDDIR}/%Test: %Test.cu
 	@printf "Compiling  %-35s > %s\n" $< $@
@@ -126,3 +126,26 @@ ${BUILDDIR}/ce_oki_mixed_test: ce_oki_mixed_test.cc Makefile $(COMMON_MK) $(PCCL
 	  $(addprefix -I$(PCCL_ROOT)/,src src/include src/include/drv_eit src/include/plugin) \
 	  -O2 $< -L$(PCCL_HOME)/lib $(filter-out -lmpi,$(HGLDFLAGS)) \
 	  -ldl -lrt -lpthread -Xlinker --export-dynamic -o $@
+
+GTEST_DIR ?= $(abspath ../../3rd_party/gtest)
+GTEST_LIB := $(GTEST_DIR)/lib/libgtest.a
+GTEST_BIN := $(BUILDDIR)/pcclUnitTest
+
+$(GTEST_LIB):
+	@bash ../../3rd_party/setup_gtest.sh $(GTEST_DIR)
+
+GTEST_CXXFLAGS := $(CXXFLAGS) $(if $(filter 1,$(MPI)),-DMPI_SUPPORT) -I$(GTEST_DIR)/include -Igtest
+# Rebuild pcclUnitTest when its compiler or flags (e.g. MPI=0/1) change.
+GTEST_FLAGS_STAMP := $(BUILDDIR)/.pcclUnitTest.flags
+.PHONY: FORCE
+$(GTEST_FLAGS_STAMP): FORCE
+	@mkdir -p $(BUILDDIR)
+	@printf '%s\n' "$(HOST_CXX) $(GTEST_CXXFLAGS) $(HOST_LDFLAGS)" | cmp -s - $@ || \
+	  printf '%s\n' "$(HOST_CXX) $(GTEST_CXXFLAGS) $(HOST_LDFLAGS)" > $@
+
+$(GTEST_BIN): $(wildcard gtest/*.cc gtest/*.h) $(GTEST_LIB) $(GTEST_FLAGS_STAMP) Makefile $(COMMON_MK)
+	@printf "Compiling  %-35s > %s\n" "pcclUnitTest" $@
+	@mkdir -p $(BUILDDIR)
+	$(HOST_CXX) $(GTEST_CXXFLAGS) $(wildcard gtest/*.cc) -o $@ $(GTEST_LIB) $(HOST_LDFLAGS) -lpthread
+
+build: $(GTEST_BIN)

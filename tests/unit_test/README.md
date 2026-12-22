@@ -320,3 +320,14 @@ Run with external kernels disabled (`PCCL_ENABLE_EXT_KERNEL=0`).
 
 See [bench_oki documentation](docs/bench_oki.md) for build instructions,
 parameters, timing modes, validation, and automated bandwidth comparisons.
+
+## Unified GTest Entry (`pcclUnitTest`)
+
+Single-node Smoke, PR Checkin, and Daily unit tests are driven by the unified
+GTest entry `build/pcclUnitTest` under `src/gtest/` (`runner.{h,cc}`,
+`checkin_tests.cc`, `daily_tests.cc`). To add a new single-node CI test,
+register it in `checkin_tests.cc` or `daily_tests.cc` using the
+`<Stage>_<Category>_<Cards>Card` suite naming convention (e.g.,
+`Checkin_Coll_4Card`, `Daily_Graph_8Card`); CI picks it up automatically via
+fixed `--gtest_filter` entries without editing `.github/` test lists.
+Multi-node tests remain standalone.
