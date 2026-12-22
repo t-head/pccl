@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import tempfile
 import sys
 import textwrap
 import unittest
@@ -333,8 +334,8 @@ class WorkflowContractTests(unittest.TestCase):
         self.assertEqual(scripts[0], scripts[1])
 
     def test_shared_build_is_cleaned_only_by_master_and_results_are_separate(self):
-        self.assertIn('SHARED_ROOT=/mnt/wl_nas/devops/${{ github.run_id }}-${{ github.run_attempt }}/shared-standard/', self.text)
-        self.assertIn('RESULT_ROOT=/mnt/wl_nas/devops/${{ github.run_id }}-${{ github.run_attempt }}/results/', self.text)
+        self.assertIn('SHARED_ROOT=/mnt/wl_nas/github/comm/${{ github.run_id }}-${{ github.run_attempt }}/shared-standard/', self.text)
+        self.assertIn('RESULT_ROOT=/mnt/wl_nas/github/comm/${{ github.run_id }}-${{ github.run_attempt }}/results/', self.text)
         start = self.text.index('cleanup_shared_build()')
         end = self.text.index('trap cleanup_shared_build EXIT', start)
         cleanup = self.text[start:end]
@@ -347,11 +348,59 @@ class WorkflowContractTests(unittest.TestCase):
         for text in workflows:
             self.assertNotIn('pccl-artifact-cache-', text)
             for line in text.splitlines():
-                if '/wl_nas/devops/' in line:
+                if '/wl_nas/github/comm/' in line:
                     self.assertIn('${{ github.run_id }}-${{ github.run_attempt }}', line)
                 if 'artifact_cache.py cleanup' in line:
                     cleanup = line + text.split(line, 1)[1].split('          fi', 1)[0]
                     self.assertIn("--run-attempt '${{ github.run_attempt }}'", cleanup)
+
+    def test_nas_storage_uses_default_runner_mount_and_explicit_worker_mounts(self):
+        run = '${{ github.run_id }}-${{ github.run_attempt }}'
+        runner = '- /wl_nas/github/comm:/wl_nas/github/comm:rw'
+        worker = f'/wl_nas/github/comm/{run}:/mnt/wl_nas/github/comm/{run}:rw'
+        for name in ('source-sanity.yml', 'pccl-daily-full.yml'):
+            text = (ROOT / '.github/workflows' / name).read_text(encoding='utf-8')
+            self.assertEqual(text.count(worker), text.count('uses: t-head/ci-infra/cluster-run@main'))
+            self.assertEqual(text.count('name: Initialize the run-owned NAS directory'), text.count('uses: t-head/ci-infra/cluster-run@main'))
+            for job in re.split(r'(?m)^  [A-Za-z][A-Za-z0-9_-]*:\n', text):
+                if ('/wl_nas/github/comm/' in job and '    container:\n' in job):
+                    self.assertNotIn(runner, job)
+
+    def test_eic_multi_node_uses_ipv6_bond0_for_pccl_bootstrap(self):
+        cluster = self.job('two-node')
+        condition = "if [[ '${{ matrix.platform }}' == 'oam810e_eic' ]]"
+        self.assertIn(condition, cluster)
+        self.assertIn('export NCCL_SOCKET_FAMILY=AF_INET6', cluster)
+        self.assertIn('export NCCL_SOCKET_IFNAME=bond0', cluster)
+        self.assertIn('export PCCL_SOCKET_FAMILY="$NCCL_SOCKET_FAMILY"', cluster)
+        self.assertIn('export PCCL_SOCKET_IFNAME="$NCCL_SOCKET_IFNAME"', cluster)
+        self.assertIn('configure_eic_ipv6.sh', cluster)
+        self.assertIn('export OMPI_MCA_btl_tcp_if_include="$MPI_INTERFACE"', cluster)
+        self.assertIn('export OMPI_MCA_oob_tcp_if_include="$MPI_INTERFACE"', cluster)
+        single = self.text[self.text.index('  single-node:'):self.text.index('  two-node:')]
+        self.assertNotIn('NCCL_SOCKET_FAMILY', single)
+
+        daily = (ROOT / '.github/workflows/pccl-daily-full.yml').read_text(encoding='utf-8')
+        condition = "if [[ '${{ matrix.platform }}' == 'oam810e_eic' && \"$NODES\" != 1 ]]"
+        self.assertIn(condition, daily)
+        self.assertIn('export NCCL_SOCKET_FAMILY=AF_INET6', daily)
+        self.assertIn('export NCCL_SOCKET_IFNAME=bond0', daily)
+        self.assertIn('export PCCL_SOCKET_FAMILY="$NCCL_SOCKET_FAMILY"', daily)
+        self.assertIn('export PCCL_SOCKET_IFNAME="$NCCL_SOCKET_IFNAME"', daily)
+        self.assertIn('configure_eic_ipv6.sh', daily)
+        self.assertIn('export OMPI_MCA_btl_tcp_if_include="$MPI_INTERFACE"', daily)
+        self.assertIn('export OMPI_MCA_oob_tcp_if_include="$MPI_INTERFACE"', daily)
+
+    def test_eic_socket_default_patch_is_idempotent(self):
+        script = ROOT / '.github/workflows/scripts/configure_eic_ipv6.sh'
+        with tempfile.TemporaryDirectory() as temporary:
+            wrapper = Path(temporary) / 'run_test.py'
+            wrapper.write_text("os.environ['PCCL_SOCKET_IFNAME'] = '^flannel,docker,lo'\n", encoding='utf-8')
+            for _ in range(2):
+                subprocess.run(['bash', str(script), str(wrapper)], check=True, capture_output=True, text=True)
+            text = wrapper.read_text(encoding='utf-8')
+            self.assertEqual(text.count("os.environ.setdefault('PCCL_SOCKET_IFNAME', '^flannel,docker,lo')"), 1)
+            self.assertNotIn("os.environ['PCCL_SOCKET_IFNAME'] = '^flannel,docker,lo'", text)
 
     def test_sanity_hardware_uses_the_validated_host_network_rdma_runtime(self):
         single = self.text[self.text.index('  single-node:'):self.text.index('  two-node:')]
@@ -361,7 +410,7 @@ class WorkflowContractTests(unittest.TestCase):
             self.assertIn('timeout -k 30s 600s apt-get install', section)
             self.assertIn('host_network: true', section)
             self.assertIn('dns_policy: ClusterFirstWithHostNet', section)
-            self.assertIn('host_volumes: /dev/infiniband:/dev/infiniband', section)
+            self.assertIn('/dev/infiniband:/dev/infiniband,', section)
             self.assertIn('export NCCL_SOCKET_IFNAME="$MPI_INTERFACE"', section)
             self.assertIn('export OMPI_MCA_btl_tcp_if_include="$MPI_INTERFACE"', section)
             self.assertIn('export OMPI_MCA_oob_tcp_if_include="$MPI_INTERFACE"', section)

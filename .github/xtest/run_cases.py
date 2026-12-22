@@ -63,6 +63,25 @@ def _with_ib_environment(command):
     return command
 
 
+def _with_pccl_socket_environment(command):
+    """Forward explicitly selected PCCL socket settings to local and remote MPI ranks."""
+    exports = []
+    for name in ("PCCL_SOCKET_FAMILY", "PCCL_SOCKET_IFNAME"):
+        value = os.environ.get(name)
+        if value and not re.search(rf"(?:^|\s)-x\s+{name}(?:=|\s)", command):
+            exports.append(f"-x {name}={shlex.quote(value)}")
+    if not exports:
+        return command
+    export = " ".join(exports)
+    if re.search(r"(?:^|\s)mpirun(?=\s)", command):
+        return re.sub(r"(^|\s)mpirun(?=\s)",
+                      lambda match: match.group(1) + "mpirun " + export, command, count=1)
+    match = re.search(r"(--mpi-options?(?:=|\s+)(['\"]))", command)
+    if match:
+        return command[:match.end()] + export + " " + command[match.end():]
+    return command
+
+
 def _allocated_devices(environment):
     """Return the finite physical PPU list injected by the device plugin."""
     value = environment.get("NVIDIA_VISIBLE_DEVICES", "").strip()
@@ -534,6 +553,7 @@ def run_case(case, runtime, interrupted):
                 command = command.replace("./build/", str(wrappers) + "/")
                 environment["PCCL_LOGICAL_VISIBLE_DEVICES"] = effective
             command = _with_device_environment(command, effective, logical=per_worker, path=path)
+        command = _with_pccl_socket_environment(command)
         if common_ib_defaults:
             command = _with_ib_environment(command)
         _stage_work(work, runtime["runner_root"], runtime["binary_dir"], runtime["hostfile"])
