@@ -37,7 +37,8 @@
 //   alignElts granularity so RemoteBulkLoad128 addresses are always 512-aligned.
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 template <typename T, int NRANKS, int INPUT_ALIGN, int OUTPUT_ALIGN, int ELT_WISE_TAIL>
-__global__ void pcclKernel_oneShotReduceScatterKernel(struct oneShotDevParams params) {
+__global__ void pcclKernel_oneShotReduceScatterKernel(struct oneShotDevParams params, EXT_KERNEL_MONITOR_ARGS) {
+  const pcclExtKernelMonitor monitor = {kernelIdx, timeoutCycles, timeoutIndex, progress};
   static constexpr int PACKED_ELTS_PER_THREAD = PACKED_ELEMS_SIZE / sizeof(T);
   static constexpr int PACKED_ELTS_PER_WARP = PACKED_ELTS_PER_THREAD * WARP_SIZE;
 
@@ -95,7 +96,7 @@ __global__ void pcclKernel_oneShotReduceScatterKernel(struct oneShotDevParams pa
   uint32_t barrierFlag = getBarrierFlag<NRANKS>(params.peerBarrierIn, params.myRank, tidx, bidx) + 1;
 
   __syncthreads();
-  blockBarrier<NRANKS>(params.peerBarrierIn, barrierFlag, params.myRank, tidx, bidx, params.abortFlag);
+  blockBarrier<NRANKS>(params.peerBarrierIn, barrierFlag, params.myRank, tidx, bidx, params.abortFlag, monitor);
 
   // The last block processes the remainder (recvCount - bidx * chunksPerWarpIter).
   {
@@ -132,7 +133,8 @@ __global__ void pcclKernel_oneShotReduceScatterKernel(struct oneShotDevParams pa
   // Trailing barrier: ensure all ranks have finished reading from peer buffers
   // before any rank reuses them in the next call.
   __syncthreads();
-  blockBarrier<NRANKS>(params.peerBarrierOut, barrierFlag, params.myRank, tidx, bidx, params.abortFlag);
+  blockBarrier<NRANKS>(params.peerBarrierOut, barrierFlag, params.myRank, tidx, bidx, params.abortFlag, monitor);
+  extKernelComplete(kernelIdx, progress);
 }
 
 RS_ONE_SHOT_FUNCS_IMPL()
@@ -176,8 +178,7 @@ ncclResult_t dispatchReduceScatterKernels(extKernelHostParams& hostParams, extKe
     dim3 gridDim = blocksPerGrid;
     dim3 blockDim = threadsPerBlock;
     struct oneShotDevParams arg(devParams);
-    void* args[] = {&arg};
-    LAUNCH_KERNEL(func, gridDim, blockDim, args, 0, stream, 0, hostParams.funcStrategy[hostParams.funcIndex].launchConfig);
+    NCCLCHECK(extKernelLaunch(func, gridDim, blockDim, &arg, stream, hostParams));
   }
 
   return ncclSuccess;

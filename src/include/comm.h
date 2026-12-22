@@ -84,6 +84,9 @@ struct pcclExtKernelPluginWorkspace {
   void* peerIpcPtrs[NCCL_MAX_LOCAL_RANKS];
 
   void* extKernelPluginParams;
+  pcclExtKernelExecuteMonitored_t executeMonitored;
+  pcclExtKernelProgress* progress;
+  uint64_t timeoutCycles;
 };
 
 struct ncclRecvMem {
@@ -412,9 +415,19 @@ typedef enum ncclGroupTaskType {
   ncclGroupTaskTypeNum = 2,
 } ncclGroupTaskType_t;
 
+// External plans have a zero channel mask and no device work batches. Store
+// their collective description in the unused batch space of the dump FIFO.
+struct pcclExtKernelRecord {
+  ncclDevKernelArgs args;
+  ncclFunc_t func;
+  ncclDataType_t datatype;
+  size_t count;
+};
+
 struct KernelInfoMonitor {
   ncclDevKernelArgs4K kernelArgs;
 };
+static_assert(sizeof(pcclExtKernelRecord) <= sizeof(KernelInfoMonitor), "Ext kernel record exceeds FIFO slot");
 
 struct pcclComm {
   struct ncclMemoryStack memPermanent;

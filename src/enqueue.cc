@@ -365,10 +365,11 @@ ncclResult_t saveDevKernelArgs(ncclComm_t comm, struct ncclKernelPlan* plan) {
   // A fixed-size symmetric argument can be larger than the monitor record.
   memcpy(&kernelInfoMonitorPtr->kernelArgs, plan->kernelArgs,
          std::min(plan->kernelArgsSize, sizeof(kernelInfoMonitorPtr->kernelArgs)));
-  comm->kernelNum++;
+  const uint64_t kernelIdx = comm->kernelNum + 1;
+  __atomic_store_n(&comm->kernelNum, kernelIdx, __ATOMIC_RELEASE);
   for (int i = 0; i < MAXCHANNELS; i++) {
     if (plan->channelMask & (1L << i)) {
-      comm->channelKernelIdx[i] = comm->kernelNum;
+      __atomic_store_n(&comm->channelKernelIdx[i], kernelIdx, __ATOMIC_RELEASE);
     }
   }
   return ncclSuccess;
@@ -388,7 +389,28 @@ ncclResult_t ncclLaunchKernel(ncclComm_t comm, struct ncclKernelPlan* plan) {
   struct pcclHgtxInfo hgtxKernelInfo = pcclHgtxInfo(comm->hgtxMessage);
 
   if (plan->usingExtKernel) {
-    NCCLCHECK(comm->extKernel->kernelPluginExecute(comm->extKernelPluginWorkspace.extKernelPluginParams, launchStream));
+    const auto& workspace = comm->extKernelPluginWorkspace;
+    // Neither StateMonitor level supports extkernel graph replay. Replays reuse
+    // captured arguments without advancing the host kernel index.
+    if (workspace.progress && !plan->persistent) {
+      const pcclExtKernelMonitor monitor = {
+        comm->kernelNum + 1, workspace.timeoutCycles,
+        comm->channels[0].hostDevIndexLevel1,
+        workspace.progress
+      };
+      NCCLCHECK(workspace.executeMonitored(workspace.extKernelPluginParams, launchStream, &monitor));
+
+      // Publish one FIFO entry for the entire grid on channel 0.
+      const ncclTaskColl* task = ncclIntruQueueHead(&plan->collTaskQueue);
+      pcclExtKernelRecord record = {{}, task->func, task->datatype, task->count};
+      record.args.kernelIdx = monitor.kernelIdx;
+      KernelInfoMonitor* slot = comm->kernelInfoMonitorPtr + comm->kernelNum % pcclDevKernelArgsFifoDepth();
+      memcpy(&slot->kernelArgs, &record, sizeof(record));
+      __atomic_store_n(&comm->kernelNum, monitor.kernelIdx, __ATOMIC_RELEASE);
+      __atomic_store_n(&comm->channelKernelIdx[0], monitor.kernelIdx, __ATOMIC_RELEASE);
+    } else {
+      NCCLCHECK(comm->extKernel->kernelPluginExecute(workspace.extKernelPluginParams, launchStream));
+    }
     NCCLCHECK(ncclProfilerStopKernelLaunchEvent(plan));
     return ncclSuccess;
   }

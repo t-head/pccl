@@ -209,10 +209,44 @@ __inline__ __device__ void exchangePtrs(volatile void** ptrs, uintptr_t sendbuff
   __syncthreads();
 }
 
+// Time only the slow path. Any polling lane can be the only one missing a
+// peer. Report the launch once and continue waiting for the peer or abort.
+static __device__ __forceinline__ void extCheckTimeout(uint64_t& start, const pcclExtKernelMonitor& monitor) {
+  if (!monitor.timeoutIndex || !monitor.timeoutCycles || start == UINT64_MAX) return;
+  const uint64_t now = clock64();
+  if (start == 0) {
+    start = now;
+  } else if (now - start >= monitor.timeoutCycles) {
+    const uint64_t kernelIdx = monitor.kernelIdx;
+    if (atomicExch(&monitor.progress->lastReported, kernelIdx) != kernelIdx) {
+      __ppu_global_store_volatile_b32x2(monitor.timeoutIndex, make_uint2((uint32_t)kernelIdx, (uint32_t)(kernelIdx >> 32)));
+    }
+    start = UINT64_MAX;
+  }
+}
+
+// Each block owns the slots congruent to its index modulo the grid size.
+// The first warp writes all its slots after the last block-wide wait. The
+// host observes their minimum, so even one stalled block holds back progress.
+static __device__ __forceinline__ void extKernelComplete(uint64_t kernelIdx, pcclExtKernelProgress* progress) {
+  if (!progress) return;
+  static_assert(PCCL_EXT_PROGRESS_SLOTS <= WARP_SIZE, "The first warp must cover all completion slots");
+  const uint2 index = make_uint2((uint32_t)kernelIdx, (uint32_t)(kernelIdx >> 32));
+  if (gridDim.x <= PCCL_EXT_PROGRESS_SLOTS) {
+    for (unsigned slot = blockIdx.x + threadIdx.x * gridDim.x; slot < PCCL_EXT_PROGRESS_SLOTS; slot += blockDim.x * gridDim.x) {
+      __ppu_global_store_b32x2(&progress->completed[slot], index);
+    }
+  } else if (threadIdx.x == 0 && atomicInc(&progress->completedBlocks, gridDim.x - 1) == gridDim.x - 1) {
+    // Every block arrives once, including empty blocks and abort exits.
+    // The last arrival resets completedBlocks to zero via atomicInc.
+    __ppu_global_store_b32x2(&progress->largeGridCompleted, index);
+  }
+}
+
 template<int NRANKS>
 __inline__ __device__ bool blockBarrier(volatile uint32_t** signals, uint32_t const flag, int32_t const myRank,
                                       int const tidx, int const bidx, uint32_t const* abortFlag,
-                                      int* abortVote = nullptr) {
+                                      const pcclExtKernelMonitor& monitor, int* abortVote = nullptr) {
   // After this function, the block of id == bidx of each GPU has reached the barrier
   if (tidx < NRANKS) {
     // we can think of signals having the shape [world_size, 2, num_blocks, world_size]
@@ -225,6 +259,7 @@ __inline__ __device__ bool blockBarrier(volatile uint32_t** signals, uint32_t co
     // Blocks check that corresponding blocks on other GPUs have also set the flag
     volatile uint32_t* peerBarrierD = signals[myRank] + flagBlockOffset + tidx;
     uint32_t spins = 0;
+    uint64_t start = 0;
     while (ldFlagAcquire(peerBarrierD) != flag) {
       if (++spins == pcclExtSpinsBeforeAbortCheck) {
         spins = 0;
@@ -232,6 +267,7 @@ __inline__ __device__ bool blockBarrier(volatile uint32_t** signals, uint32_t co
           if (abortVote != nullptr) atomicExch(abortVote, 1);
           break;
         }
+        extCheckTimeout(start, monitor);
       }
     }
 
