@@ -261,6 +261,8 @@ static ncclResult_t allocMemCPUAccessible(T **ptr, T **devPtr, size_t nelem, int
                                           void **gdrHandle, ncclMemManager* manager = nullptr, bool forceHost = false) {
   if (ncclGdrCopy && !forceHost) {
     NCCLCHECK(ncclGdrCudaCalloc(ptr, devPtr, nelem, gdrHandle, nullptr, manager));
+    memset((void *)*ptr, 0, nelem * sizeof(T));
+    wc_store_fence(); // Flush out WC write
   } else {
     HGGCCHECK(hggcHostAlloc((void **)ptr, nelem * sizeof(T),
                             host_flags ? host_flags : hggcHostAllocMapped));
