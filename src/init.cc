@@ -3394,6 +3394,9 @@ ncclResult_t pcclCommGetAsyncError(ncclComm_t comm, ncclResult_t *asyncError) {
   if (*asyncError == ncclSuccess && comm->proxyState)
     *asyncError = __atomic_load_n(&comm->proxyState->asyncResult, __ATOMIC_ACQUIRE);
 
+  if (*asyncError == ncclSuccess)
+    *asyncError = __atomic_load_n(&comm->rmaState.rmaProxyState.asyncResult, __ATOMIC_ACQUIRE);
+
   /* Check gin status */
   if (*asyncError == ncclSuccess && comm->sharedRes && comm->sharedRes->ginState.connected) {
     struct pcclGinState* ginState = &comm->sharedRes->ginState;
