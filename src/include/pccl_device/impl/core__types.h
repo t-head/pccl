@@ -46,8 +46,17 @@ struct pcclResourceWindow_vidmem {
   char reserved2[8];
   uint32_t stride4G;
   uint32_t mcOffset4K;
-  char reserved3[40];
+  char reserved3[24];
+  // These fields occupy the end of the former reserved3 area. Peer indices
+  // refer to the connection domain. Legacy runtimes zero the entire area.
+  int const* ginPeerArray;
+  int ginPeerArrayCount; // zero for a stride, negative for an explicitly empty peer list
+  bool ginNoStrongSignals;
 };
+
+#if __cplusplus && UINTPTR_MAX == UINT64_MAX
+static_assert(sizeof(pcclResourceWindow_vidmem) == 72, "Inlined resource window ABI");
+#endif
 
 struct pcclMultimemHandle {
   void* mcBasePtr;

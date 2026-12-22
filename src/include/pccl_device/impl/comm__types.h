@@ -46,12 +46,18 @@ struct pcclDevComm {
 
   uint8_t ginConnectionCount;
   uint8_t ginNetDeviceTypes[PCCL_GIN_MAX_CONNECTIONS];
+  // World-rank stride of the context's peers. Uses padding before ginHandles.
+  // A zero in this slot from an older runtime selects the original rail barrier.
+  uint16_t ginContextStride;
   void* ginHandles[PCCL_GIN_MAX_CONNECTIONS];
   int ginSignalCount;
   int ginCounterCount;
   uint64_t* ginSignalShadows;
   uint32_t ginContextCount;
   bool ginIsRailed; // Whether the GIN connections are railed
+  bool ginStrongLegacySignals;
+  uint8_t backendIndex;
+  bool ginExtendedContext;
 
   // FT related
   uint32_t* abortFlag;

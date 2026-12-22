@@ -16,6 +16,21 @@
 #include "../utility.h"
 
 #if PCCL_CHECK_HGGCCC
+namespace pccl {
+namespace gin {
+namespace internal {
+PCCL_DEVICE_INLINE pcclTeam hybridBarrierTeam(pcclDevComm const& comm) {
+  // A context can use a subset of a fully connected backend. ginIsRailed
+  // controls the backend's rank numbering independently of this team.
+  int stride = comm.ginContextStride;
+  if (stride == 0 || stride == comm.lsaSize) return pcclTeamRail(comm);
+  if (stride == 1) return pcclTeamWorld(comm);
+  return pcclTeamOuterFactor(pcclTeamWorld(comm), stride);
+}
+} // namespace internal
+} // namespace gin
+} // namespace pccl
+
 template<typename Coop>
 PCCL_DEVICE_INLINE pcclBarrierSession<Coop>::pcclBarrierSession(
     Coop coop, pcclTeam innerTeam, pcclTeam outerTeam, pcclGin gin,
@@ -34,7 +49,7 @@ PCCL_DEVICE_INLINE pcclBarrierSession<Coop>::pcclBarrierSession(
     Coop coop, pcclTeamTagWorld, pcclGin gin, uint32_t index, bool multimem
   ):
   pcclBarrierSession<Coop>(
-    coop, pcclTeamLsa(gin.comm), pcclTeamRail(gin.comm), gin,
+    coop, pcclTeamLsa(gin.comm), pccl::gin::internal::hybridBarrierTeam(gin.comm), gin,
     gin.comm.hybridLsaBarrier, gin.comm.hybridRailGinBarrier,
     index, multimem, gin.comm.lsaMultimem
   ) {
@@ -60,6 +75,28 @@ PCCL_DEVICE_INLINE pcclBarrierSession<Coop>::pcclBarrierSession(
     pccl::utility::Absent(),
     pccl::utility::present(coop, gin, pcclTeamRail(gin.comm), gin.comm.hybridRailGinBarrier, index)
   ) {
+  // World and rail sessions share the hybrid handle. Use the same index
+  // width and the same sender slots even when the rail is only a subset.
+  auto& bar = this->outerGinBar.thing;
+  pcclTeam context = pccl::gin::internal::hybridBarrierTeam(gin.comm);
+  assert(bar.team.stride % context.stride == 0);
+  bar.signalStride = bar.team.stride / context.stride;
+  int first = context.rank - bar.team.rank * bar.signalStride;
+  bar.signal = bar.handle.signal0 + index * context.nRanks + first;
+}
+
+template<typename Coop>
+PCCL_DEVICE_INLINE pcclBarrierSession<Coop>::pcclBarrierSession(
+    Coop coop, pcclTeamTagWorld tag, pcclGinAllContexts allCtx, uint32_t index, bool multimem)
+  : pcclBarrierSession(coop, tag, pcclGin(allCtx.comm, 0), index, multimem) {
+  this->outerGinBar.thing.fenceAllContexts = true;
+}
+
+template<typename Coop>
+PCCL_DEVICE_INLINE pcclBarrierSession<Coop>::pcclBarrierSession(
+    Coop coop, pcclTeamTagRail tag, pcclGinAllContexts allCtx, uint32_t index)
+  : pcclBarrierSession(coop, tag, pcclGin(allCtx.comm, 0), index) {
+  this->outerGinBar.thing.fenceAllContexts = true;
 }
 
 template<typename Coop>
@@ -112,6 +149,34 @@ PCCL_DEVICE_INLINE pcclResult_t pcclBarrierSession<Coop>::sync(
     );
   }
   return lsaResult != pcclSuccess ? lsaResult : railResult;
+}
+
+template <typename Coop>
+PCCL_DEVICE_INLINE void pcclBarrier(Coop coop, pcclTeamTagWorld tag, pcclGin gin, uint32_t index,
+                                    hggc::memory_order ord, pcclGinFenceLevel fence, bool multimem) {
+  pcclBarrierSession<Coop> session(coop, tag, gin, index, multimem);
+  session.sync(coop, ord, fence);
+}
+
+template <typename Coop>
+PCCL_DEVICE_INLINE void pcclBarrier(Coop coop, pcclTeamTagRail tag, pcclGin gin, uint32_t index, hggc::memory_order ord,
+                                    pcclGinFenceLevel fence) {
+  pcclBarrierSession<Coop> session(coop, tag, gin, index);
+  session.sync(coop, ord, fence);
+}
+
+template <typename Coop>
+PCCL_DEVICE_INLINE void pcclBarrier(Coop coop, pcclTeamTagWorld tag, pcclGinAllContexts gin, uint32_t index,
+                                    hggc::memory_order ord, pcclGinFenceLevel fence, bool multimem) {
+  pcclBarrierSession<Coop> session(coop, tag, gin, index, multimem);
+  session.sync(coop, ord, fence);
+}
+
+template <typename Coop>
+PCCL_DEVICE_INLINE void pcclBarrier(Coop coop, pcclTeamTagRail tag, pcclGinAllContexts gin, uint32_t index, hggc::memory_order ord,
+                                    pcclGinFenceLevel fence) {
+  pcclBarrierSession<Coop> session(coop, tag, gin, index);
+  session.sync(coop, ord, fence);
 }
 #endif // PCCL_CHECK_HGGCCC
 

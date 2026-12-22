@@ -909,8 +909,10 @@ doca_error_t doca_gpu_verbs_export_multi_qps_dev(struct doca_gpu *gpu_dev,
         goto out;
     }
 
+    // Preserve the rank index of sparse peer arrays. Unused entries stay zero.
     for (unsigned int qp_idx = 0; qp_idx < num_qps; qp_idx++) {
         qp = qps[qp_idx];
+        if (qp == nullptr) continue;
         assert(qp->qp_cpu != nullptr);
         need_cpu_mapping |=
             (qp->send_dbr_mode_ext == DOCA_GPUNETIO_VERBS_SEND_DBR_MODE_EXT_NO_DBR_SW_EMULATED);
@@ -935,6 +937,7 @@ doca_error_t doca_gpu_verbs_export_multi_qps_dev(struct doca_gpu *gpu_dev,
 
     for (qp_idx = 0; qp_idx < num_qps; qp_idx++) {
         qp = qps[qp_idx];
+        if (qp == nullptr) continue;
         assert(qp->qp_cpu != nullptr);
         qp->qp_gpu = &(qp_gpus_d[qp_idx]);
         if ((qp->send_dbr_mode_ext == DOCA_GPUNETIO_VERBS_SEND_DBR_MODE_EXT_NO_DBR_SW_EMULATED) &&
@@ -974,6 +977,7 @@ doca_error_t doca_gpu_verbs_unexport_multi_qps_dev(struct doca_gpu *gpu_dev,
 
     for (unsigned int qp_idx = 0; qp_idx < num_qps; qp_idx++) {
         struct doca_gpu_verbs_qp *qp = qps[qp_idx];
+        if (qp == nullptr) continue;
         qp->qp_gpu = nullptr;
         qp->qp_gpu_h = nullptr;
     }

@@ -22,9 +22,23 @@ PCCL_DEVICE_INLINE size_t windowOffsetToGinOffset(pcclWindow_t window, size_t of
   return 4096*size_t(loadConst(&window->ginOffset4K)) + offset;
 }
 
-PCCL_DEVICE_INLINE pcclGinWindow_t getGinWindow(pcclWindow_t window, int connectionId) {
+PCCL_DEVICE_INLINE pcclGinWindow_t getGinWindow(pcclWindow_t win, int backendIndex, int connectionId) {
   using pccl::utility::loadConst;
-  return loadConst(&window->ginWins[connectionId]);
+  if (backendIndex == 0) {
+    return loadConst(&win->ginWins[connectionId]);
+  }
+  size_t idx = (size_t)backendIndex * loadConst(&win->numSegments);
+  return loadConst(&win->ginMultiSegmentWins[idx].ginWins[connectionId]);
+}
+
+PCCL_DEVICE_INLINE pcclGinWindow_t getSegmentGinWindow(
+  pcclWindow_t win, int seg, struct pcclSegmentWindow const& segWin, int backendIndex, int connectionId) {
+  using pccl::utility::loadConst;
+  if (backendIndex == 0) {
+    return loadConst(&segWin.ginWins[connectionId]);
+  }
+  size_t idx = (size_t)backendIndex * loadConst(&win->numSegments) + seg;
+  return loadConst(&win->ginMultiSegmentWins[idx].ginWins[connectionId]);
 }
 
 PCCL_DEVICE_INLINE int teamRankToGinRank(pcclDevComm const& comm, pcclTeam team, int teamRank) {
@@ -38,6 +52,8 @@ PCCL_DEVICE_INLINE int teamRankToGinRank(pcclDevComm const& comm, pcclTeam team,
 
 // Multi-segment put/get helpers
 PCCL_DEVICE_INLINE void findSegmentFromWindow(pcclWindow_t win, size_t offset, int* outSeg, size_t* outSegOffset) {
+  // Registrations describe whole allocations even if the window starts within the first segment.
+  offset = windowOffsetToGinOffset(win, offset);
   int seg = 0;
   size_t segOffset = offset;
   size_t cumulative = 0;
@@ -70,6 +86,27 @@ PCCL_DEVICE_INLINE void advanceSegmentCursor(
   }
 }
 
+template <bool EnableTimeout>
+PCCL_DEVICE_INLINE pcclResult_t waitRollingLessEq(pcclGinOffsetPtr ref, uint64_t least, int bits,
+                                                  hggc::memory_order ord, uint32_t* abortFlag, uint64_t timeoutCycles) {
+  using pccl::utility::testAbort;
+  uint32_t steps = 0;
+  uint64_t startCycle;
+  if PCCL_IF_CONSTEXPR (EnableTimeout) {
+    startCycle = clock64();
+  }
+  least += ref.offset;
+  #pragma unroll 1
+  while (true) {
+    uint64_t got = hggc::atomic_ref<uint64_t>{*ref.ptr}.load(ord);
+    if (pccl::utility::rollingLessEq(least, got, bits)) return pcclSuccess;
+    if PCCL_IF_CONSTEXPR (EnableTimeout) {
+      if (clock64() - startCycle >= timeoutCycles) return pcclTimeout;
+    }
+    if (testAbort(abortFlag, steps)) return pcclSuccess;
+  }
+}
+
 } // namespace internal
 } // namespace gin
 } // namespace pccl
@@ -92,7 +129,8 @@ PCCL_DEVICE_INLINE void pcclGinInitCommon(GinType* gin, pcclDevComm const& comm,
 
   gin->_ginBackend = comm.ginNetDeviceTypes[gin->connectionId];
   gin->_ginHandle = comm.ginHandles[gin->connectionId];
-  gin->_signalShadows = comm.ginSignalShadows + contextIndex * comm.ginSignalCount;
+  gin->_signalShadows = comm.ginSignalShadows;
+  if (comm.ginSignalCount) gin->_signalShadows += size_t(contextIndex) * comm.ginSignalCount;
 }
 
 template<unsigned beMask>
@@ -120,21 +158,32 @@ PCCL_DEVICE_INLINE void pcclGin_C_initWithResourceSharingMode(
   ::new (net) pcclGin_C(comm, backendMask, contextIndex, resourceSharingMode);
 }
 
+PCCL_DEVICE_INLINE void pcclGinInitPeers(pcclGinCtx& ctx, pcclDevComm const& comm) {
+  ctx.peerArray = comm.resourceWindow_inlined.ginPeerArray;
+  ctx.peerArrayCount = comm.resourceWindow_inlined.ginPeerArrayCount;
+  if (comm.ginIsRailed) {
+    pcclTeam teamRail = pcclTeamRail(comm);
+    ctx.rank = teamRail.rank;
+    ctx.nRanks = teamRail.nRanks;
+    // In a rail-only communicator connections are already numbered by rail rank.
+    ctx.peerStride = 1;
+  } else {
+    ctx.rank = comm.rank;
+    ctx.nRanks = comm.nRanks;
+    ctx.peerStride = comm.ginContextStride ? comm.ginContextStride : 1;
+  }
+}
+
 template<unsigned beMask>
 PCCL_DEVICE_INLINE pcclGinCtx_M<beMask> pcclGin_BackendMask<beMask>::_makeCtx() const {
   pcclGinCtx_M<beMask> ans;
+  ans.backendMask = beMask;
   ans.backend = (pcclNetDeviceType)_ginBackend;
-  if (comm.ginIsRailed) {
-    pcclTeam teamRail = pcclTeamRail(comm);
-    ans.rank = teamRail.rank;
-    ans.nRanks = teamRail.nRanks;
-  } else {
-    ans.rank = comm.rank;
-    ans.nRanks = comm.nRanks;
-  }
+  pcclGinInitPeers(ans, comm);
   ans.handle = _ginHandle;
   ans.contextId = contextId;
   ans.resourceSharingMode = (uint8_t)this->resourceSharingMode;
+  ans.ginExtendedContext = comm.ginExtendedContext;
   ans.abortFlag = comm.abortFlag;
   return ans;
 }
@@ -143,17 +192,11 @@ PCCL_DEVICE_INLINE pcclGinCtx pcclGin_C_makeCtx(pcclGin_C* net) {
   pcclGinCtx ans;
   ans.backendMask = net->backendMask;
   ans.backend = (pcclNetDeviceType)net->_ginBackend;
-  if (net->comm.ginIsRailed) {
-    pcclTeam teamRail = pcclTeamRail(net->comm);
-    ans.rank = teamRail.rank;
-    ans.nRanks = teamRail.nRanks;
-  } else {
-    ans.rank = net->comm.rank;
-    ans.nRanks = net->comm.nRanks;
-  }
+  pcclGinInitPeers(ans, net->comm);
   ans.handle = net->_ginHandle;
   ans.contextId = net->contextId;
   ans.resourceSharingMode = (uint8_t)net->resourceSharingMode;
+  ans.ginExtendedContext = net->comm.ginExtendedContext;
   ans.abortFlag = net->comm.abortFlag;
   return ans;
 }
@@ -172,42 +215,240 @@ PCCL_DEVICE_INLINE constexpr pcclGinDescriptorSmem* pcclGin_getDescriptor(pcclGi
 ////////////////////////////////////////////////////////////////////////////////
 // pcclGin signal helpers:
 
-template<typename RemoteAction>
-PCCL_DEVICE_INLINE constexpr pcclGinSignalOp_t pcclGin_getSignalOp(RemoteAction) { return (pcclGinSignalOp_t)0; }
-template<typename RemoteAction>
-PCCL_DEVICE_INLINE constexpr uint64_t pcclGin_getSignalOpArg(RemoteAction) { return 0; }
-template<typename RemoteAction>
-PCCL_DEVICE_INLINE constexpr pcclGinSignalDescriptor pcclGin_getSignalDescriptor(pcclGin const&, RemoteAction) {
+template <typename RemoteAction>
+PCCL_DEVICE_INLINE constexpr pcclGinSignalOp_t pcclGin_getSignalOp(RemoteAction) {
+  return (pcclGinSignalOp_t)0;
+}
+template <typename RemoteAction>
+PCCL_DEVICE_INLINE constexpr uint64_t pcclGin_getSignalOpArg(RemoteAction) {
+  return 0;
+}
+template <unsigned beMask, typename RemoteAction>
+PCCL_DEVICE_INLINE constexpr pcclGinSignalDescriptor pcclGin_getSignalDescriptor(pcclGin_BackendMask<beMask> const&,
+                                                                                 RemoteAction) {
   pcclGinSignalDescriptor desc{};
   desc.type = PCCL_GIN_SIGNAL_TYPE_NONE;
   return desc;
 }
 
-PCCL_DEVICE_INLINE constexpr pcclGinSignalDescriptor pcclGin_getSignalDescriptor(pcclGin const& net, pcclGin_SignalInc arg) {
+template <unsigned beMask>
+PCCL_DEVICE_INLINE pcclGinSignalDescriptor pcclGin_getSignalDescriptor(pcclGin_BackendMask<beMask> const& net,
+                                                                       pcclGin_SignalInc arg) {
   pcclGinSignalDescriptor desc{};
   desc.type = PCCL_GIN_SIGNAL_TYPE_INDEXED;
   desc.indexedSignal.signalId = arg.signal;
+  desc.isStrong = net.comm.ginStrongLegacySignals;
   return desc;
 }
-PCCL_DEVICE_INLINE constexpr pcclGinSignalOp_t pcclGin_getSignalOp(pcclGin_SignalInc) { return pcclGinSignalInc; }
-PCCL_DEVICE_INLINE constexpr uint64_t pcclGin_getSignalOpArg(pcclGin_SignalInc) { return 1; }
+PCCL_DEVICE_INLINE constexpr pcclGinSignalOp_t pcclGin_getSignalOp(pcclGin_SignalInc) {
+  return pcclGinSignalInc;
+}
+PCCL_DEVICE_INLINE constexpr uint64_t pcclGin_getSignalOpArg(pcclGin_SignalInc) {
+  return 1;
+}
 
-PCCL_DEVICE_INLINE constexpr pcclGinSignalDescriptor pcclGin_getSignalDescriptor(pcclGin const& net, pcclGin_SignalAdd arg) {
+template <unsigned beMask>
+PCCL_DEVICE_INLINE constexpr pcclGinSignalDescriptor pcclGin_getSignalDescriptor(pcclGin_BackendMask<beMask> const& net,
+                                                                                 pcclGin_StrongSignalInc arg) {
   pcclGinSignalDescriptor desc{};
   desc.type = PCCL_GIN_SIGNAL_TYPE_INDEXED;
   desc.indexedSignal.signalId = arg.signal;
+  desc.isStrong = true;
+  return desc;
+}
+PCCL_DEVICE_INLINE constexpr pcclGinSignalOp_t pcclGin_getSignalOp(pcclGin_StrongSignalInc) {
+  return pcclGinSignalInc;
+}
+PCCL_DEVICE_INLINE constexpr uint64_t pcclGin_getSignalOpArg(pcclGin_StrongSignalInc) {
+  return 1;
+}
+
+template <unsigned beMask>
+PCCL_DEVICE_INLINE constexpr pcclGinSignalDescriptor pcclGin_getSignalDescriptor(pcclGin_BackendMask<beMask> const& net,
+                                                                                 pcclGin_WeakSignalInc arg) {
+  pcclGinSignalDescriptor desc{};
+  desc.type = PCCL_GIN_SIGNAL_TYPE_INDEXED;
+  desc.indexedSignal.signalId = arg.signal;
+  desc.isStrong = false;
+  return desc;
+}
+PCCL_DEVICE_INLINE constexpr pcclGinSignalOp_t pcclGin_getSignalOp(pcclGin_WeakSignalInc) {
+  return pcclGinSignalInc;
+}
+PCCL_DEVICE_INLINE constexpr uint64_t pcclGin_getSignalOpArg(pcclGin_WeakSignalInc) {
+  return 1;
+}
+
+template <unsigned beMask>
+PCCL_DEVICE_INLINE pcclGinSignalDescriptor pcclGin_getSignalDescriptor(pcclGin_BackendMask<beMask> const& net,
+                                                                       pcclGin_SignalAdd arg) {
+  pcclGinSignalDescriptor desc{};
+  desc.type = PCCL_GIN_SIGNAL_TYPE_INDEXED;
+  desc.indexedSignal.signalId = arg.signal;
+  desc.isStrong = net.comm.ginStrongLegacySignals;
   return desc;
 }
 PCCL_DEVICE_INLINE constexpr pcclGinSignalOp_t pcclGin_getSignalOp(pcclGin_SignalAdd) {
   return pcclGinSignalAdd;
 }
-PCCL_DEVICE_INLINE constexpr uint64_t pcclGin_getSignalOpArg(pcclGin_SignalAdd arg) { return arg.value; }
+PCCL_DEVICE_INLINE constexpr uint64_t pcclGin_getSignalOpArg(pcclGin_SignalAdd arg) {
+  return arg.value;
+}
 
-PCCL_DEVICE_INLINE constexpr pcclGinSignalDescriptor pcclGin_getSignalDescriptor(
-    pcclGin const& net, pcclxGin_SignalSet arg) {
+template <unsigned beMask>
+PCCL_DEVICE_INLINE constexpr pcclGinSignalDescriptor pcclGin_getSignalDescriptor(pcclGin_BackendMask<beMask> const& net,
+                                                                                 pcclGin_StrongSignalAdd arg) {
   pcclGinSignalDescriptor desc{};
   desc.type = PCCL_GIN_SIGNAL_TYPE_INDEXED;
   desc.indexedSignal.signalId = arg.signal;
+  desc.isStrong = true;
+  return desc;
+}
+PCCL_DEVICE_INLINE constexpr pcclGinSignalOp_t pcclGin_getSignalOp(pcclGin_StrongSignalAdd) {
+  return pcclGinSignalAdd;
+}
+PCCL_DEVICE_INLINE constexpr uint64_t pcclGin_getSignalOpArg(pcclGin_StrongSignalAdd arg) {
+  return arg.value;
+}
+
+template <unsigned beMask>
+PCCL_DEVICE_INLINE constexpr pcclGinSignalDescriptor pcclGin_getSignalDescriptor(pcclGin_BackendMask<beMask> const& net,
+                                                                                 pcclGin_WeakSignalAdd arg) {
+  pcclGinSignalDescriptor desc{};
+  desc.type = PCCL_GIN_SIGNAL_TYPE_INDEXED;
+  desc.indexedSignal.signalId = arg.signal;
+  desc.isStrong = false;
+  return desc;
+}
+PCCL_DEVICE_INLINE constexpr pcclGinSignalOp_t pcclGin_getSignalOp(pcclGin_WeakSignalAdd) {
+  return pcclGinSignalAdd;
+}
+PCCL_DEVICE_INLINE constexpr uint64_t pcclGin_getSignalOpArg(pcclGin_WeakSignalAdd arg) {
+  return arg.value;
+}
+
+template <unsigned beMask>
+PCCL_DEVICE_INLINE pcclGinSignalDescriptor pcclGin_getSignalDescriptor(pcclGin_BackendMask<beMask> const& net,
+                                                                       pcclGin_VASignalInc arg) {
+  pcclGinSignalDescriptor desc{};
+  desc.type = PCCL_GIN_SIGNAL_TYPE_VA;
+  desc.vaSignal.signalWindow =
+    pccl::gin::internal::getGinWindow(arg.signalWindow, net.comm.backendIndex, net.connectionId);
+  desc.vaSignal.signalOffset = pccl::gin::internal::windowOffsetToGinOffset(arg.signalWindow, arg.signalOffset);
+  desc.vaSignal.pcclWindow = arg.signalWindow;
+  desc.isStrong = net.comm.ginStrongLegacySignals;
+  return desc;
+}
+PCCL_DEVICE_INLINE constexpr pcclGinSignalOp_t pcclGin_getSignalOp(pcclGin_VASignalInc) {
+  return pcclGinSignalInc;
+}
+PCCL_DEVICE_INLINE constexpr uint64_t pcclGin_getSignalOpArg(pcclGin_VASignalInc) {
+  return 1;
+}
+
+template <unsigned beMask>
+PCCL_DEVICE_INLINE pcclGinSignalDescriptor pcclGin_getSignalDescriptor(pcclGin_BackendMask<beMask> const& net,
+                                                                       pcclGin_StrongVASignalInc arg) {
+  pcclGinSignalDescriptor desc{};
+  desc.type = PCCL_GIN_SIGNAL_TYPE_VA;
+  desc.vaSignal.signalWindow =
+    pccl::gin::internal::getGinWindow(arg.signalWindow, net.comm.backendIndex, net.connectionId);
+  desc.vaSignal.signalOffset = pccl::gin::internal::windowOffsetToGinOffset(arg.signalWindow, arg.signalOffset);
+  desc.vaSignal.pcclWindow = arg.signalWindow;
+  desc.isStrong = true;
+  return desc;
+}
+PCCL_DEVICE_INLINE constexpr pcclGinSignalOp_t pcclGin_getSignalOp(pcclGin_StrongVASignalInc) {
+  return pcclGinSignalInc;
+}
+PCCL_DEVICE_INLINE constexpr uint64_t pcclGin_getSignalOpArg(pcclGin_StrongVASignalInc) {
+  return 1;
+}
+
+template <unsigned beMask>
+PCCL_DEVICE_INLINE pcclGinSignalDescriptor pcclGin_getSignalDescriptor(pcclGin_BackendMask<beMask> const& net,
+                                                                       pcclGin_WeakVASignalInc arg) {
+  pcclGinSignalDescriptor desc{};
+  desc.type = PCCL_GIN_SIGNAL_TYPE_VA;
+  desc.vaSignal.signalWindow =
+    pccl::gin::internal::getGinWindow(arg.signalWindow, net.comm.backendIndex, net.connectionId);
+  desc.vaSignal.signalOffset = pccl::gin::internal::windowOffsetToGinOffset(arg.signalWindow, arg.signalOffset);
+  desc.vaSignal.pcclWindow = arg.signalWindow;
+  desc.isStrong = false;
+  return desc;
+}
+PCCL_DEVICE_INLINE constexpr pcclGinSignalOp_t pcclGin_getSignalOp(pcclGin_WeakVASignalInc) {
+  return pcclGinSignalInc;
+}
+PCCL_DEVICE_INLINE constexpr uint64_t pcclGin_getSignalOpArg(pcclGin_WeakVASignalInc) {
+  return 1;
+}
+
+template <unsigned beMask>
+PCCL_DEVICE_INLINE pcclGinSignalDescriptor pcclGin_getSignalDescriptor(pcclGin_BackendMask<beMask> const& net,
+                                                                       pcclGin_VASignalAdd arg) {
+  pcclGinSignalDescriptor desc{};
+  desc.type = PCCL_GIN_SIGNAL_TYPE_VA;
+  desc.vaSignal.signalWindow =
+    pccl::gin::internal::getGinWindow(arg.signalWindow, net.comm.backendIndex, net.connectionId);
+  desc.vaSignal.signalOffset = pccl::gin::internal::windowOffsetToGinOffset(arg.signalWindow, arg.signalOffset);
+  desc.vaSignal.pcclWindow = arg.signalWindow;
+  desc.isStrong = net.comm.ginStrongLegacySignals;
+  return desc;
+}
+PCCL_DEVICE_INLINE constexpr pcclGinSignalOp_t pcclGin_getSignalOp(pcclGin_VASignalAdd) {
+  return pcclGinSignalAdd;
+}
+PCCL_DEVICE_INLINE constexpr uint64_t pcclGin_getSignalOpArg(pcclGin_VASignalAdd arg) {
+  return arg.value;
+}
+
+template <unsigned beMask>
+PCCL_DEVICE_INLINE pcclGinSignalDescriptor pcclGin_getSignalDescriptor(pcclGin_BackendMask<beMask> const& net,
+                                                                       pcclGin_StrongVASignalAdd arg) {
+  pcclGinSignalDescriptor desc{};
+  desc.type = PCCL_GIN_SIGNAL_TYPE_VA;
+  desc.vaSignal.signalWindow =
+    pccl::gin::internal::getGinWindow(arg.signalWindow, net.comm.backendIndex, net.connectionId);
+  desc.vaSignal.signalOffset = pccl::gin::internal::windowOffsetToGinOffset(arg.signalWindow, arg.signalOffset);
+  desc.vaSignal.pcclWindow = arg.signalWindow;
+  desc.isStrong = true;
+  return desc;
+}
+PCCL_DEVICE_INLINE constexpr pcclGinSignalOp_t pcclGin_getSignalOp(pcclGin_StrongVASignalAdd) {
+  return pcclGinSignalAdd;
+}
+PCCL_DEVICE_INLINE constexpr uint64_t pcclGin_getSignalOpArg(pcclGin_StrongVASignalAdd arg) {
+  return arg.value;
+}
+
+template <unsigned beMask>
+PCCL_DEVICE_INLINE pcclGinSignalDescriptor pcclGin_getSignalDescriptor(pcclGin_BackendMask<beMask> const& net,
+                                                                       pcclGin_WeakVASignalAdd arg) {
+  pcclGinSignalDescriptor desc{};
+  desc.type = PCCL_GIN_SIGNAL_TYPE_VA;
+  desc.vaSignal.signalWindow =
+    pccl::gin::internal::getGinWindow(arg.signalWindow, net.comm.backendIndex, net.connectionId);
+  desc.vaSignal.signalOffset = pccl::gin::internal::windowOffsetToGinOffset(arg.signalWindow, arg.signalOffset);
+  desc.vaSignal.pcclWindow = arg.signalWindow;
+  desc.isStrong = false;
+  return desc;
+}
+PCCL_DEVICE_INLINE constexpr pcclGinSignalOp_t pcclGin_getSignalOp(pcclGin_WeakVASignalAdd) {
+  return pcclGinSignalAdd;
+}
+PCCL_DEVICE_INLINE constexpr uint64_t pcclGin_getSignalOpArg(pcclGin_WeakVASignalAdd arg) {
+  return arg.value;
+}
+
+////////////////////////////////////////////////////////////////////////////////
+template <unsigned beMask>
+PCCL_DEVICE_INLINE constexpr pcclGinSignalDescriptor pcclGin_getSignalDescriptor(
+    pcclGin_BackendMask<beMask> const& net, pcclxGin_SignalSet arg) {
+  pcclGinSignalDescriptor desc{};
+  desc.type = PCCL_GIN_SIGNAL_TYPE_INDEXED;
+  desc.indexedSignal.signalId = arg.signal;
+  desc.isStrong = true;
   return desc;
 }
 PCCL_DEVICE_INLINE constexpr pcclGinSignalOp_t pcclGin_getSignalOp(pcclxGin_SignalSet) {
@@ -215,38 +456,14 @@ PCCL_DEVICE_INLINE constexpr pcclGinSignalOp_t pcclGin_getSignalOp(pcclxGin_Sign
 }
 PCCL_DEVICE_INLINE constexpr uint64_t pcclGin_getSignalOpArg(pcclxGin_SignalSet arg) { return arg.value; }
 
-PCCL_DEVICE_INLINE pcclGinSignalDescriptor pcclGin_getSignalDescriptor(pcclGin const& net, pcclGin_VASignalInc arg) {
+template <unsigned beMask>
+PCCL_DEVICE_INLINE pcclGinSignalDescriptor pcclGin_getSignalDescriptor(pcclGin_BackendMask<beMask> const& net, pcclxGin_VASignalSet arg) {
   pcclGinSignalDescriptor desc{};
   desc.type = PCCL_GIN_SIGNAL_TYPE_VA;
-  desc.vaSignal.signalWindow = pccl::gin::internal::getGinWindow(arg.signalWindow, net.connectionId);
+  desc.vaSignal.signalWindow = pccl::gin::internal::getGinWindow(arg.signalWindow, net.comm.backendIndex, net.connectionId);
   desc.vaSignal.signalOffset = pccl::gin::internal::windowOffsetToGinOffset(arg.signalWindow, arg.signalOffset);
   desc.vaSignal.pcclWindow = arg.signalWindow;
-  return desc;
-}
-PCCL_DEVICE_INLINE constexpr pcclGinSignalOp_t pcclGin_getSignalOp(pcclGin_VASignalInc arg) {
-  return pcclGinSignalInc;
-}
-PCCL_DEVICE_INLINE constexpr uint64_t pcclGin_getSignalOpArg(pcclGin_VASignalInc arg) { return 1; }
-
-PCCL_DEVICE_INLINE pcclGinSignalDescriptor pcclGin_getSignalDescriptor(pcclGin const& net, pcclGin_VASignalAdd arg) {
-  pcclGinSignalDescriptor desc{};
-  desc.type = PCCL_GIN_SIGNAL_TYPE_VA;
-  desc.vaSignal.signalWindow = pccl::gin::internal::getGinWindow(arg.signalWindow, net.connectionId);
-  desc.vaSignal.signalOffset = pccl::gin::internal::windowOffsetToGinOffset(arg.signalWindow, arg.signalOffset);
-  desc.vaSignal.pcclWindow = arg.signalWindow;
-  return desc;
-}
-PCCL_DEVICE_INLINE constexpr pcclGinSignalOp_t pcclGin_getSignalOp(pcclGin_VASignalAdd arg) {
-  return pcclGinSignalAdd;
-}
-PCCL_DEVICE_INLINE constexpr uint64_t pcclGin_getSignalOpArg(pcclGin_VASignalAdd arg) { return arg.value; }
-
-PCCL_DEVICE_INLINE pcclGinSignalDescriptor pcclGin_getSignalDescriptor(pcclGin const& net, pcclxGin_VASignalSet arg) {
-  pcclGinSignalDescriptor desc{};
-  desc.type = PCCL_GIN_SIGNAL_TYPE_VA;
-  desc.vaSignal.signalWindow = pccl::gin::internal::getGinWindow(arg.signalWindow, net.connectionId);
-  desc.vaSignal.signalOffset = pccl::gin::internal::windowOffsetToGinOffset(arg.signalWindow, arg.signalOffset);
-  desc.vaSignal.pcclWindow = arg.signalWindow;
+  desc.isStrong = true;
   return desc;
 }
 PCCL_DEVICE_INLINE constexpr pcclGinSignalOp_t pcclGin_getSignalOp(pcclxGin_VASignalSet) {
@@ -258,17 +475,37 @@ PCCL_DEVICE_INLINE constexpr uint64_t pcclGin_getSignalOpArg(pcclxGin_VASignalSe
 ////////////////////////////////////////////////////////////////////////////////
 // pcclGin counter helpers:
 
-template<typename LocalAction>
-PCCL_DEVICE_INLINE constexpr bool pcclGin_isCounter(LocalAction) { return false; }
-template<typename LocalAction>
-PCCL_DEVICE_INLINE constexpr pcclGinCounter_t pcclGin_getCounterId(pcclGin const&, LocalAction) { return -1u; }
+template <typename LocalAction>
+PCCL_DEVICE_INLINE constexpr bool pcclGin_isCounter(LocalAction) {
+  return false;
+}
+template <unsigned beMask, typename LocalAction>
+PCCL_DEVICE_INLINE constexpr pcclGinCounter_t pcclGin_getCounterId(pcclGin_BackendMask<beMask> const&, LocalAction) {
+  return -1u;
+}
 
-PCCL_DEVICE_INLINE constexpr bool pcclGin_isCounter(pcclGin_CounterInc) { return true; }
-PCCL_DEVICE_INLINE constexpr pcclGinCounter_t pcclGin_getCounterId(pcclGin const& net, pcclGin_CounterInc arg) { return arg.counter; }
+PCCL_DEVICE_INLINE constexpr bool pcclGin_isCounter(pcclGin_CounterInc) {
+  return true;
+}
+template <unsigned beMask>
+PCCL_DEVICE_INLINE constexpr pcclGinCounter_t pcclGin_getCounterId(pcclGin_BackendMask<beMask> const& net,
+                                                                   pcclGin_CounterInc arg) {
+  return arg.counter;
+}
+
+PCCL_DEVICE_INLINE constexpr bool pcclGin_isCounter(pcclGin_WeakCounterInc) {
+  return true;
+}
+template <unsigned beMask>
+PCCL_DEVICE_INLINE constexpr pcclGinCounter_t pcclGin_getCounterId(pcclGin_BackendMask<beMask> const& net,
+                                                                   pcclGin_WeakCounterInc arg) {
+  return arg.counter;
+}
 
 ////////////////////////////////////////////////////////////////////////////////
 
 ////////////////////////////////////////////////////////////////////////////////
+
 // pcclGin bufType helpers:
 
 PCCL_DEVICE_INLINE constexpr bool pcclGin_isDeviceOnly(pcclGin_SegmentDevice) { return true; }
@@ -297,13 +534,14 @@ PCCL_DEVICE_INLINE void pcclGinPut_v2(
   if (isSignal) {
     signal.type = PCCL_GIN_SIGNAL_TYPE_INDEXED;
     signal.indexedSignal.signalId = signalId;
+    signal.isStrong = net->comm.ginStrongLegacySignals;
   }
   if (coop.thread_rank() == 0) {
     pcclGinCall<pcclGinApi_Put>(ctx,
       pcclCoopThread(), teamRankToGinRank(net->comm, team, peer), /*hasWins=*/true,
-      loadConst(&dstWin->ginWins[net->connectionId]),
+      pccl::gin::internal::getGinWindow(dstWin, net->comm.backendIndex, net->connectionId),
       4096*size_t(loadConst(&dstWin->ginOffset4K)) + dstOffset,
-      loadConst(&srcWin->ginWins[net->connectionId]),
+      pccl::gin::internal::getGinWindow(srcWin, net->comm.backendIndex, net->connectionId),
       4096*size_t(loadConst(&srcWin->ginOffset4K)) + srcOffset, bytes,
       signal,
       signalOp,
@@ -362,9 +600,9 @@ PCCL_DEVICE_INLINE void pcclGin_BackendMask<beMask>::put(
     if (pcclGin_isDeviceOnly(bufType)) {
       pcclGinCall<pcclGinApi_Put>(ctx,
           pcclCoopThread(), teamRankToGinRank(this->comm, team, peer), /*hasWins=*/true,
-          loadConst(&dstWin->ginWins[this->connectionId]),
+          pccl::gin::internal::getGinWindow(dstWin, this->comm.backendIndex, this->connectionId),
           4096*size_t(loadConst(&dstWin->ginOffset4K)) + dstOffset,
-          loadConst(&srcWin->ginWins[this->connectionId]),
+          pccl::gin::internal::getGinWindow(srcWin, this->comm.backendIndex, this->connectionId),
           4096*size_t(loadConst(&srcWin->ginOffset4K)) + srcOffset, bytes,
           pcclGin_getSignalDescriptor(*this, remoteAction),
           pcclGin_getSignalOp(remoteAction),
@@ -381,9 +619,9 @@ PCCL_DEVICE_INLINE void pcclGin_BackendMask<beMask>::put(
       if (srcWin->numSegments == 1 && dstWin->numSegments == 1) {
         pcclGinCall<pcclGinApi_Put>(ctx,
             pcclCoopThread(), teamRankToGinRank(this->comm, team, peer), /*hasWins=*/true,
-            loadConst(&dstWin->ginWins[this->connectionId]),
+            pccl::gin::internal::getGinWindow(dstWin, this->comm.backendIndex, this->connectionId),
             4096*size_t(loadConst(&dstWin->ginOffset4K)) + dstOffset,
-            loadConst(&srcWin->ginWins[this->connectionId]),
+            pccl::gin::internal::getGinWindow(srcWin, this->comm.backendIndex, this->connectionId),
             4096*size_t(loadConst(&srcWin->ginOffset4K)) + srcOffset, bytes,
             pcclGin_getSignalDescriptor(*this, remoteAction),
             pcclGin_getSignalOp(remoteAction),
@@ -421,9 +659,9 @@ PCCL_DEVICE_INLINE void pcclGin_BackendMask<beMask>::put(
           const bool isLastPut = (remaining == putSize);
           pcclGinCall<pcclGinApi_Put>(ctx,
               pcclCoopThread(), teamRankToGinRank(this->comm, team, peer), /*hasWins=*/true,
-              loadConst(&dstWin->ginMultiSegmentWins[dstSeg].ginWins[this->connectionId]),
+              pccl::gin::internal::getSegmentGinWindow(dstWin, dstSeg, dstSegmentWindow, this->comm.backendIndex, this->connectionId),
               dstSegOffset,
-              loadConst(&srcWin->ginMultiSegmentWins[srcSeg].ginWins[this->connectionId]),
+              pccl::gin::internal::getSegmentGinWindow(srcWin, srcSeg, srcSegmentWindow, this->comm.backendIndex, this->connectionId),
               srcSegOffset, putSize,
               isLastPut ? pcclGin_getSignalDescriptor(*this, remoteAction) : pcclGin_getSignalDescriptor(*this, pcclGin_None{}),
               pcclGin_getSignalOp(remoteAction),
@@ -496,7 +734,7 @@ PCCL_DEVICE_INLINE void pcclGin_BackendMask<beMask>::putValue(
   if (coop.thread_rank() == 0) {
     pcclGinCall<pcclGinApi_PutValue>(this->_makeCtx(),
       pcclCoopThread(), teamRankToGinRank(this->comm, team, peer),
-      loadConst(&dstWin->ginWins[this->connectionId]),
+      pccl::gin::internal::getGinWindow(dstWin, this->comm.backendIndex, this->connectionId),
       4096*size_t(loadConst(&dstWin->ginOffset4K)) + dstOffset,
       value,
       pcclGin_getSignalDescriptor(*this, remoteAction),
@@ -530,13 +768,14 @@ PCCL_DEVICE_INLINE void pcclGinPutValue_v2(
     if (isSignal) {
       signal.type = PCCL_GIN_SIGNAL_TYPE_INDEXED;
       signal.indexedSignal.signalId = signalId;
+      signal.isStrong = net->comm.ginStrongLegacySignals;
     }
     pcclGinCtx ctx = pcclGin_C_makeCtx(net);
     // Dispatch based on size to call with appropriate type
     if (size == 1) {
       pcclGinCall<pcclGinApi_PutValue>(ctx,
         pcclCoopThread(), teamRankToGinRank(net->comm, team, peer),
-        loadConst(&dstWin->ginWins[net->connectionId]),
+        pccl::gin::internal::getGinWindow(dstWin, net->comm.backendIndex, net->connectionId),
         4096*size_t(loadConst(&dstWin->ginOffset4K)) + dstOffset,
         (uint8_t)value,
         signal, signalOp, signalOpArg,
@@ -544,7 +783,7 @@ PCCL_DEVICE_INLINE void pcclGinPutValue_v2(
     } else if (size == 2) {
       pcclGinCall<pcclGinApi_PutValue>(ctx,
         pcclCoopThread(), teamRankToGinRank(net->comm, team, peer),
-        loadConst(&dstWin->ginWins[net->connectionId]),
+        pccl::gin::internal::getGinWindow(dstWin, net->comm.backendIndex, net->connectionId),
         4096*size_t(loadConst(&dstWin->ginOffset4K)) + dstOffset,
         (uint16_t)value,
         signal, signalOp, signalOpArg,
@@ -552,7 +791,7 @@ PCCL_DEVICE_INLINE void pcclGinPutValue_v2(
     } else if (size == 4) {
       pcclGinCall<pcclGinApi_PutValue>(ctx,
         pcclCoopThread(), teamRankToGinRank(net->comm, team, peer),
-        loadConst(&dstWin->ginWins[net->connectionId]),
+        pccl::gin::internal::getGinWindow(dstWin, net->comm.backendIndex, net->connectionId),
         4096*size_t(loadConst(&dstWin->ginOffset4K)) + dstOffset,
         (uint32_t)value,
         signal, signalOp, signalOpArg,
@@ -560,7 +799,7 @@ PCCL_DEVICE_INLINE void pcclGinPutValue_v2(
     } else {
       pcclGinCall<pcclGinApi_PutValue>(ctx,
         pcclCoopThread(), teamRankToGinRank(net->comm, team, peer),
-        loadConst(&dstWin->ginWins[net->connectionId]),
+        pccl::gin::internal::getGinWindow(dstWin, net->comm.backendIndex, net->connectionId),
         4096*size_t(loadConst(&dstWin->ginOffset4K)) + dstOffset,
         value,
         signal, signalOp, signalOpArg,
@@ -650,6 +889,7 @@ PCCL_DEVICE_INLINE void pcclGinSignal_v2(
   if (isSignal) {
     signal.type = PCCL_GIN_SIGNAL_TYPE_INDEXED;
     signal.indexedSignal.signalId = signalId;
+    signal.isStrong = net->comm.ginStrongLegacySignals;
   }
   if (coop.thread_rank() == 0) {
     pcclGinCtx ctx = pcclGin_C_makeCtx(net);
@@ -682,11 +922,27 @@ PCCL_DEVICE_INLINE void pcclGinSignal(
 }
 
 template<unsigned beMask>
-template<typename Coop>
-PCCL_DEVICE_INLINE void pcclGin_BackendMask<beMask>::flush(Coop coop, hggc::memory_order ord) const {
+PCCL_DEVICE_INLINE bool pcclGin_BackendMask<beMask>::_supportsStrongSignal() const {
+  return !comm.resourceWindow_inlined.ginNoStrongSignals &&
+         (_ginBackend == PCCL_NET_DEVICE_GIN_GDAKI || _ginBackend == PCCL_NET_DEVICE_GIN_PROXY);
+}
+
+template<unsigned beMask>
+template<typename Coop, typename DescriptorSmem>
+PCCL_DEVICE_INLINE void pcclGin_BackendMask<beMask>::flush(Coop coop, hggc::memory_order ord, DescriptorSmem) const {
   coop.sync();
   pcclGinCall<pcclGinApi_Flush>(this->_makeCtx(), coop, ord, this->comm.abortFlag);
   coop.sync();
+}
+
+template<unsigned beMask>
+template<typename Coop, typename DescriptorSmem>
+PCCL_DEVICE_INLINE pcclResult_t pcclGin_BackendMask<beMask>::flush(
+    Coop coop, hggc::memory_order ord, DescriptorSmem, uint64_t timeoutCycles) const {
+  coop.sync();
+  pcclResult_t ret = pcclGinCall<pcclGinApi_Flush>(this->_makeCtx(), coop, ord, this->comm.abortFlag, timeoutCycles);
+  coop.sync();
+  return ret;
 }
 
 PCCL_DEVICE_INLINE void pcclGinFlush(
@@ -700,23 +956,34 @@ PCCL_DEVICE_INLINE void pcclGinFlush(
   coop.sync();
 }
 
-template<unsigned beMask>
-template<typename Coop>
-PCCL_DEVICE_INLINE void pcclGin_BackendMask<beMask>::waitCounter(
-    Coop coop, pcclGinCounter_t counter, uint64_t least, int bits, hggc::memory_order ord
-  ) const {
-  using pccl::utility::testAbort;
-  uint32_t steps = 0;
+template <unsigned beMask>
+template <typename Coop>
+PCCL_DEVICE_INLINE void pcclGin_BackendMask<beMask>::waitCounter(Coop coop, pcclGinCounter_t counter, uint64_t least,
+                                                                 int bits, hggc::memory_order ord) const {
   coop.sync();
   if (coop.thread_rank() == 0) {
-    uint64_t* ptr = pcclGinCall<pcclGinApi_GetCounterPtr>(this->_makeCtx(), counter);
-    uint64_t got;
-    #pragma unroll 1
-    do got = hggc::atomic_ref<uint64_t>{*ptr}.load(ord);
-    while (!pccl::utility::rollingLessEq(least, got, bits) && !testAbort(this->comm.abortFlag, steps));
+    auto ctr = pcclGinCall<pcclGinApi_GetCounterPtr>(this->_makeCtx(), counter);
+    (void)pccl::gin::internal::waitRollingLessEq</*EnableTimeout=*/false>({ctr, 0}, least, bits, ord, this->comm.abortFlag,
+                                                                          0ULL);
   }
   coop.sync();
 }
+
+template <unsigned beMask>
+template <typename Coop>
+PCCL_DEVICE_INLINE pcclResult_t pcclGin_BackendMask<beMask>::waitCounter(
+  Coop coop, pcclGinCounter_t counter, uint64_t least, int bits, hggc::memory_order ord, uint64_t timeoutCycles) const {
+  pcclResult_t ret = pcclSuccess;
+  coop.sync();
+  if (coop.thread_rank() == 0) {
+    auto ctr = pcclGinCall<pcclGinApi_GetCounterPtr>(this->_makeCtx(), counter);
+    ret = pccl::gin::internal::waitRollingLessEq</*EnableTimeout=*/true>({ctr, 0}, least, bits, ord, this->comm.abortFlag,
+                                                                         timeoutCycles);
+  }
+  coop.sync();
+  return ret;
+}
+
 
 PCCL_DEVICE_INLINE void pcclGinWaitCounter(
     pcclGin_C* net,
@@ -778,9 +1045,9 @@ PCCL_DEVICE_INLINE void pcclGin_BackendMask<beMask>::increaseSignalShadow(pcclGi
 
 template<unsigned beMask>
 PCCL_DEVICE_INLINE uint64_t pcclGin_BackendMask<beMask>::readSignal(pcclGinSignal_t signal, int bits, hggc::memory_order ord) const {
-  uint64_t* ptr = pcclGinCall<pcclGinApi_GetSignalPtr>(this->_makeCtx(), signal);
+  auto sig = pcclGinCall<pcclGinApi_GetSignalPtr>(this->_makeCtx(), signal);
   uint64_t mask = uint64_t(-1)>>(64-bits);
-  return mask & hggc::atomic_ref<uint64_t>{*ptr}.load(ord);
+  return mask & (hggc::atomic_ref<uint64_t>{*sig.ptr}.load(ord) - sig.offset);
 }
 
 template<unsigned beMask>
@@ -797,9 +1064,9 @@ PCCL_DEVICE_INLINE uint64_t pcclGinReadSignal(
     hggc::memory_order ord
   ) {
   pcclGinCtx ctx = pcclGin_C_makeCtx(net);
-  uint64_t* ptr = pcclGinCall<pcclGinApi_GetSignalPtr>(ctx, signal);
+  auto sig = pcclGinCall<pcclGinApi_GetSignalPtr>(ctx, signal);
   uint64_t mask = uint64_t(-1)>>(64-bits);
-  return mask & hggc::atomic_ref<uint64_t>{*ptr}.load(ord);
+  return mask & (hggc::atomic_ref<uint64_t>{*sig.ptr}.load(ord) - sig.offset);
 }
 
 
@@ -815,15 +1082,29 @@ PCCL_DEVICE_INLINE void pcclGin_BackendMask<beMask>::wait(pcclGinRequest_t& requ
   coop.sync();
 }
 
+template <unsigned beMask>
+template <typename Coop, typename DescriptorSmem>
+PCCL_DEVICE_INLINE pcclResult_t pcclGin_BackendMask<beMask>::wait(pcclGinRequest_t& request, Coop coop,
+                                                                  DescriptorSmem descriptor, hggc::memory_order ord,
+                                                                  uint64_t timeoutCycles) const {
+  pcclResult_t ret = pcclSuccess;
+  coop.sync();
+  if (coop.thread_rank() == 0) {
+    ret = pcclGinCall<pcclGinApi_Wait>(this->_makeCtx(), request, pcclGin_isDescriptor(descriptor),
+                                       pcclGin_getDescriptor(descriptor), ord, this->comm.abortFlag, timeoutCycles);
+  }
+  coop.sync();
+  return ret;
+}
+
 template<unsigned beMask>
-template<typename Coop>
-PCCL_DEVICE_INLINE void pcclGin_BackendMask<beMask>::flushAsync(pcclTeam team, uint32_t peer, pcclGinRequest_t* outRequest,
-                                                                Coop coop, uint32_t optFlags) const {
+template<typename Coop, typename DescriptorSmem>
+PCCL_DEVICE_INLINE void pcclGin_BackendMask<beMask>::flushAsync(
+    pcclTeam team, uint32_t peer, pcclGinRequest_t* outRequest, Coop coop, uint32_t optFlags, DescriptorSmem) const {
   using pccl::gin::internal::teamRankToGinRank;
   coop.sync();
   if (coop.thread_rank() == 0) {
-    pcclGinCall<pcclGinApi_FlushAsync>(this->_makeCtx(), teamRankToGinRank(this->comm, team, peer), outRequest,
-                                       optFlags);
+    pcclGinCall<pcclGinApi_FlushAsync>(this->_makeCtx(), teamRankToGinRank(this->comm, team, peer), outRequest, optFlags);
   }
   coop.sync();
 }
@@ -844,9 +1125,9 @@ PCCL_DEVICE_INLINE void pcclGin_BackendMask<beMask>::get(
   if (pcclGin_isDeviceOnly(bufType)) {
     pcclGinCall<pcclGinApi_Get>(ctx, coop,
         teamRankToGinRank(this->comm, team, peer),
-        loadConst(&remoteWnd->ginWins[this->connectionId]),
+        pccl::gin::internal::getGinWindow(remoteWnd, this->comm.backendIndex, this->connectionId),
         4096*size_t(loadConst(&remoteWnd->ginOffset4K)) + remoteOffset,
-        loadConst(&localWnd->ginWins[this->connectionId]),
+        pccl::gin::internal::getGinWindow(localWnd, this->comm.backendIndex, this->connectionId),
         4096*size_t(loadConst(&localWnd->ginOffset4K)) + localOffset, bytes,
         pcclGin_isDescriptor(descriptor),
         pcclGin_getDescriptor(descriptor),
@@ -855,9 +1136,9 @@ PCCL_DEVICE_INLINE void pcclGin_BackendMask<beMask>::get(
     if (remoteWnd->numSegments == 1 && localWnd->numSegments == 1) {
       pcclGinCall<pcclGinApi_Get>(ctx, coop,
           teamRankToGinRank(this->comm, team, peer),
-          loadConst(&remoteWnd->ginWins[this->connectionId]),
+          pccl::gin::internal::getGinWindow(remoteWnd, this->comm.backendIndex, this->connectionId),
           4096*size_t(loadConst(&remoteWnd->ginOffset4K)) + remoteOffset,
-          loadConst(&localWnd->ginWins[this->connectionId]),
+          pccl::gin::internal::getGinWindow(localWnd, this->comm.backendIndex, this->connectionId),
           4096*size_t(loadConst(&localWnd->ginOffset4K)) + localOffset, bytes,
           pcclGin_isDescriptor(descriptor),
           pcclGin_getDescriptor(descriptor),
@@ -877,9 +1158,9 @@ PCCL_DEVICE_INLINE void pcclGin_BackendMask<beMask>::get(
         const size_t getSize = pccl::gin::internal::getSegmentChunkSize(remoteRemaining, localRemaining, remaining);
         pcclGinCall<pcclGinApi_Get>(ctx, coop,
             teamRankToGinRank(this->comm, team, peer),
-            loadConst(&remoteWnd->ginMultiSegmentWins[remoteSeg].ginWins[this->connectionId]),
+            pccl::gin::internal::getSegmentGinWindow(remoteWnd, remoteSeg, remoteSegmentWindow, this->comm.backendIndex, this->connectionId),
             remoteSegOffset,
-            loadConst(&localWnd->ginMultiSegmentWins[localSeg].ginWins[this->connectionId]),
+            pccl::gin::internal::getSegmentGinWindow(localWnd, localSeg, localSegmentWindow, this->comm.backendIndex, this->connectionId),
             localSegOffset, getSize,
             pcclGin_isDescriptor(descriptor),
             pcclGin_getDescriptor(descriptor),
@@ -909,49 +1190,74 @@ PCCL_DEVICE_INLINE void pcclGinGet(
   pcclGinCtx ctx = pcclGin_C_makeCtx(net);
   pcclGinCall<pcclGinApi_Get>(ctx, coop,
       teamRankToGinRank(net->comm, team, peer),
-      loadConst(&remoteWnd->ginWins[net->connectionId]),
+      pccl::gin::internal::getGinWindow(remoteWnd, net->comm.backendIndex, net->connectionId),
       4096*size_t(loadConst(&remoteWnd->ginOffset4K)) + remoteOffset,
-      loadConst(&localWnd->ginWins[net->connectionId]),
+      pccl::gin::internal::getGinWindow(localWnd, net->comm.backendIndex, net->connectionId),
       4096*size_t(loadConst(&localWnd->ginOffset4K)) + localOffset, bytes,
-      pcclGin_isDescriptor(descriptor),
-      pcclGin_getDescriptor(descriptor),
+      isDescriptor,
+      descriptor,
       optFlags);
   coop.sync();
 }
 
-template<unsigned beMask>
-template<typename Coop>
-PCCL_DEVICE_INLINE void pcclGin_BackendMask<beMask>::waitSignal(Coop coop, pcclGinSignal_t signal, uint64_t least, int bits, hggc::memory_order ord) const {
-  using pccl::utility::testAbort;
-  uint32_t steps = 0;
+template <unsigned beMask>
+template <typename Coop>
+PCCL_DEVICE_INLINE void pcclGin_BackendMask<beMask>::waitSignal(Coop coop, pcclGinSignal_t signal, uint64_t least,
+                                                                int bits, hggc::memory_order ord) const {
   coop.sync();
   if (coop.thread_rank() == 0) {
-    uint64_t* ptr = pcclGinCall<pcclGinApi_GetSignalPtr>(this->_makeCtx(), signal);
-    uint64_t got;
-    #pragma unroll 1
-    do got = hggc::atomic_ref<uint64_t>{*ptr}.load(ord);
-    while (!pccl::utility::rollingLessEq(least, got, bits) && !testAbort(this->comm.abortFlag, steps));
+    auto sig = pcclGinCall<pcclGinApi_GetSignalPtr>(this->_makeCtx(), signal);
+    (void)pccl::gin::internal::waitRollingLessEq</*EnableTimeout=*/false>(sig, least, bits, ord, this->comm.abortFlag,
+                                                                          0ULL);
   }
   coop.sync();
 }
 
-template<unsigned beMask>
-template<typename Coop>
-PCCL_DEVICE_INLINE void pcclGin_BackendMask<beMask>::waitSignal(Coop coop, pcclWindow_t signalWindow, size_t signalOffset, uint64_t least, int bits, hggc::memory_order ord) const {
-  using pccl::utility::loadConst;
-  using pccl::utility::testAbort;
-  uint32_t steps = 0;
+template <unsigned beMask>
+template <typename Coop>
+PCCL_DEVICE_INLINE pcclResult_t pcclGin_BackendMask<beMask>::waitSignal(
+  Coop coop, pcclGinSignal_t signal, uint64_t least, int bits, hggc::memory_order ord, uint64_t timeoutCycles) const {
+  pcclResult_t ret = pcclSuccess;
+  coop.sync();
+  if (coop.thread_rank() == 0) {
+    auto sig = pcclGinCall<pcclGinApi_GetSignalPtr>(this->_makeCtx(), signal);
+    ret = pccl::gin::internal::waitRollingLessEq</*EnableTimeout=*/true>(sig, least, bits, ord, this->comm.abortFlag,
+                                                                         timeoutCycles);
+  }
+  coop.sync();
+  return ret;
+}
+
+template <unsigned beMask>
+template <typename Coop>
+PCCL_DEVICE_INLINE void pcclGin_BackendMask<beMask>::waitSignal(
+  Coop coop, pcclWindow_t signalWindow, size_t signalOffset, uint64_t least, int bits, hggc::memory_order ord) const {
   coop.sync();
   if (coop.thread_rank() == 0) {
     uint64_t* ptr = (uint64_t*)pcclGetLocalPointer(signalWindow, signalOffset);
-    uint64_t got;
-    #pragma unroll 1
-    do {
-      got = hggc::atomic_ref<uint64_t>{*ptr}.load(ord);
-    } while (!pccl::utility::rollingLessEq(least, got, bits) && !testAbort(this->comm.abortFlag, steps));
+    (void)pccl::gin::internal::waitRollingLessEq</*EnableTimeout=*/false>({ptr, 0}, least, bits, ord,
+                                                                          this->comm.abortFlag, 0ULL);
   }
   coop.sync();
 }
+
+template <unsigned beMask>
+template <typename Coop>
+PCCL_DEVICE_INLINE pcclResult_t pcclGin_BackendMask<beMask>::waitSignal(Coop coop, pcclWindow_t signalWindow,
+                                                                        size_t signalOffset, uint64_t least, int bits,
+                                                                        hggc::memory_order ord,
+                                                                        uint64_t timeoutCycles) const {
+  pcclResult_t ret = pcclSuccess;
+  coop.sync();
+  if (coop.thread_rank() == 0) {
+    uint64_t* ptr = (uint64_t*)pcclGetLocalPointer(signalWindow, signalOffset);
+    ret = pccl::gin::internal::waitRollingLessEq</*EnableTimeout=*/true>({ptr, 0}, least, bits, ord,
+                                                                         this->comm.abortFlag, timeoutCycles);
+  }
+  coop.sync();
+  return ret;
+}
+
 
 PCCL_DEVICE_INLINE void pcclGinWaitSignal(
     pcclGin_C* net,
@@ -961,64 +1267,65 @@ PCCL_DEVICE_INLINE void pcclGinWaitSignal(
     int bits,
     hggc::memory_order ord
   ) {
-  using pccl::utility::testAbort;
-  uint32_t steps = 0;
   coop.sync();
   if (coop.thread_rank() == 0) {
-    pcclGinCtx ctx = pcclGin_C_makeCtx(net);
-    uint64_t* ptr = pcclGinCall<pcclGinApi_GetSignalPtr>(ctx, signal);
-    uint64_t got;
-    #pragma unroll 1
-    do got = hggc::atomic_ref<uint64_t>{*ptr}.load(ord);
-    while (!pccl::utility::rollingLessEq(least, got, bits) && !testAbort(net->comm.abortFlag, steps));
+    auto sig = pcclGinCall<pcclGinApi_GetSignalPtr>(pcclGin_C_makeCtx(net), signal);
+    (void)pccl::gin::internal::waitRollingLessEq<false>(sig, least, bits, ord, net->comm.abortFlag, 0);
   }
   coop.sync();
 }
 
-template<unsigned beMask>
-template<typename Coop>
-PCCL_DEVICE_INLINE void pcclGin_BackendMask<beMask>::waitSignalMeetShadow(Coop coop, pcclGinSignal_t signal, int bits, hggc::memory_order ord) const {
-  using pccl::utility::testAbort;
-  uint32_t steps = 0;
+template <unsigned beMask>
+template <typename Coop>
+PCCL_DEVICE_INLINE void pcclGin_BackendMask<beMask>::waitSignalMeetShadow(Coop coop, pcclGinSignal_t signal, int bits,
+                                                                          hggc::memory_order ord) const {
   coop.sync();
   if (coop.thread_rank() == 0) {
-    uint64_t* ptr = pcclGinCall<pcclGinApi_GetSignalPtr>(this->_makeCtx(), signal);
-    uint64_t least = this->_signalShadows[signal];
-    uint64_t got;
-    #pragma unroll 1
-    do got = hggc::atomic_ref<uint64_t>{*ptr}.load(ord);
-    while (!pccl::utility::rollingLessEq(least, got, bits) && !testAbort(this->comm.abortFlag, steps));
+    auto sig = pcclGinCall<pcclGinApi_GetSignalPtr>(this->_makeCtx(), signal);
+    (void)pccl::gin::internal::waitRollingLessEq</*EnableTimeout=*/false>(sig, this->_signalShadows[signal], bits, ord,
+                                                                          this->comm.abortFlag, 0ULL);
   }
   coop.sync();
 }
 
-template<unsigned beMask>
-template<typename Coop, typename Uint>
-PCCL_DEVICE_INLINE void pcclGin_BackendMask<beMask>::waitSignalFollowShadow(Coop coop, pcclGinSignal_t signal, Uint leastDelta, Uint* before, Uint* delta, int bits, hggc::memory_order ord) const {
+
+template <unsigned beMask>
+template <typename Coop, typename Uint>
+PCCL_DEVICE_INLINE void pcclGin_BackendMask<beMask>::waitSignalFollowShadow(Coop coop, pcclGinSignal_t signal,
+                                                                            Uint leastDelta, Uint* before, Uint* delta,
+                                                                            int bits, hggc::memory_order ord) const {
   using pccl::utility::testAbort;
   uint32_t steps = 0;
   coop.sync();
   uint64_t before64 = this->_signalShadows[signal];
-  uint64_t after64;
+  // Every participant must observe the previous shadow before the leader advances it.
+  coop.sync();
+  uint64_t after64 = 0;
   if (coop.thread_rank() == 0) {
-    uint64_t* ptr = pcclGinCall<pcclGinApi_GetSignalPtr>(this->_makeCtx(), signal);
+    auto sig = pcclGinCall<pcclGinApi_GetSignalPtr>(this->_makeCtx(), signal);
+    uint64_t offset = sig.offset;
+    uint64_t least = before64 + leastDelta + offset;
     #pragma unroll 1
-    do after64 = hggc::atomic_ref<uint64_t>{*ptr}.load(ord);
-    while (!pccl::utility::rollingLessEq(before64 + leastDelta, after64, bits) && !testAbort(this->comm.abortFlag, steps));
+    do after64 = hggc::atomic_ref<uint64_t>{*sig.ptr}.load(ord);
+    while (!pccl::utility::rollingLessEq(least, after64, bits) && !testAbort(this->comm.abortFlag, steps));
+    // Convert NIC value back to logical space for shadow
+    after64 = after64 - offset;
     this->_signalShadows[signal] = after64;
   }
-  if (pcclCoopWithinWarp(coop) && bits <= 32) { // do a single __shfl_sync instead of 2
-    uint32_t mask = uint32_t(-1)>>(32-bits);
+  if (pcclCoopWithinWarp(coop) && bits <= 32) {
+    // do a single __shfl_sync instead of 2
+    uint32_t mask = uint32_t(-1) >> (32 - bits);
     after64 = pcclCoopBcast(coop, (uint32_t)after64, 0, /*entrySync=*/false);
     *before = (Uint)(mask & before64);
     *delta = (Uint)(mask & (after64 - before64));
   } else {
-    uint64_t mask = uint64_t(-1)>>(64-bits);
+    uint64_t mask = uint64_t(-1) >> (64 - bits);
     after64 = pcclCoopBcast(coop, after64, 0, /*entrySync=*/false);
     *before = (Uint)(mask & before64);
     *delta = (Uint)(mask & (after64 - before64));
   }
 }
+
 
 template<unsigned beMask>
 PCCL_DEVICE_INLINE void pcclGin_BackendMask<beMask>::resetCounter(pcclGinCounter_t counter) const {
@@ -1035,7 +1342,7 @@ PCCL_DEVICE_INLINE void pcclGinResetCounter(
 
 template<unsigned beMask>
 PCCL_DEVICE_INLINE void pcclGin_BackendMask<beMask>::resetSignal(pcclGinSignal_t signal) const {
-  pcclGinSignalDescriptor signalDesc;
+  pcclGinSignalDescriptor signalDesc{};
   signalDesc.type = PCCL_GIN_SIGNAL_TYPE_INDEXED;
   signalDesc.indexedSignal.signalId = signal;
   pcclGinCall<pcclGinApi_ResetSignal>(this->_makeCtx(), signalDesc);
@@ -1044,9 +1351,9 @@ PCCL_DEVICE_INLINE void pcclGin_BackendMask<beMask>::resetSignal(pcclGinSignal_t
 
 template<unsigned beMask>
 PCCL_DEVICE_INLINE void pcclGin_BackendMask<beMask>::resetSignal(pcclWindow_t signalWindow, size_t signalOffset) const {
-  pcclGinSignalDescriptor signal;
+  pcclGinSignalDescriptor signal{};
   signal.type = PCCL_GIN_SIGNAL_TYPE_VA;
-  signal.vaSignal.signalWindow = pccl::gin::internal::getGinWindow(signalWindow, this->connectionId);
+  signal.vaSignal.signalWindow = pccl::gin::internal::getGinWindow(signalWindow, this->comm.backendIndex, this->connectionId);
   signal.vaSignal.signalOffset = pccl::gin::internal::windowOffsetToGinOffset(signalWindow, signalOffset);
   signal.vaSignal.pcclWindow = signalWindow;
   pcclGinCall<pcclGinApi_ResetSignal>(this->_makeCtx(), signal);

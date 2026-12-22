@@ -401,7 +401,8 @@ PCCL_DEVICE_INLINE bool eicCqeReady(pcclxGinEicQp* qp,
 // the hardware consumer to the newest ready pair found in the scan window.
 template <bool ctaShared = false>
 PCCL_DEVICE_INLINE int eicPollCqAt(pcclxGinEicQp* qp, uint64_t index,
-                                   uint32_t* abortFlag, bool refreshPending = false) {
+                                   uint32_t* abortFlag, bool refreshPending = false,
+                                   uint64_t startCycle = 0, uint64_t timeoutCycles = UINT64_MAX) {
   using pccl::utility::testAbort;
   uint32_t steps = 0;
   uint32_t mask = __activemask();
@@ -435,7 +436,11 @@ PCCL_DEVICE_INLINE int eicPollCqAt(pcclxGinEicQp* qp, uint64_t index,
     // be in flight under postLock. Only an uncovered target needs a refresh.
     if (refreshPending && issuePoll && atomicRead(qp->prodIdx) <= index)
       eicTryRingPendingDb<ctaShared>(qp);
-    if (groupAborted) {
+    if (timeoutCycles != UINT64_MAX && pending && pollingLane && !completed &&
+        clock64() - startCycle >= timeoutCycles) {
+      result = -2;
+      pending = false;
+    } else if (groupAborted) {
       result = -1;
       pending = false;
     } else if (completed) {
@@ -794,11 +799,26 @@ struct pcclGinApi_PutValue<PCCLX_NET_DEVICE_GIN_EIC> {
 template <>
 struct pcclGinApi_Flush<PCCLX_NET_DEVICE_GIN_EIC> {
   template <typename Coop>
+  PCCL_DEVICE_INLINE static pcclResult_t call(pcclGinCtx ctx, Coop coop, hggc::memory_order, uint32_t* abortFlag,
+                                             uint64_t timeoutCycles) {
+    using namespace pcclx::gin::eic;
+    auto* qps = pccl::utility::loadConst(&getContext(ctx)->mainQps);
+    uint64_t startCycle = clock64();
+    for (int i = coop.thread_rank(); i < ctx.peerCount(); i += coop.size()) {
+      int peer = ctx.peerAt(i);
+      uint64_t ticket = flushAsync(qps + peer);
+      if (ticket != UINT64_MAX && eicPollCqAt(qps + peer, ticket, abortFlag, false, startCycle, timeoutCycles) == -2)
+        return pcclTimeout;
+    }
+    return pcclSuccess;
+  }
+
+  template <typename Coop>
   PCCL_DEVICE_INLINE static void call(pcclGinCtx ctx, Coop coop, hggc::memory_order, uint32_t* abortFlag) {
     using namespace pcclx::gin::eic;
     auto* qps = pccl::utility::loadConst(&getContext(ctx)->mainQps);
-    for (int peer = coop.thread_rank(); peer < ctx.nRanks; peer += coop.size())
-      eicQuiet(qps + peer, abortFlag);
+    for (int i = coop.thread_rank(); i < ctx.peerCount(); i += coop.size())
+      eicQuiet(qps + ctx.peerAt(i), abortFlag);
     coop.sync();
   }
 };
@@ -814,6 +834,16 @@ struct pcclGinApi_FlushAsync<PCCLX_NET_DEVICE_GIN_EIC> {
 
 template <>
 struct pcclGinApi_Wait<PCCLX_NET_DEVICE_GIN_EIC> {
+  PCCL_DEVICE_INLINE static pcclResult_t call(pcclGinCtx ctx, pcclGinRequest_t& request, bool,
+                                             pcclGinDescriptorSmem*, hggc::memory_order, uint32_t* abortFlag,
+                                             uint64_t timeoutCycles) {
+    using namespace pcclx::gin::eic;
+    const auto& req = reinterpret_cast<const Request&>(request);
+    if (req.ticket == UINT64_MAX) return pcclSuccess;
+    auto* qp = pccl::utility::loadConst(&getContext(ctx)->mainQps) + req.peer;
+    return eicPollCqAt(qp, req.ticket, abortFlag, false, clock64(), timeoutCycles) == -2 ? pcclTimeout : pcclSuccess;
+  }
+
   PCCL_DEVICE_INLINE static void call(pcclGinCtx ctx, pcclGinRequest_t& request, bool,
                                      pcclGinDescriptorSmem*, hggc::memory_order, uint32_t* abortFlag) {
     using namespace pcclx::gin::eic;
@@ -827,8 +857,8 @@ struct pcclGinApi_Wait<PCCLX_NET_DEVICE_GIN_EIC> {
 
 template <>
 struct pcclGinApi_GetSignalPtr<PCCLX_NET_DEVICE_GIN_EIC> {
-  PCCL_DEVICE_INLINE static uint64_t* call(pcclGinCtx ctx, pcclGinSignal_t signal) {
-    return pccl::utility::loadConst(&pcclx::gin::eic::getContext(ctx)->signals) + signal;
+  PCCL_DEVICE_INLINE static pcclGinOffsetPtr call(pcclGinCtx ctx, pcclGinSignal_t signal) {
+    return {pccl::utility::loadConst(&pcclx::gin::eic::getContext(ctx)->signals) + signal, 0};
   }
 };
 
@@ -836,7 +866,7 @@ template <>
 struct pcclGinApi_ResetSignal<PCCLX_NET_DEVICE_GIN_EIC> {
   PCCL_DEVICE_INLINE static void call(pcclGinCtx ctx, pcclGinSignalDescriptor signal) {
     if (signal.type == PCCL_GIN_SIGNAL_TYPE_INDEXED) {
-      *pcclGinApi_GetSignalPtr<PCCLX_NET_DEVICE_GIN_EIC>::call(ctx, signal.indexedSignal.signalId) = 0;
+      *pcclGinApi_GetSignalPtr<PCCLX_NET_DEVICE_GIN_EIC>::call(ctx, signal.indexedSignal.signalId).ptr = 0;
     } else if (signal.type == PCCL_GIN_SIGNAL_TYPE_VA) {
       auto segment = pcclx::gin::eic::resolveSegment(
         static_cast<pcclxGinEicMemHandle*>(signal.vaSignal.signalWindow), signal.vaSignal.signalOffset, -1);

@@ -10,6 +10,7 @@
 #define _PCCL_DEVICE_GIN_GDAKI_DEVICE_HOST_COMMON_H_
 
 #include <linux/types.h>
+#include <stdint.h>
 
 // Compat with doca-gpunetio device code v2.0.0.
 #define PCCL_GIN_GDAKI_VERSION 200
@@ -30,6 +31,15 @@ struct pcclGinGdakiGPUContext {
 
   // Local buffer we don't consume but is required for some operations.
   __be32 sink_buffer_lkey;
+  // Byte offset from the context array to this context's per-peer GET
+  // frontiers. This consumes the former tail padding, preserving the stride.
+  uint32_t getStateOffset;
+};
+static_assert(sizeof(pcclGinGdakiGPUContext) == 72, "GDAKI device context stride changed");
+
+struct pcclGinGdakiGetState {
+  uint64_t issued;
+  uint64_t visible;
 };
 
 struct pcclGinGdakiMemHandle {

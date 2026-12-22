@@ -496,14 +496,16 @@ PCCL_DEVICE_INLINE int trocePollCqAt(struct pcclxGinTroceQp *qp, uint64_t idx) {
   return status;
 }
 
-PCCL_DEVICE_INLINE bool troceWait(struct pcclxGinTroceQp *qp, uint64_t idx, uint32_t *abortFlag) {
+PCCL_DEVICE_INLINE bool troceWait(struct pcclxGinTroceQp *qp, uint64_t idx, uint32_t *abortFlag,
+                                  uint64_t startCycle = 0, uint64_t timeoutCycles = UINT64_MAX) {
   using pccl::utility::testAbort;
-  if (abortFlag) {
+  if (abortFlag || timeoutCycles != UINT64_MAX) {
     uint32_t steps = 0;
     int status = EBUSY;
     #pragma unroll 1
-    while (status != PCCLX_TROCE_POLL_SUCCESS && !testAbort(abortFlag, steps)) {
+    while (status != PCCLX_TROCE_POLL_SUCCESS && !(abortFlag && testAbort(abortFlag, steps))) {
       status = trocePollOneCqAt(qp, idx);
+      if (timeoutCycles != UINT64_MAX && clock64() - startCycle >= timeoutCycles) break;
     }
     return status == PCCLX_TROCE_POLL_SUCCESS;
   } else {
@@ -519,10 +521,11 @@ PCCL_DEVICE_INLINE uint64_t troceFlushAsync(struct pcclxGinTroceQp *qp) {
 }
 
 PCCL_DEVICE_INLINE bool troceFlushWait(struct pcclxGinTroceGPUContext *gda, struct pcclxGinTroceQp *qp,
-                                      struct pcclxGinTroceQp *flushQp, uint64_t prodIdx, uint32_t *abortFlag) {
+                                      struct pcclxGinTroceQp *flushQp, uint64_t prodIdx, uint32_t *abortFlag,
+                                      uint64_t startCycle = 0, uint64_t timeoutCycles = UINT64_MAX) {
   using pccl::utility::loadConst;
   if (prodIdx == 0) return true;
-  if (!troceWait(qp, prodIdx - 1, abortFlag)) return false;
+  if (!troceWait(qp, prodIdx - 1, abortFlag, startCycle, timeoutCycles)) return false;
   if (abortFlag && hggc::atomic_ref<uint32_t, hggc::thread_scope_system>{*abortFlag}
                        .load(hggc::memory_order_relaxed)) return false;
 
@@ -533,7 +536,7 @@ PCCL_DEVICE_INLINE bool troceFlushWait(struct pcclxGinTroceGPUContext *gda, stru
                     /*needCqe=*/true, getWqePtr(flushQp, base), /*isWrite=*/true);
   markWqesReady(flushQp, base, base);
   submit(flushQp, base + 1, pcclGinOptFlagsDefault);
-  return troceWait(flushQp, base, abortFlag);
+  return troceWait(flushQp, base, abortFlag, startCycle, timeoutCycles);
 }
 
 // Wait for everything currently reserved on this QP.
@@ -739,6 +742,22 @@ struct pcclGinApi_Get<PCCLX_NET_DEVICE_GIN_TROCE> {
 template <>
 struct pcclGinApi_Flush<PCCLX_NET_DEVICE_GIN_TROCE> {
   template <typename Coop>
+  PCCL_DEVICE_INLINE static pcclResult_t call(pcclGinCtx ctx, Coop coop, hggc::memory_order,
+                                             uint32_t *abortFlag, uint64_t timeoutCycles) {
+    using namespace pcclx::gin::troce;
+    auto* gda = &static_cast<pcclxGinTroceGPUContext*>(ctx.handle)[ctx.contextId];
+    auto* qps = pccl::utility::loadConst(&gda->qps);
+    uint64_t startCycle = clock64();
+    for (int i = coop.thread_rank(); i < ctx.peerCount(); i += coop.size()) {
+      int peer = ctx.peerAt(i);
+      uint64_t prodIdx = troceFlushAsync(qps + peer);
+      if (prodIdx != 0 && !troceWait(qps + peer, prodIdx - 1, abortFlag, startCycle, timeoutCycles))
+        return clock64() - startCycle >= timeoutCycles ? pcclTimeout : pcclSuccess;
+    }
+    return pcclSuccess;
+  }
+
+  template <typename Coop>
   PCCL_DEVICE_INLINE static void call(pcclGinCtx ctx, Coop coop, hggc::memory_order ord,
                                       uint32_t *abortFlag) {
     (void)ord;
@@ -746,7 +765,8 @@ struct pcclGinApi_Flush<PCCLX_NET_DEVICE_GIN_TROCE> {
     pcclxGinTroceGPUContext *gda = &((struct pcclxGinTroceGPUContext *)ctx.handle)[ctx.contextId];
     pcclxGinTroceQp *qps = loadConst(&gda->qps);
     #pragma unroll 1
-    for (int peer = coop.thread_rank(); peer < ctx.nRanks; peer += coop.size()) {
+    for (int i = coop.thread_rank(); i < ctx.peerCount(); i += coop.size()) {
+      int peer = ctx.peerAt(i);
       uint64_t prodIdx = pcclx::gin::troce::troceFlushAsync(qps + peer);
       if (prodIdx != 0 && !pcclx::gin::troce::troceWait(qps + peer, prodIdx - 1, abortFlag)) break;
     }
@@ -769,6 +789,18 @@ struct pcclGinApi_FlushAsync<PCCLX_NET_DEVICE_GIN_TROCE> {
 
 template <>
 struct pcclGinApi_Wait<PCCLX_NET_DEVICE_GIN_TROCE> {
+  PCCL_DEVICE_INLINE static pcclResult_t call(pcclGinCtx ctx, pcclGinRequest_t& request, bool,
+                                             pcclGinDescriptorSmem*, hggc::memory_order,
+                                             uint32_t *abortFlag, uint64_t timeoutCycles) {
+    const auto& req = reinterpret_cast<const pcclxGinTroceRequest&>(request);
+    auto* gda = &static_cast<pcclxGinTroceGPUContext*>(ctx.handle)[ctx.contextId];
+    auto* qps = pccl::utility::loadConst(&gda->qps);
+    uint64_t startCycle = clock64();
+    bool done = pcclx::gin::troce::troceFlushWait(gda, qps + req.peer, qps + ctx.nRanks, req.prodIdx,
+                                                  abortFlag, startCycle, timeoutCycles);
+    return !done && clock64() - startCycle >= timeoutCycles ? pcclTimeout : pcclSuccess;
+  }
+
   PCCL_DEVICE_INLINE static void call(pcclGinCtx ctx, pcclGinRequest_t &request, bool hasDescriptor,
                                       pcclGinDescriptorSmem *descriptor, hggc::memory_order ord,
                                       uint32_t *abortFlag) {
@@ -785,10 +817,10 @@ struct pcclGinApi_Wait<PCCLX_NET_DEVICE_GIN_TROCE> {
 
 template <>
 struct pcclGinApi_GetSignalPtr<PCCLX_NET_DEVICE_GIN_TROCE> {
-  PCCL_DEVICE_INLINE static uint64_t* call(pcclGinCtx ctx, pcclGinSignal_t signalId) {
+  PCCL_DEVICE_INLINE static pcclGinOffsetPtr call(pcclGinCtx ctx, pcclGinSignal_t signalId) {
     using pccl::utility::loadConst;
     pcclxGinTroceGPUContext *gda = &((struct pcclxGinTroceGPUContext *)ctx.handle)[ctx.contextId];
-    return loadConst(&gda->signals_table.buffer) + signalId;
+    return {loadConst(&gda->signals_table.buffer) + signalId, 0};
   }
 };
 

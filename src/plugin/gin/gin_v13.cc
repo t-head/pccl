@@ -11,12 +11,10 @@
 #include "proxy.h"
 #include <dlfcn.h>
 
-static ncclGin_v13_t* ncclGin_v13;
-
-ncclGin_t* getNcclGin_v13(void* lib) {
-  ncclGin_v13 = (ncclGin_v13_t*)dlsym(lib, "pcclGinPlugin_v13");
+ncclGin_v13_t* getNcclGin_v13(void* lib) {
+  auto* ncclGin_v13 = static_cast<ncclGin_v13_t*>(dlsym(lib, "pcclGinPlugin_v13"));
   if (ncclGin_v13) {
-    INFO(NCCL_INIT|NCCL_NET, "NET/Plugin: Loaded gin plugin %s (v13)", ncclGin_v13->name);
+    INFO(NCCL_INIT|NCCL_NET, "GIN/Plugin: Loaded GIN plugin %s (v13)", ncclGin_v13->name);
     return ncclGin_v13;
   }
   return nullptr;

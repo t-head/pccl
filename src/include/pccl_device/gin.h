@@ -20,20 +20,88 @@ struct pcclGinDescriptorSmem; // A type user allocates in __shared__ memory
 // Used as completion actions for pcclGinSession::put
 struct pcclGin_None {};
 
-struct pcclGin_VASignalInc { pcclWindow_t signalWindow; size_t signalOffset; };
-struct pcclGin_VASignalAdd { pcclWindow_t signalWindow; size_t signalOffset; uint64_t value; };
+// Strong VA signal: visibility implies all preceding puts are settled.
+struct pcclGin_StrongVASignalInc {
+  pcclWindow_t signalWindow;
+  size_t signalOffset;
+};
+// Weak VA signal: guarantees only the bundled put is settled.
+struct pcclGin_WeakVASignalInc {
+  pcclWindow_t signalWindow;
+  size_t signalOffset;
+};
+// Deprecated: use pcclGin_StrongVASignalInc or pcclGin_WeakVASignalInc.
+struct pcclGin_VASignalInc {
+  pcclWindow_t signalWindow;
+  size_t signalOffset;
+};
+
+// Strong VA add signal: visibility implies all preceding puts are settled.
+struct pcclGin_StrongVASignalAdd {
+  pcclWindow_t signalWindow;
+  size_t signalOffset;
+  uint64_t value;
+};
+// Weak VA add signal: guarantees only the bundled put is settled.
+struct pcclGin_WeakVASignalAdd {
+  pcclWindow_t signalWindow;
+  size_t signalOffset;
+  uint64_t value;
+};
+// Deprecated: use pcclGin_StrongVASignalAdd or pcclGin_WeakVASignalAdd.
+struct pcclGin_VASignalAdd {
+  pcclWindow_t signalWindow;
+  size_t signalOffset;
+  uint64_t value;
+};
+
+// Strong add signal: visibility implies all preceding puts are settled.
+struct pcclGin_StrongSignalAdd {
+  pcclGinSignal_t signal;
+  uint64_t value;
+};
+// Weak add signal: guarantees only the bundled put is settled.
+struct pcclGin_WeakSignalAdd {
+  pcclGinSignal_t signal;
+  uint64_t value;
+};
+// Deprecated: use pcclGin_StrongSignalAdd or pcclGin_WeakSignalAdd.
+struct pcclGin_SignalAdd {
+  pcclGinSignal_t signal;
+  uint64_t value;
+};
+
+// Strong signal: visibility implies all preceding puts are settled.
+// Inc may not be mixed with other signal operators without an intervening reset().
+struct pcclGin_StrongSignalInc {
+  pcclGinSignal_t signal;
+};
+
+// Weak signal: guarantees only the bundled put is settled.
+// Inc may not be mixed with other signal operators without an
+// intervening reset().
+struct pcclGin_WeakSignalInc {
+  pcclGinSignal_t signal;
+};
+
+// Deprecated: use pcclGin_StrongSignalInc or pcclGin_WeakSignalInc explicitly.
+struct pcclGin_SignalInc {
+  pcclGinSignal_t signal;
+};
+
+// PCCL extensions publish an absolute value after earlier puts have settled.
+struct pcclxGin_SignalSet { pcclGinSignal_t signal; uint64_t value; };
 struct pcclxGin_VASignalSet { pcclWindow_t signalWindow; size_t signalOffset; uint64_t value; };
 
-struct pcclGin_SignalAdd { pcclGinSignal_t signal; uint64_t value; };
-// SignalInc: equivalent to SignalAdd{+1} except it may not be mixed with any
-// other signal operator without intervening signal reset(). Formally: for a
-// given signal, all operations between successive reset()'s of that signal must
-// either all be SignalInc or all not SignalInc.
-struct pcclGin_SignalInc { pcclGinSignal_t signal; };
-// SignalSet publishes an absolute value after earlier puts to this peer/context
-// have settled. It is not an accumulating operation for multiple writers.
-struct pcclxGin_SignalSet { pcclGinSignal_t signal; uint64_t value; };
-struct pcclGin_CounterInc { pcclGinCounter_t counter; };
+// Deprecated: use pcclGin_WeakCounterInc.
+struct pcclGin_CounterInc {
+  pcclGinCounter_t counter;
+};
+
+// Weak counter increment: only guarantees that the bundled put is locally complete.
+struct pcclGin_WeakCounterInc {
+  pcclGinCounter_t counter;
+};
 
 struct pcclGin_DescriptorSmem { pcclGinDescriptorSmem* descriptor; };
 
@@ -195,14 +263,21 @@ struct pcclGin_BackendMask {
     pcclDevComm const&, int contextIndex,
     pcclGinResourceSharingMode resourceSharingMode_ = PCCL_GIN_RESOURCE_SHARING_GPU);
 
-  template <typename Coop = pcclCoopThread>
-  PCCL_DEVICE_INLINE void flushAsync(pcclTeam team, uint32_t peer, pcclGinRequest_t* outRequest,
-                                     Coop coop = pcclCoopThread{}, uint32_t optFlags = pcclGinOptFlagsDefault) const;
+  PCCL_DEVICE_INLINE bool _supportsStrongSignal() const;
 
   template <typename Coop = pcclCoopThread, typename DescriptorSmem = pcclGin_None>
-  PCCL_DEVICE_INLINE void wait(pcclGinRequest_t& outRequest,
-                               Coop coop = pcclCoopThread{}, DescriptorSmem descriptor = pcclGin_None{},
+  PCCL_DEVICE_INLINE void flushAsync(pcclTeam team, uint32_t peer, pcclGinRequest_t* outRequest,
+                                     Coop coop = pcclCoopThread{}, uint32_t optFlags = pcclGinOptFlagsDefault,
+                                     DescriptorSmem descriptor = pcclGin_None{}) const;
+
+  template <typename Coop = pcclCoopThread, typename DescriptorSmem = pcclGin_None>
+  PCCL_DEVICE_INLINE void wait(pcclGinRequest_t& outRequest, Coop coop = pcclCoopThread{},
+                               DescriptorSmem descriptor = pcclGin_None{},
                                hggc::memory_order ord = hggc::memory_order_acquire) const;
+
+  template <typename Coop = pcclCoopThread, typename DescriptorSmem = pcclGin_None>
+  PCCL_DEVICE_INLINE pcclResult_t wait(pcclGinRequest_t& outRequest, Coop coop, DescriptorSmem descriptor,
+                                       hggc::memory_order ord, uint64_t timeoutCycles) const;
 
   template<typename Coop = pcclCoopThread,
            typename DescriptorSmem = pcclGin_None,
@@ -217,9 +292,8 @@ struct pcclGin_BackendMask {
     SegmentType bufType = pcclGin_SegmentDevice{}) const;
 
   template<
-    // Action to take on peer when put completes. If a signalling action is used
-    // then that signal will be visible only after the payload of this put as well as
-    // the payloads of preceding puts on this netContext to the same peer are settled.
+    // Strong signals cover preceding puts on this context to the same peer.
+    // Weak signals cover the bundled put.
     typename RemoteAction = pcclGin_None, // pcclGin_{None|SignalInc|SignalAdd} or pcclxGin_SignalSet
     // Action to take locally when source has been consumed.
     typename LocalAction = pcclGin_None, // one of pcclGin_{None|CounterInc}
@@ -247,9 +321,8 @@ struct pcclGin_BackendMask {
 
   template<
     typename T,
-    // Action to take on peer when put completes. If a signalling action is used
-    // then that signal will be visible only after the payload of this put as well as
-    // the payloads of preceding puts on this context to the same peer are settled.
+    // Strong signals cover preceding puts on this context to the same peer.
+    // Weak signals cover the bundled put.
     typename RemoteAction = pcclGin_None, // pcclGin_{None|SignalInc|SignalAdd} or pcclxGin_SignalSet
     // Action to take locally when source has been consumed.
     typename LocalAction = pcclGin_None, // one of pcclGin_{None|CounterInc}
@@ -323,8 +396,13 @@ struct pcclGin_BackendMask {
 
   // All source buffers from put's from any thread in this coop will be safe to reuse.
   // Flush does not guarantee that data has settled in remote memory.
-  template<typename Coop>
-  PCCL_DEVICE_INLINE void flush(Coop, hggc::memory_order ord = hggc::memory_order_acquire) const;
+  template <typename Coop, typename DescriptorSmem = pcclGin_None>
+  PCCL_DEVICE_INLINE void flush(Coop coop, hggc::memory_order ord = hggc::memory_order_acquire,
+                                DescriptorSmem descriptor = pcclGin_None{}) const;
+
+  template <typename Coop, typename DescriptorSmem = pcclGin_None>
+  PCCL_DEVICE_INLINE pcclResult_t flush(Coop coop, hggc::memory_order ord, DescriptorSmem descriptor,
+                                        uint64_t timeoutCycles) const;
 
   // Counter and signal wait use "rolling" comparison logic of a given bit-width
   // such that unsigned overflow does not disturb the property that: x < x+1.
@@ -340,10 +418,16 @@ struct pcclGin_BackendMask {
   // Counters are restricted to using a maximum of 56 bits despite that being fewer
   // than a uint64_t can carry.
 
-  PCCL_DEVICE_INLINE uint64_t readCounter(pcclGinCounter_t counter, int bits=56, hggc::memory_order ord = hggc::memory_order_acquire) const;
+  PCCL_DEVICE_INLINE uint64_t readCounter(pcclGinCounter_t counter, int bits = 56,
+                                          hggc::memory_order ord = hggc::memory_order_acquire) const;
 
-  template<typename Coop>
-  PCCL_DEVICE_INLINE void waitCounter(Coop, pcclGinCounter_t counter, uint64_t least, int bits=56, hggc::memory_order ord = hggc::memory_order_acquire) const;
+  template <typename Coop>
+  PCCL_DEVICE_INLINE void waitCounter(Coop, pcclGinCounter_t counter, uint64_t least, int bits = 56,
+                                      hggc::memory_order ord = hggc::memory_order_acquire) const;
+
+  template <typename Coop>
+  PCCL_DEVICE_INLINE pcclResult_t waitCounter(Coop, pcclGinCounter_t counter, uint64_t least, int bits,
+                                              hggc::memory_order ord, uint64_t timeoutCycles) const;
 
   // Each signal has a dedicated "shadow" which the user is free to manipulate for
   // any reason. The only calls which manipulate the shadow are `increaseSignalShadow`
@@ -352,28 +436,43 @@ struct pcclGin_BackendMask {
   PCCL_DEVICE_INLINE void increaseSignalShadow(pcclGinSignal_t signal, uint64_t delta) const;
 
   // Returns current value of signal with all but bottom bits set to zero.
-  PCCL_DEVICE_INLINE uint64_t readSignal(pcclGinSignal_t signal, int bits=64, hggc::memory_order ord = hggc::memory_order_acquire) const;
+  PCCL_DEVICE_INLINE uint64_t readSignal(pcclGinSignal_t signal, int bits = 64,
+                                         hggc::memory_order ord = hggc::memory_order_acquire) const;
 
   // Returns current value of VA signal at given window and offset with all but bottom bits set to zero.
-  PCCL_DEVICE_INLINE uint64_t readSignal(pcclWindow_t signalWindow, size_t signalOffset, int bits=64, hggc::memory_order ord = hggc::memory_order_acquire) const;
+  PCCL_DEVICE_INLINE uint64_t readSignal(pcclWindow_t signalWindow, size_t signalOffset, int bits = 64,
+                                         hggc::memory_order ord = hggc::memory_order_acquire) const;
 
   // Wait for signal to meet or exceed value.
-  template<typename Coop>
-  PCCL_DEVICE_INLINE void waitSignal(Coop, pcclGinSignal_t signal, uint64_t least, int bits=64, hggc::memory_order ord = hggc::memory_order_acquire) const;
+  template <typename Coop>
+  PCCL_DEVICE_INLINE void waitSignal(Coop, pcclGinSignal_t signal, uint64_t least, int bits = 64,
+                                     hggc::memory_order ord = hggc::memory_order_acquire) const;
+
+  template <typename Coop>
+  PCCL_DEVICE_INLINE pcclResult_t waitSignal(Coop, pcclGinSignal_t signal, uint64_t least, int bits,
+                                             hggc::memory_order ord, uint64_t timeoutCycles) const;
 
   // Wait for VA signal at given window and offset to meet or exceed value.
-  template<typename Coop>
-  PCCL_DEVICE_INLINE void waitSignal(Coop, pcclWindow_t signalWindow, size_t signalOffset, uint64_t least, int bits=64, hggc::memory_order ord = hggc::memory_order_acquire) const;
+  template <typename Coop>
+  PCCL_DEVICE_INLINE void waitSignal(Coop, pcclWindow_t signalWindow, size_t signalOffset, uint64_t least,
+                                     int bits = 64, hggc::memory_order ord = hggc::memory_order_acquire) const;
+
+  template <typename Coop>
+  PCCL_DEVICE_INLINE pcclResult_t waitSignal(Coop, pcclWindow_t signalWindow, size_t signalOffset, uint64_t least,
+                                             int bits, hggc::memory_order ord, uint64_t timeoutCycles) const;
 
   // Wait for signal to meet or exceed shadow value.
-  template<typename Coop>
-  PCCL_DEVICE_INLINE void waitSignalMeetShadow(Coop, pcclGinSignal_t signal, int bits=64, hggc::memory_order ord = hggc::memory_order_acquire) const;
+  template <typename Coop>
+  PCCL_DEVICE_INLINE void waitSignalMeetShadow(Coop, pcclGinSignal_t signal, int bits = 64,
+                                               hggc::memory_order ord = hggc::memory_order_acquire) const;
 
   // Wait until signal exceeds shadow by `leastDelta` (typically 1), updates shadow
   // with latest value, and returns with `before` equal to previous shadow value
   // and `delta` equal to difference.
-  template<typename Coop, typename Uint>
-  PCCL_DEVICE_INLINE void waitSignalFollowShadow(Coop, pcclGinSignal_t signal, Uint leastDelta, Uint* before, Uint* delta, int bits=64, hggc::memory_order ord = hggc::memory_order_acquire) const;
+  template <typename Coop, typename Uint>
+  PCCL_DEVICE_INLINE void waitSignalFollowShadow(Coop, pcclGinSignal_t signal, Uint leastDelta, Uint* before,
+                                                 Uint* delta, int bits = 64,
+                                                 hggc::memory_order ord = hggc::memory_order_acquire) const;
 
   // Sets to zero. May not race with concurrent modifications to counter.
   PCCL_DEVICE_INLINE void resetCounter(pcclGinCounter_t counter) const;
