@@ -586,6 +586,10 @@ static ncclResult_t symMemoryObtain(
     sameCount &= globalSegmentInfo[r].numSegments == numSegments;
   }
   // Consume the same ID on every rank even if a later allocation fails.
+  if (!mem && devr->nextRegistryId == UINT64_MAX) {
+    ret = ncclInternalError;
+    goto fail_info;
+  }
   registryId = mem ? candidateId : devr->nextRegistryId++;
   // All ranks participate in the view registration, including ranks at offset zero.
   if (anyOffset && outView) {
@@ -912,19 +916,22 @@ static ncclResult_t symWindowDestroy(struct pcclComm* comm, struct ncclWindow_vi
   NCCLCHECKGOTO(ncclCommDeregister(comm, winHost->localRegHandle), ret, remove_winSorted);
 
 remove_winSorted:
-  { int i = listFindSortedLub(&ncclDevrWindowSorted::userAddr, devr->winSorted, devr->winSortedCount, reinterpret_cast<uintptr_t>(winHost->userPtr));
-    // Equal base addresses may have independent windows and registration flags.
-    while (i > 0 && devr->winSorted[i-1].userAddr == reinterpret_cast<uintptr_t>(winHost->userPtr)) {
-      if (devr->winSorted[--i].win == winHost) {
-        listRemove(devr->winSorted, &devr->winSortedCount, i);
-        break;
-      }
+  { uintptr_t userAddr = reinterpret_cast<uintptr_t>(winHost->userPtr);
+    int i = listFindSortedLub(&ncclDevrWindowSorted::userAddr, devr->winSorted, devr->winSortedCount, userAddr);
+    // Several windows can share the same start address.
+    i -= 1;
+    while (i >= 0 && devr->winSorted[i].userAddr == userAddr && devr->winSorted[i].win != winHost) i--;
+    if (i >= 0 && devr->winSorted[i].win == winHost) {
+      listRemove(devr->winSorted, &devr->winSortedCount, i);
+    } else {
+      WARN("Window %p not found in sorted window list.", winHost);
+      if (ret == ncclSuccess) ret = ncclInternalError;
     }
   }
   // Remove the just deallocated window from the table storing the communicator pointer
   {
     std::lock_guard<std::mutex> lock(ncclWindowMapMutex);
-    NCCLCHECKGOTO(ncclIntruAddressMapRemove(&ncclWindowMap, winDev), ret, fail);
+    NCCLCHECKIGNORE(ncclIntruAddressMapRemove(&ncclWindowMap, winDev), ret);
   }
 
   free(winHost);
