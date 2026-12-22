@@ -11,7 +11,12 @@
 #include "alloc.h"
 #include "checks.h"
 #include "comm.h"
+#include "dev_runtime.h"
 #include "rma/rma.h"
+
+bool ncclRmaProxyEnabled(struct pcclComm* comm) {
+  return !ncclDevrIsOneLsaTeam(comm) && comm->config.numRmaCtx > 0 && comm->globalRmaProxySupport;
+}
 
 bool ncclRmaInitialized(struct pcclComm* comm) {
   // Host RMA not supported -> not initialized.

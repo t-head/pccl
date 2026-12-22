@@ -18,6 +18,7 @@
 #include "utils.h"
 #include "argcheck.h"
 #include "gin/gin_host.h"
+#include "rma/rma.h"
 #include <algorithm>
 #include <mutex>
 
@@ -57,6 +58,9 @@ struct ncclDevrMemory {
   size_t size;
   size_t bigOffset; // offset in big VA space
   size_t lsaMaxSize; // extent reserved in each LSA rank's VA slice
+  // RMA proxy registration of the same buffer on the proxy's own GIN communicators.
+  void* rmaHostWins[NCCL_GIN_MAX_CONNECTIONS];
+  ncclGinWindow_t rmaDevWins[NCCL_GIN_MAX_CONNECTIONS];
   int winFlags;
   // Per-rank info derived from this rank's own allocation
   int numSegments;         // number of physical segments backing this rank's buffer
@@ -533,6 +537,27 @@ static ncclResult_t symRegisterGinView(struct pcclComm* comm, ncclDevrMemory* me
                          first.ginHostWins, first.ginDevWins, mem->winFlags, mem->maxGlobalNumSegments > 1, type);
 }
 
+static void symMemoryDeregisterGin(struct pcclComm* comm, struct ncclDevrMemory* mem) {
+  if (mem->ginSegmentInfos) {
+    ncclResult_t result = ncclSuccess;
+    for (int i = 0; i < mem->numGinSegments; i++) {
+      NCCLCHECKIGNORE(ncclGinDeregister(comm, mem->ginSegmentInfos[i].ginHostWins), result);
+    }
+    if (result != ncclSuccess) WARN("Failed to deregister GIN window handles: %d", result);
+  }
+}
+
+// Register the buffer on the RMA proxy's own GIN communicators.
+static ncclResult_t symMemoryRegisterRma(struct pcclComm* comm, struct ncclDevrMemory* mem) {
+  // Idempotent: gives the proxy the GIN communicators its MRs are registered on.
+  NCCLCHECK(ncclRmaProxyConnectOnce(comm));
+  if (mem->maxGlobalNumSegments == 1) {
+    NCCLCHECK(ncclRmaProxyRegister(comm, mem->primaryAddr, mem->size,
+                                 mem->rmaHostWins, mem->rmaDevWins, mem->winFlags));
+  }
+  return ncclSuccess;
+}
+
 // On success we take caller's reference on memHandle.
 // Due to multicast binds for each pre-exiting team, this function requires
 // caller do a world barrier before returning to user.
@@ -667,6 +692,12 @@ static ncclResult_t symMemoryObtain(
     mem->numGinSegments = 1;
   }
 
+  // Device GIN and the RMA proxy use independent connections.
+  devr->rmaProxyEnabled = ncclRmaProxyEnabled(comm);
+  if (devr->rmaProxyEnabled && (registerMask & ncclDevrRegisterRma)) {
+    NCCLCHECKGOTO(symMemoryRegisterRma(comm, mem), ret, fail_mem_space_rma);
+  }
+
   // Add to list of mems.
   mem->next = devr->memHead;
   devr->memHead = mem;
@@ -682,6 +713,9 @@ leave:
   free(globalSegmentInfo);
   return ret;
 
+fail_mem_space_rma:
+  symMemoryDeregisterGin(comm, mem);
+  free(mem->ginSegmentInfos);
 fail_mem_space:
   symMemoryUnmap(devr, mem);
   ncclSpaceFree(&devr->bigSpace, bigOffset, mem->lsaMaxSize);
@@ -712,12 +746,11 @@ static void symMemoryDropRef(
   }
   if (mem != nullptr && 0 == --mem->refCount) {
     struct ncclDevrState* devr = &comm->devrState;
-    if (mem->ginSegmentInfos) {
-      ncclResult_t result = ncclSuccess;
-      for (int i = 0; i < mem->numGinSegments; i++) {
-        NCCLCHECKIGNORE(ncclGinDeregister(comm, mem->ginSegmentInfos[i].ginHostWins), result);
-      }
-      if (result != ncclSuccess) WARN("Failed to deregister GIN window handles: %d", result);
+    symMemoryDeregisterGin(comm, mem);
+    if (devr->rmaProxyEnabled && mem->maxGlobalNumSegments == 1 &&
+        ncclDevrWinRegEnabled(mem->winFlags, ncclDevrRegisterRma)) {
+      ncclResult_t ignore = ncclSuccess;
+      NCCLCHECKIGNORE(ncclRmaProxyDeregister(comm, mem->rmaHostWins), ignore);
     }
     symMemoryUnmap(devr, mem);
 
@@ -1534,6 +1567,25 @@ bool ncclDevrWindowHasSysmemSegment(struct ncclDevrWindow* win) {
 
 bool pcclDevrWindowHasSameLsaOffset(struct ncclDevrWindow* win) {
   return win != nullptr && win->memory != nullptr && win->memory->globalSameBigOffset;
+}
+
+// Get the RMA device window handle for a specific context
+ncclGinWindow_t ncclDevrGetRmaDevWin(struct ncclDevrWindow* winHost, int ctx) {
+  if (winHost == nullptr || winHost->memory == nullptr) {
+    return nullptr;
+  }
+  if (ctx < 0 || ctx >= NCCL_GIN_MAX_CONNECTIONS) {
+    return nullptr;
+  }
+  return winHost->memory->rmaDevWins[ctx];
+}
+
+// Get the byte offset of a window within its backing memory allocation.
+size_t ncclDevrGetWinOffset(struct ncclDevrWindow* winHost) {
+  if (winHost == nullptr || winHost->memory == nullptr) {
+    return 0;
+  }
+  return winHost->bigOffset - winHost->memory->bigOffset;
 }
 
 void ncclDevCommCopyLsaData(void* dstRankPtr, void const* srcRankPtr) {

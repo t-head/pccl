@@ -25,6 +25,8 @@
 
 extern int64_t ncclParamDmaBufEnable();
 extern int64_t ncclParamIbDataDirect();
+extern int64_t ncclParamGinEnable();
+extern int64_t ncclParamGinType();
 
 NCCL_PARAM(RmaProxyQueueSize, "RMA_PROXY_QUEUE_SIZE", -1);
 
@@ -272,6 +274,44 @@ ncclResult_t ncclRmaProxyDestroyContext(ncclGin_t* ginComm, void* rmaProxyCtx){
   return ncclSuccess;
 }
 
+// ---- Memory registration ----
+
+ncclResult_t ncclRmaProxyRegister(struct pcclComm* comm, void* address, size_t size,
+    void* rmaHostWins[NCCL_GIN_MAX_CONNECTIONS],
+    ncclGinWindow_t rmaDevWins[NCCL_GIN_MAX_CONNECTIONS], int winFlags){
+      struct ncclRmaProxyState* rmaProxyState = &comm->rmaState.rmaProxyState;
+      int mrFlags = (winFlags & NCCL_WIN_STRICT_ORDERING) ? NCCL_NET_MR_FLAG_FORCE_SO : 0;
+      ncclResult_t ret = ncclSuccess;
+      int n = 0;
+      for (; n < rmaProxyState->ginCommCount; n++) {
+          NCCLCHECKGOTO(ncclRmaProxyRegMrSym(rmaProxyState->ncclGin, rmaProxyState->ginComms[n], rmaProxyState->props[n], address, size,
+                                             NCCL_PTR_HGGC, mrFlags, &rmaHostWins[n], &rmaDevWins[n]), ret, fail);
+        if (rmaHostWins[n] == NULL) {
+          ERROR("rank %d - GIN Symmetric register failed: buff %p, size %ld", comm->rank, address, size);
+          ret = ncclSystemError;
+          goto fail;
+        }
+      }
+      return ncclSuccess;
+
+fail:
+      // Only connections before n have successfully registered this window.
+      while (n > 0) {
+        --n;
+        NCCLCHECKIGNORE(rmaProxyState->ncclGin->deregMrSym(rmaProxyState->ginComms[n], rmaHostWins[n]), ret);
+      }
+      return ret;
+}
+
+ncclResult_t ncclRmaProxyDeregister(struct pcclComm* comm, void* rmaHostWins[NCCL_GIN_MAX_CONNECTIONS]){
+  struct ncclRmaProxyState* rmaProxyState = &comm->rmaState.rmaProxyState;
+  ncclResult_t ret = ncclSuccess;
+  for (int n = 0; n < rmaProxyState->ginCommCount; n++) {
+    NCCLCHECKIGNORE(rmaProxyState->ncclGin->deregMrSym(rmaProxyState->ginComms[n], rmaHostWins[n]), ret);
+  }
+  return ret;
+}
+
 // ---- Progress thread and global lifecycle ----
 
 void* ncclRmaProxyProgressThread(struct ncclRmaProxyState* rmaProxyState_) {
@@ -300,4 +340,189 @@ void* ncclRmaProxyProgressThread(struct ncclRmaProxyState* rmaProxyState_) {
       return NULL;
     }
   }
+}
+
+ncclResult_t ncclRmaProxyConnectOnce(struct pcclComm* comm) {
+  ncclResult_t ret = ncclSuccess;
+  struct ncclRmaProxyState *rmaProxyState = &comm->rmaState.rmaProxyState;
+  if (rmaProxyState->ncclGin == NULL) {
+    ERROR("GIN not supported.");
+    return ncclInvalidUsage;
+  }
+  if (ncclParamGinEnable() == 0) {
+    ERROR("GIN is disabled.");
+    return ncclInternalError;
+  }
+  if (rmaProxyState->connected) return ncclSuccess;
+
+  rmaProxyState->ginInstance = comm->rmaGinContext;
+
+  int ndev = 0;
+  NCCLCHECK(rmaProxyState->ncclGin->devices(&ndev));
+  if (ndev <= 0) {
+    ERROR("No GIN-capable devices found.");
+    return ncclInternalError;
+  }
+
+  ncclNetProperties_v12_t props;
+  NCCLCHECK(rmaProxyState->ncclGin->getProperties(0, &props));
+  rmaProxyState->ginType = props.netDeviceType;
+  if (rmaProxyState->ginType != NCCL_NET_DEVICE_GIN_PROXY) {
+    ERROR("RMA proxy backend type mismatch.");
+    return ncclInternalError;
+  }
+
+  int ginCommCount = 0;
+  int localGinDevs[NCCL_TOPO_MAX_NODES];
+  NCCLCHECK(ncclTopoGetLocalGinDevs(comm, localGinDevs, &ginCommCount));
+  ginCommCount = std::min<int>(ginCommCount, NCCL_GIN_MAX_CONNECTIONS);
+  ginCommCount = std::min<int>(ginCommCount, ndev);
+
+  int* allCommCounts = NULL;
+  void** handles = NULL;
+  char* allHandles = NULL;
+  void* pendingListen = NULL;
+  int connectedCount = 0;
+  int createdCtxCount = 0;
+
+  // Get the min local net count from all ranks
+  NCCLCHECK(ncclCalloc(&allCommCounts, comm->nRanks));
+  allCommCounts[comm->rank] = ginCommCount;
+  NCCLCHECKGOTO(bootstrapAllGather(comm->bootstrap, allCommCounts, sizeof(int)), ret, fail);
+  for (int i = 0; i < comm->nRanks; i++) {
+    ginCommCount = std::min<int>(ginCommCount, allCommCounts[i]);
+  }
+  NCCLCHECK(ncclFree(allCommCounts));
+  allCommCounts = NULL;
+
+  if (ginCommCount == 0) {
+    ERROR("Gin connect : min local net count is zero");
+    ret = ncclSystemError;
+    goto fail;
+  }
+  rmaProxyState->ginCommCount = ginCommCount;
+
+  NCCLCHECKGOTO(ncclCalloc(&allHandles, (size_t)comm->nRanks * NCCL_NET_HANDLE_MAXSIZE), ret, fail);
+  NCCLCHECKGOTO(ncclCalloc(&handles, comm->nRanks), ret, fail);
+  for (int r = 0; r < comm->nRanks; r++) handles[r] = allHandles + r * NCCL_NET_HANDLE_MAXSIZE;
+
+  for (int n = 0; n < ginCommCount; n++) {
+    void* listenComm = NULL;
+    void* collComm = NULL;
+    NCCLCHECKGOTO(
+      rmaProxyState->ncclGin->listen(rmaProxyState->ginInstance, localGinDevs[n],
+                                allHandles + NCCL_NET_HANDLE_MAXSIZE * comm->rank, &listenComm),
+      ret, fail);
+    pendingListen = listenComm;
+    NCCLCHECKGOTO(bootstrapAllGather(comm->bootstrap, allHandles, NCCL_NET_HANDLE_MAXSIZE), ret,
+                  fail);
+    NCCLCHECKGOTO(
+      rmaProxyState->ncclGin->connect(rmaProxyState->ginInstance, handles, comm->nRanks, comm->rank,
+                                      listenComm, &collComm),
+      ret, fail);
+    rmaProxyState->ginComms[n] = collComm;
+    connectedCount++;
+    NCCLCHECKGOTO(rmaProxyState->ncclGin->getProperties(localGinDevs[n], &rmaProxyState->props[n]), ret, fail);
+    // closeListen may release the listener even when it returns an error.
+    pendingListen = NULL;
+    NCCLCHECKGOTO(rmaProxyState->ncclGin->closeListen(listenComm), ret, fail);
+  }
+  NCCLCHECK(ncclFree(handles));
+  handles = NULL;
+  NCCLCHECK(ncclFree(allHandles));
+  allHandles = NULL;
+
+  // Create virtual RMA proxy contexts
+  rmaProxyState->rmaProxyCtxCount = comm->config.numRmaCtx;
+  NCCLCHECKGOTO(ncclCalloc(&rmaProxyState->rmaProxyCtxs, rmaProxyState->rmaProxyCtxCount), ret, fail);
+  NCCLCHECKGOTO(ncclCalloc(&rmaProxyState->rmaProxyDevHandles, rmaProxyState->rmaProxyCtxCount), ret, fail);
+  for (int n = 0; n < rmaProxyState->rmaProxyCtxCount; n++) {
+    // Round-robin mapping to physical GIN communicator contexts
+    int ginCommIdx = n % rmaProxyState->ginCommCount;
+    NCCLCHECKGOTO(ncclRmaProxyCreateContext(comm, rmaProxyState->ginComms[ginCommIdx], rmaProxyState->props[ginCommIdx],
+                                              &rmaProxyState->rmaProxyCtxs[n], &rmaProxyState->rmaProxyDevHandles[n]),
+                  ret, fail);
+    createdCtxCount++;
+  }
+
+  // Check whether we need proxy progress and if so, start / wake up the progress thread.
+  rmaProxyState->needsProxyProgress = 0;
+  for (int n = 0; n < rmaProxyState->rmaProxyCtxCount; n++) {
+    if (rmaProxyState->rmaProxyDevHandles[n]->needsProxyProgress) rmaProxyState->needsProxyProgress = 1;
+  }
+  if (rmaProxyState->needsProxyProgress) {
+    rmaProxyState->ginProgress = 1;
+    rmaProxyState->thread = std::thread(ncclRmaProxyProgressThread, rmaProxyState);
+    ncclSetThreadName(rmaProxyState->thread, "PCCL RMA Proxy Progress%2d", comm->hggcDev);
+  }
+
+  INFO(NCCL_INIT, "Rank %d ncclRmaProxyConnectOnce: ginCommCount %d rmaProxyCtxCount:%d needsProxyProgress %d", comm->rank, ginCommCount, rmaProxyState->rmaProxyCtxCount, rmaProxyState->needsProxyProgress);
+
+exit:
+  if (ret == ncclSuccess) rmaProxyState->connected = true;
+  return ret;
+fail:
+  if (pendingListen) NCCLCHECKIGNORE(rmaProxyState->ncclGin->closeListen(pendingListen), ret);
+  // Contexts need their GIN connections to deregister signal buffers.
+  while (createdCtxCount > 0) {
+    --createdCtxCount;
+    NCCLCHECKIGNORE(ncclRmaProxyDestroyContext(rmaProxyState->ncclGin, rmaProxyState->rmaProxyCtxs[createdCtxCount]), ret);
+  }
+  rmaProxyState->rmaProxyCtxCount = 0;
+  NCCLCHECKIGNORE(ncclFree(rmaProxyState->rmaProxyDevHandles), ret);
+  NCCLCHECKIGNORE(ncclFree(rmaProxyState->rmaProxyCtxs), ret);
+  while (connectedCount > 0) {
+    --connectedCount;
+    NCCLCHECKIGNORE(rmaProxyState->ncclGin->closeColl(rmaProxyState->ginComms[connectedCount]), ret);
+    rmaProxyState->ginComms[connectedCount] = NULL;
+  }
+  rmaProxyState->ginCommCount = 0;
+  NCCLCHECKIGNORE(ncclFree(allCommCounts), ret);
+  NCCLCHECKIGNORE(ncclFree(allHandles), ret);
+  NCCLCHECKIGNORE(ncclFree(handles), ret);
+  goto exit;
+}
+
+ncclResult_t ncclRmaProxyFinalize(struct pcclComm* comm) {
+  struct ncclRmaProxyState* rmaProxyState = &comm->rmaState.rmaProxyState;
+  if (!rmaProxyState->connected) return ncclSuccess;
+
+  if (rmaProxyState->needsProxyProgress) {
+    {
+      std::lock_guard<std::mutex> lock(rmaProxyState->mutex);
+      rmaProxyState->ginProgress = -1;
+      rmaProxyState->cond.notify_one();
+    }
+    rmaProxyState->thread.join();
+  }
+
+  // Destroy all virtual RMA proxy contexts
+  if (rmaProxyState->rmaProxyCtxs) {
+    for (int n = 0; n < rmaProxyState->rmaProxyCtxCount; n++) {
+      if (rmaProxyState->rmaProxyCtxs[n] != NULL) {
+        NCCLCHECK(ncclRmaProxyDestroyContext(rmaProxyState->ncclGin, rmaProxyState->rmaProxyCtxs[n]));
+        rmaProxyState->rmaProxyCtxs[n] = NULL;
+      }
+    }
+    // Free the dynamically allocated context array
+    NCCLCHECK(ncclFree(rmaProxyState->rmaProxyCtxs));
+    rmaProxyState->rmaProxyCtxs = NULL;
+  }
+
+  // Free the device handles array
+  if (rmaProxyState->rmaProxyDevHandles) {
+    NCCLCHECK(ncclFree(rmaProxyState->rmaProxyDevHandles));
+    rmaProxyState->rmaProxyDevHandles = NULL;
+  }
+
+  // Close all physical GIN communicators
+  for (int n = 0; n < rmaProxyState->ginCommCount; n++) {
+    if (rmaProxyState->ginComms[n] != NULL) {
+      NCCLCHECK(rmaProxyState->ncclGin->closeColl(rmaProxyState->ginComms[n]));
+      rmaProxyState->ginComms[n] = NULL;
+    }
+  }
+
+  memset((void*)rmaProxyState, 0, sizeof(*rmaProxyState));
+  return ncclSuccess;
 }
