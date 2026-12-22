@@ -1,5 +1,22 @@
 # PCCL code review instructions
 
+## Review scope
+
+- On the first review, examine the full pull request diff. On re-review, use
+  the net changes between the last revision you finished reviewing and the
+  current PR head, including all intervening commits.
+- Report only issues that those changes introduce, newly expose, or materially
+  worsen. If the previous revision is unavailable, comment only when you can
+  verify that the latest update caused or worsened the issue.
+- Read unchanged code as needed to trace the impact. If a problem occurs there,
+  comment on the change that caused it and explain how it affects that path.
+- Check whether attempted fixes resolve the original issue and whether they
+  introduce regressions. Do not repeat a finding unless the issue recurs or
+  the current changes materially worsen it.
+- If there are no new actionable findings, leave no new inline comments.
+
+## Review criteria
+
 Review correctness and compatibility risks in the changed code through four questions:
 
 - Can communication complete with correct results?
