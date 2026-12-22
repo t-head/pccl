@@ -499,9 +499,10 @@ static ncclResult_t eicExportContext(EicContext* context) {
   const size_t getBytes = issueQps * sqSlots * sizeof(pcclxGinEicGetSlot);
   HGGCCHECK(hggcMalloc(reinterpret_cast<void**>(&context->getSlots), getBytes));
   HGGCCHECK(hggcMemset(context->getSlots, 0, getBytes));
-  NCCLCHECK(ncclCalloc(&context->readbackBytes, issueQps));
+  const size_t readbackSize = issueQps * sizeof(uint64_t);
+  NCCLCHECK(ncclIbMalloc(reinterpret_cast<void**>(&context->readbackBytes), readbackSize));
   NCCLCHECK(wrap_ibv_reg_mr(&context->readbackMr, net->ib.pd, context->readbackBytes,
-                             issueQps * sizeof(uint64_t), IBV_ACCESS_LOCAL_WRITE));
+                             readbackSize, IBV_ACCESS_LOCAL_WRITE));
   NCCLCHECK(context->readbacks.allocate(issueQps));
   // Initialize the sink pointers in a single copy, also zeroing all frontiers.
   std::unique_ptr<pcclxGinEicQpSink[]> sinks(new (std::nothrow) pcclxGinEicQpSink[issueQps]{});

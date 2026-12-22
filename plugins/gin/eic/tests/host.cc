@@ -358,6 +358,8 @@ static void testTrafficClass(const char* tc, const char* sl, std::initializer_li
     EicCollComm::PeerStatus peers[2]{};
     EicCollComm coll{&net, peers, nullptr};
     std::vector<EicContext*> contexts;
+    const long pageSize = sysconf(_SC_PAGESIZE);
+    assert(pageSize > 0);
     for (const auto& c : cases) {
       ncclGinConfig_t config{};
       config.nContexts = 1;
@@ -371,6 +373,7 @@ static void testTrafficClass(const char* tc, const char* sl, std::initializer_li
       auto* backend = static_cast<EicContext*>(ctx);
       assert(handle->netDeviceVersion == PCCLX_GIN_EIC_VERSION && backend->readbackMr == localWriteMr);
       assert(localWriteMr->addr == backend->readbackBytes && localWriteMr->length == 2 * sizeof(uint64_t));
+      assert(reinterpret_cast<uintptr_t>(localWriteMr->addr) % static_cast<size_t>(pageSize) == 0);
       for (int peer = 0; peer < net.nranks; ++peer) {
         const auto& qp = backend->gpuMainQps.gpu[peer];
         const auto* sink = reinterpret_cast<pcclxGinEicQpSink*>(qp.sinkAddr);
