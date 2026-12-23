@@ -1,0 +1,23 @@
+{
+  "classification": {
+    "base_ref": "release/v2.3.1",
+    "head_sha": "b9527f8499711fdf5c9c2d2856b8ecbbe8e97a76",
+    "input_fingerprint": "6f9608acf810c51be7a9dcb7b9391259d75b10e44e4662e13d129971ca34d453",
+    "omitted_patches": [],
+    "pr_number": 422,
+    "proposal": {
+      "additional_modules": [],
+      "modules": [
+        "kernels",
+        "gin"
+      ],
+      "reason": "- **kernels (primary):** `src/collectives/device/common_kernel.h` rewrites cache-hint behavior in `ReduceCopy512BMultiBulk` and `OneToOneCopy128bMultiBulk` (e.g., `BULK_LOAD_CP_CV`/`BULK_STORE_CP_WT` and `RMT_BULK_CP_NCP` paths replaced with `*_CG`/`RMT_BULK_CP_C`), which is the main functional change in device collective/P2P kernel data-movement behavior.\n- **gin:** `src/include/pccl_device/gin/proxy/gin_proxy.h` changes `postGfd` descriptor publication from `__stwt` to `__stcg`, an independent GIN proxy transport/progress write-policy change that needs GIN-specific review."
+    },
+    "run_number": 872
+  },
+  "pending_run_id": 51219176230,
+  "reviewers": {
+    "gin": 262349997,
+    "kernels": 341355176
+  }
+}
