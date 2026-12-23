@@ -1,0 +1,23 @@
+{
+  "classification": {
+    "base_ref": "main",
+    "head_sha": "961db82cc1eece6dc3c82bdc8aa207775e0f6acb",
+    "input_fingerprint": "8fe5473c8dc0970687525be94bf1211cdedac2153aef798cf7683e3b02c9382e",
+    "omitted_patches": [],
+    "pr_number": 426,
+    "proposal": {
+      "additional_modules": [
+        "other"
+      ],
+      "modules": [
+        "kernel-plugin"
+      ],
+      "reason": "- kernel-plugin: tests/unit_test/src/kernelLaunchConfigTest.cc adds boundary/alignment assertions for kernelLaunchConfig used by the extension-kernel path (ONESHOT/ONESHOT_REG grid sizing, trailing-block coverage, and workspace-stride checks), making this the core behavior under review.\n- other: tests/unit_test/src/collPcclUnitTest.cu and tests/unit_test/src/Makefile add --check_guards, 1 MiB prefix/suffix buffer-guard allocation/verification, and new check-oneshot-* unit-test targets; these are substantive test-harness changes outside a dedicated catalog module scope."
+    },
+    "run_number": 893
+  },
+  "pending_run_id": 51268026178,
+  "reviewers": {
+    "kernel-plugin": 335730053
+  }
+}
