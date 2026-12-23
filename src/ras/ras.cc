@@ -291,6 +291,7 @@ static void rasThreadCleanup() {
   rasNetTerminate();
   rasCollectivesTerminate();
   rasPeersTerminate();
+  rasPpuSnapCancelPending();
 
   {
     std::lock_guard<std::mutex> lock(rasInitMutex);
@@ -741,6 +742,8 @@ static void* rasThreadMain(void* args) {
     rasCollsHandleTimeouts(now, &nextWakeup);
 
     rasStateMonitor();
+
+    rasPpuSnapProgress(now, &nextWakeup);
   } // for (;;)
 
 exit:
