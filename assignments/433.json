@@ -1,0 +1,23 @@
+{
+  "classification": {
+    "base_ref": "main",
+    "head_sha": "148843594f3df890c396d94bcd4ae4e20e100b72",
+    "input_fingerprint": "49a8af1ab95cc0eeae09aa8dc6bf41722a46d613011c519a27150c49d62d56e5",
+    "omitted_patches": [],
+    "pr_number": 433,
+    "proposal": {
+      "additional_modules": [],
+      "modules": [
+        "enqueue",
+        "kernels"
+      ],
+      "reason": "- enqueue: `src/enqueue.cc` changes `addP2pToPlan` to write `work->sendChunkSize/recvChunkSize` from `chunkDataSize` and caps `proxyOps[dir].nbytes` to one-step payload, fixing host plan/proxy step-size contract for multi-step P2P LL.\n- kernels: `src/collectives/device/sendrecv.h` removes per-step `ALIGN_SIZE` expansion in `runRecv`/`runSend`, so device `SendRecv` consumes the planned chunk size directly and avoids LL step overrun/mismatch behavior."
+    },
+    "run_number": 909
+  },
+  "pending_run_id": 51301830796,
+  "reviewers": {
+    "enqueue": 341349555,
+    "kernels": 341349555
+  }
+}
