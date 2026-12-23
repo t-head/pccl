@@ -1,0 +1,21 @@
+{
+  "classification": {
+    "base_ref": "release/v2.3.1",
+    "head_sha": "9c314564eb5599c3f6748725c52f86cbe7f37a86",
+    "input_fingerprint": "752967bc29e4db8510334e932ddfedef28ec501e621e139d7cd9a473242c150f",
+    "omitted_patches": [],
+    "pr_number": 430,
+    "proposal": {
+      "additional_modules": [],
+      "modules": [
+        "kernel-plugin"
+      ],
+      "reason": "tests/unit_test/src/kernelLaunchConfigTest.cc adds direct boundary validation of ext-kernel oneShot launch configuration (blocks/threads/slice coverage and alignment error codes), and tests/unit_test/src/collPcclUnitTest.cu + Makefile add guarded AllReduce/AllGather buffer-overrun checks tied to ext-kernel routing/grid logs; this is a substantive extension-kernel execution/regression scope owned by kernel-plugin."
+    },
+    "run_number": 904
+  },
+  "pending_run_id": 51288921744,
+  "reviewers": {
+    "kernel-plugin": 335730053
+  }
+}
