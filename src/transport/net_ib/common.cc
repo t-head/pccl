@@ -125,10 +125,6 @@ void* ncclIbAsyncThreadMain(void* args) {
   return NULL;
 }
 
-ncclResult_t ncclIbFinalizeDevices() {
-  return ncclSuccess;
-}
-
 ncclResult_t ncclIbSetTrafficClass(void* ctx, int trafficClass) {
   if (ctx == nullptr) return ncclSuccess;
   ncclNetCommConfig_t* netCommConfig = (ncclNetCommConfig_t*)ctx;

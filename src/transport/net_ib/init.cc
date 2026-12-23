@@ -8,7 +8,9 @@
 
 #include "common.h"
 
-pthread_mutex_t ncclIbLock = PTHREAD_MUTEX_INITIALIZER;
+// NET and GIN share the IB devices but initialize under different plugin locks.
+static std::mutex ncclIbMutex;
+static int netRefCount;
 int ncclIbRelaxedOrderingEnabled = 0;
 
 NCCL_PARAM(IbDisable, "IB_DISABLE", 0);
@@ -262,7 +264,18 @@ static ncclResult_t ncclIbGetSpeed(struct ibv_context* context, uint8_t port, ch
   return ncclSuccess;
 }
 
+ncclResult_t ncclIbFinalizeDevices() {
+  std::lock_guard<std::mutex> lock(ncclIbMutex);
+  netRefCount--;
+  return ncclSuccess;
+}
+
 ncclResult_t ncclIbInitDevices(ncclDebugLogger_t logFunction, void* /*config*/) {
+  std::lock_guard<std::mutex> lock(ncclIbMutex);
+  if (netRefCount > 0) {
+    netRefCount++;
+    return ncclSuccess;
+  }
   static int shownIbHcaEnv = 0;
   if(wrap_ibv_symbols() != ncclSuccess) { return ncclInternalError; }
   if (ncclParamIbOooRq() && wrap_mlx5dv_symbols() != ncclSuccess) {
@@ -274,10 +287,9 @@ ncclResult_t ncclIbInitDevices(ncclDebugLogger_t logFunction, void* /*config*/) 
 
   ncclResult_t res = ncclSuccess;
   if (ncclNIbDevs == -1) {
-    pthread_mutex_lock(&ncclIbLock);
     wrap_ibv_fork_init();
     char* ncclIbBondIfName = NULL;
-    if (ncclNIbDevs == -1) {
+    {
       ncclNIbDevs = 0;
       if (ncclFindInterfaces(ncclIbIfName, &ncclIbIfAddr, MAX_IF_NAME_SIZE, 1) != 1) {
         ERROR("NET/IB : No IP interface found.");
@@ -445,8 +457,8 @@ ncclResult_t ncclIbInitDevices(ncclDebugLogger_t logFunction, void* /*config*/) 
     }
 exit:
     NCCLCHECK(ncclFree(ncclIbBondIfName));
-    pthread_mutex_unlock(&ncclIbLock);
   }
+  if (res == ncclSuccess) netRefCount++;
   return res;
 }
 
@@ -454,10 +466,15 @@ ncclResult_t ncclIbInit(void** ctx, uint64_t /*commId*/, ncclNetCommConfig_t* co
                        ncclDebugLogger_t logFunction, ncclProfilerCallback_t /*profFunction*/) {
   NCCLCHECK(ncclIbInitDevices(logFunction, NULL));
   ncclNetCommConfig_t* netCommConfig = NULL;
-  NCCLCHECK(ncclCalloc(&netCommConfig, 1));
+  ncclResult_t res;
+  NCCLCHECKGOTO(ncclCalloc(&netCommConfig, 1), res, fail);
   *netCommConfig = *config;
   *ctx = netCommConfig;
   return ncclSuccess;
+
+fail:
+  NCCLCHECKIGNORE(ncclIbFinalizeDevices(), res);
+  return res;
 }
 
 ncclResult_t ncclIbFinalize(void* ctx) {

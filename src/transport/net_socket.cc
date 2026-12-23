@@ -19,6 +19,7 @@
 #include <poll.h>
 #include <limits.h>
 #include <fcntl.h>
+#include <mutex>
 
 /* Init functions */
 static int ncclNetIfs = -1;
@@ -29,7 +30,8 @@ struct ncclNetSocketDev {
 };
 static struct ncclNetSocketDev ncclNetSocketDevs[MAX_IFS];
 
-pthread_mutex_t ncclNetSocketLock = PTHREAD_MUTEX_INITIALIZER;
+static std::mutex ncclNetSocketMutex;
+static int netRefCount;
 
 static ncclResult_t ncclNetSocketGetPciPath(char* devName, char** pciPath) {
   char devicePath[PATH_MAX];
@@ -42,13 +44,14 @@ static ncclResult_t ncclNetSocketGetPciPath(char* devName, char** pciPath) {
 ncclResult_t ncclNetSocketInit(void** ctx, uint64_t /*commId*/, ncclNetCommConfig_t* /*config*/,
                                ncclDebugLogger_t logFunction, ncclProfilerCallback_t profFunction) {
   *ctx = NULL;
-  if (ncclNetIfs == -1) {
-    pthread_mutex_lock(&ncclNetSocketLock);
+  std::lock_guard<std::mutex> lock(ncclNetSocketMutex);
+  if (netRefCount == 0) {
     if (ncclNetIfs == -1) {
       char names[MAX_IF_NAME_SIZE*MAX_IFS];
       union ncclSocketAddress addrs[MAX_IFS];
       ncclNetIfs = ncclFindInterfaces(names, addrs, MAX_IF_NAME_SIZE, MAX_IFS);
       if (ncclNetIfs <= 0) {
+        ncclNetIfs = -1;
         ERROR("NET/Socket : no interface found");
         return ncclInternalError;
       } else {
@@ -68,8 +71,8 @@ ncclResult_t ncclNetSocketInit(void** ctx, uint64_t /*commId*/, ncclNetCommConfi
         INFO(NCCL_INIT|NCCL_NET,"NET/Socket : Using%s", line);
       }
     }
-    pthread_mutex_unlock(&ncclNetSocketLock);
   }
+  netRefCount++;
   return ncclSuccess;
 }
 
@@ -699,6 +702,8 @@ ncclResult_t ncclNetSocketClose(void* opaqueComm) {
 }
 
 ncclResult_t ncclNetSocketFinalize(void* /*ctx*/) {
+  std::lock_guard<std::mutex> lock(ncclNetSocketMutex);
+  netRefCount--;
   return ncclSuccess;
 }
 
