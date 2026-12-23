@@ -1,0 +1,23 @@
+{
+  "classification": {
+    "base_ref": "main",
+    "head_sha": "7d2218234d3104a0dee44d84097828be6914d8a7",
+    "input_fingerprint": "fdafbb4e1a3f3910a187951e7338869b6f357fcc4dcee378aae6c39192c82e23",
+    "omitted_patches": [],
+    "pr_number": 432,
+    "proposal": {
+      "additional_modules": [],
+      "modules": [
+        "network",
+        "communicator"
+      ],
+      "reason": "- network: Main functional change is in network backends/proxy integration: `src/transport/net_ib/p2p.cc` and `src/transport/net_socket.cc` add NET profiler event lifecycle (IB QP completion and Socket task correlation), while `src/transport/net_ib/init.cc` and `src/transport/net_ib/gin.cc` add shared IB NET/GIN refcounted init/finalize and failure cleanup; `src/misc/ibvwrap.cc` adds configurable verbs library loading for backend bring-up.\n- communicator: `src/init.cc` adds communicator initialization diagnostics/policy for mixed per-rank NET device counts (AllGather3 collection plus `PCCL_IGNORE_NET_MISMATCH` fail/continue behavior), an independent readiness-check contract change during comm init."
+    },
+    "run_number": 906
+  },
+  "pending_run_id": 51297505932,
+  "reviewers": {
+    "communicator": 335730053,
+    "network": 341355176
+  }
+}
