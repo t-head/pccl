@@ -243,7 +243,14 @@ void* hybridAlltoAll(int my_rank, int total_ranks, int local_device, int devices
   // Clear receive buffer
   HGGCCHECK(hggcMemset(d_recvbuff, 0, size_bytes));
 
-  pcclxKernelDispatchConfig_t dispatch_config = PCCLX_KERNEL_DISPATCH_CONFIG_INITIALIZER;
+  hggcDeviceProp prop;
+  HGGCCHECK(hggcGetDeviceProperties(&prop, local_device));
+  pcclxKernelDispatchConfig_t dispatch_config;
+  switch (prop.major * 10 + prop.minor) {
+    case 80: dispatch_config = PCCLX_KERNEL_DISPATCH_CONFIG_INITIALIZER_SM80; break;
+    case 89: dispatch_config = PCCLX_KERNEL_DISPATCH_CONFIG_INITIALIZER_SM89; break;
+    default: dispatch_config = PCCLX_KERNEL_DISPATCH_CONFIG_INITIALIZER; break;
+  }
   PCCLCHECK(PCCLX_LAUNCH_CONFIG(HybridAlltoAllKernel<float>, &dispatch_config));
 
   // Launch hybrid AlltoAll kernel

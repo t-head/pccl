@@ -613,7 +613,7 @@ struct pcclComm {
 
   // Per-comm dispatch inputs consumed when computing the expected strategy
   // at each launch; last-applied values live in the process-wide g_dispCache
-  // (see src/misc/drv_extension.cc).
+  // (see src/misc/dispatch.cc).
   struct smResourceConfig_t smResConfig;
   struct ncclDispatchStrategy defaultStrategy;
   ncclFunc_t collType;
