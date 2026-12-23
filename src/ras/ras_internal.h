@@ -471,6 +471,7 @@ struct rasClient {
 struct rasNcclComm {
   uint64_t timeout;                       // timeout ns
   uint64_t lastTimeoutIndex;              // last seq trigger dump
+  uint64_t lastPpuSnapIndex;              // Last monitor sequence that triggered a PPU snapshot.
   uint64_t lastUpdateTime;                // last time update work fifo (host monitor only)
   uint64_t lastHostIndex[MAXCHANNELS];    // last workFifoTail per channel (host monitor only)
   uint64_t lastDevIndex[MAXCHANNELS];     // last device index we know (means hang seq for device monitor, while completed count for host monitor)
@@ -491,6 +492,7 @@ extern char rasLine[SOCKET_NAME_MAXLEN+1];
 int64_t ncclParamRasTimeoutFactor();
 int64_t pcclParamStateMonitorTimeoutMs();
 int64_t pcclParamStateMonitorLogEveryMs();
+int64_t pcclParamStateMonitorDumpWhenExceptionDisable();
 
 ncclResult_t rasMsgAlloc(struct rasMsg** msg, size_t msgLen);
 void rasMsgFree(struct rasMsg* msg);

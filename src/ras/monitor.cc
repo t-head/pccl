@@ -64,6 +64,7 @@ void rasStateMonitorInit(rasNcclComm *rasComm, ncclComm_t comm) {
   rasComm->comm = comm;
   rasComm->timeout = (STATE_MONITOR_TIMEOUT);
   rasComm->lastTimeoutIndex = 0;
+  rasComm->lastPpuSnapIndex = 0;
   rasComm->hangFlag = 0;
   rasComm->abortFlag = 0;
   rasComm->lastUpdateTime = clockNano();
