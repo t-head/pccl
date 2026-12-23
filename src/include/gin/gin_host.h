@@ -59,6 +59,7 @@ ncclResult_t setLocalGinType(struct pcclComm* comm);
 ncclResult_t getGlobalGinType(struct pcclComm* comm, ncclGinType_t* ginType);
 ncclResult_t getGlobalRailedGinType(struct pcclComm* comm, ncclGinType_t* ginType);
 
+bool pcclGinDeviceMatchesNet(const ncclNetProperties_t& netProps, const ncclNetProperties_v12_t& ginProps);
 ncclResult_t ncclGinConnectOnce(struct pcclComm* comm);
 ncclResult_t ncclGinHostFinalize(struct pcclComm* comm);
 ncclResult_t ncclGinDevCommSetup(struct pcclComm* comm, struct ncclDevCommRequirements const* reqs, struct ncclDevComm* devComm);
