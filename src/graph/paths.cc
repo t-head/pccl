@@ -579,16 +579,6 @@ ncclResult_t ncclTopoGetIntermediateRank(struct ncclTopoSystem* system, int rank
 
 NCCL_PARAM(PxnDisable, "PXN_DISABLE", 0);
 
-// Net v4 plugins don't have non-blocking connect/accept. We can't therefore use
-// remote proxies without risking deadlocks
-int ncclPxnDisable(ncclComm_t comm) {
-  if (comm && comm->ncclNet && ncclNetVersion(comm) == 4) {
-    INFO(NCCL_INIT, "PXN Disabled as plugin is v4");
-    return 1;
-  }
-  return ncclParamPxnDisable();
-}
-
 ncclResult_t ncclTopoGetPxnRanks(ncclComm_t comm, int** intermediateRanks, int* nranks) {
   struct ncclTopoSystem* system = comm->topo;
   *nranks = 0;
@@ -694,7 +684,7 @@ ncclResult_t ncclTopoComputePaths(struct ncclTopoSystem* system, ncclComm_t comm
         }
       }
       // Keep PHBH fallback endpoints direct so relays cannot route through each other.
-      if (ncclPxnDisable(comm) != 1 && gpu->paths[NET][n].type > PATH_PXB &&
+      if (ncclParamPxnDisable() != 1 && gpu->paths[NET][n].type > PATH_PXB &&
           !(allowPhbh && gpu->paths[NET][n].type == PATH_PHBH)) {
         int pxnGpu = -1;
         int nHops = INT_MAX;

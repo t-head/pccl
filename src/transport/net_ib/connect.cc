@@ -17,8 +17,11 @@ NCCL_PARAM(IbTimeout, "IB_TIMEOUT", 20);
 NCCL_PARAM(IbRetryCnt, "IB_RETRY_CNT", 7);
 NCCL_PARAM(IbPkey, "IB_PKEY", 0);
 NCCL_PARAM(IbUseInline, "IB_USE_INLINE", 0);
-NCCL_PARAM(IbSl, "IB_SL", 0);
-NCCL_PARAM(IbTc, "IB_TC", 0);
+#define NCCL_IB_SL_DEFAULT 0
+#define NCCL_IB_TC_DEFAULT 0
+
+NCCL_PARAM(IbSl, "IB_SL", -1);
+NCCL_PARAM(IbTc, "IB_TC", -1);
 NCCL_PARAM(IbFifoTc, "IB_FIFO_TC", -1);
 
 struct ncclIbHandle {
@@ -499,7 +502,7 @@ ncclResult_t ncclIbRtsQp(ibv_qp* qp, int maxRdAtomic) {
   return ncclSuccess;
 }
 
-ncclResult_t ncclIbListen(int dev, void* opaqueHandle, void** listenComm) {
+ncclResult_t ncclIbListen(void* /*ctx*/, int dev, void* opaqueHandle, void** listenComm) {
   ncclResult_t res = ncclSuccess;
   struct ncclIbListenComm* comm = NULL;
   struct ncclIbHandle* handle = (struct ncclIbHandle*) opaqueHandle;
@@ -534,7 +537,8 @@ int ncclIbGidIndexFromDevice(int netDev) {
   return gidIndex;
 }
 
-ncclResult_t ncclIbConnect(int dev, void* opaqueHandle, void** sendComm) {
+ncclResult_t ncclIbConnect(void* netCtx, int dev, void* opaqueHandle, void** sendComm, ncclNetDeviceHandle_t** /*sendDevComm*/) {
+  ncclNetCommConfig_t* config = (ncclNetCommConfig_t*)netCtx;
   ncclResult_t res = ncclSuccess;
   struct ncclIbHandle* handle = (struct ncclIbHandle*) opaqueHandle;
   struct ncclIbCommStage* stage = &handle->stage;
@@ -591,8 +595,11 @@ ib_connect_check:
   NCCLCHECKGOTO(wrap_ibv_query_port(ctx, ib_port, &portAttr), res, fail);
   struct ncclIbConnectionMetadata meta;
   memset(&meta, 0, sizeof(meta));
-  meta.tc = ncclParamIbTc();
-  meta.sl = ncclParamIbSl();
+  meta.sl = (ncclParamIbSl() != -1) ? ncclParamIbSl() :
+    (portAttr.link_layer == IBV_LINK_LAYER_INFINIBAND && config &&
+     config->trafficClass != NCCL_NET_TRAFFIC_CLASS_UNDEF) ? config->trafficClass : NCCL_IB_SL_DEFAULT;
+  meta.tc = (ncclParamIbTc() != -1) ? ncclParamIbTc() :
+    (config && config->trafficClass != NCCL_NET_TRAFFIC_CLASS_UNDEF) ? config->trafficClass : NCCL_IB_TC_DEFAULT;
   meta.ib_port = ib_port;
   for (int q=0; q<comm->base.nqps; q++) {
     meta.qpInfo[q].qpn = comm->base.qps[q]->qp_num;
@@ -863,7 +870,7 @@ fail:
   goto exit;
 }
 
-ncclResult_t ncclIbAccept(void* listenComm, void** recvComm) {
+ncclResult_t ncclIbAccept(void* listenComm, void** recvComm, ncclNetDeviceHandle_t** /*recvDevComm*/) {
   return ncclIbAcceptInternal(listenComm, recvComm, true);
 }
 

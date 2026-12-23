@@ -907,6 +907,11 @@ static ncclResult_t calcCollChunking(
   proxyOp->chunkSteps = chunkSteps;
   proxyOp->chunkSize = chunkSize;
   proxyOp->protocol = task->protocol;
+  proxyOp->algorithm = task->algorithm;
+  proxyOp->collAPI = task->func;
+  proxyOp->nChannels = nChannels;
+  proxyOp->nPeers = (pattern == ncclPatternTreeUp || pattern == ncclPatternTreeDown ||
+                    pattern == ncclPatternTreeUpDown) ? (NCCL_MAX_TREE_ARITY - 1) * 2 : 1;
   proxyOp->dtype = task->datatype;
   proxyOp->redOp = ncclNumOps;
   proxyOp->pattern = pattern;
@@ -1232,7 +1237,8 @@ static ncclResult_t addP2pToPlan(
     int sendRank, void* sendAddr, ssize_t sendBytes,
     int recvRank, void* recvAddr, ssize_t recvBytes,
     ssize_t totSendBytes, ssize_t totRecvBytes,
-    struct ncclTaskP2p** p2pTasks, int maxP2pWorkPerBatch
+    struct ncclTaskP2p** p2pTasks, int maxP2pWorkPerBatch,
+    const int* nChannels, const int* concurrentTasks
   ) {
   constexpr int connIndex = 1;
   bool selfSend = (sendRank == comm->rank);
@@ -1354,6 +1360,8 @@ static ncclResult_t addP2pToPlan(
     op->chunkSize = chunkSize[dir];
     op->coll = p2pTasks[dir] ? p2pTasks[dir]->func : 0;
     op->collAPI = p2pTasks[dir] ? p2pTasks[dir]->collAPI : 0;
+    op->nChannels = nChannels[dir];
+    op->nPeers = concurrentTasks[dir];
     op->task.p2p = p2pTasks[dir];
     op->rank = comm->rank;
     op->eActivationMask = p2pTasks[dir] ? p2pTasks[dir]->eActivationMask : 0;
@@ -1506,6 +1514,9 @@ static ncclResult_t scheduleP2pTasksToPlan(ncclComm_t comm, int* p2pEpoch, int* 
     while (nChannelsMax*comm->nRanks > comm->p2pnChannels*4 && nChannelsMax > 1) nChannelsMax /= 2;
   }
 
+  // Snapshot the remaining task counts before this plan starts dequeuing tasks.
+  const int planTotalTasks[2] = {planner->nTasksP2pRecv, planner->nTasksP2pSend};
+
   // Traverse the pre-computed p2p schedule. p2pRound (0..nRanks-1) and p2pEpoch
   // persist across plans via pointer args, so after a budget-triggered split the
   // next plan resumes exactly where we left off. The schedule is swept repeatedly
@@ -1535,6 +1546,13 @@ static ncclResult_t scheduleP2pTasksToPlan(ncclComm_t comm, int* p2pEpoch, int* 
       int nChannelsSend = comm->p2pnChannelsPerPeer, nChannelsRecv = comm->p2pnChannelsPerPeer;
       ssize_t sendChunkSize = getP2pChunkSize(comm, totSendBytes, nChannelsMin, nChannelsMax, stepSize, SENDRECV_SLICEFACTOR*stepSize, &nChannelsSend);
       ssize_t recvChunkSize = getP2pChunkSize(comm, totRecvBytes, nChannelsMin, nChannelsMax, stepSize, SENDRECV_SLICEFACTOR*stepSize, &nChannelsRecv);
+      int nChannels[2] = {recv ? nChannelsRecv : 0, send ? nChannelsSend : 0};
+      int concurrentTasks[2] = {0, 0};
+      if (comm->ncclNet->setNetAttr) {
+        int maxConcurrent = comm->p2pnChannels / std::max(nChannels[0], nChannels[1]) * NCCL_MAX_DEV_WORK_P2P_PER_BATCH;
+        concurrentTasks[0] = std::min(planTotalTasks[0], maxConcurrent);
+        concurrentTasks[1] = std::min(planTotalTasks[1], maxConcurrent);
+      }
       // Ensure room for worst case of one new batch per channel.
       int maxNBatches = 0;
       if (send && (nChannelsSend > maxNBatches)) {
@@ -1560,6 +1578,8 @@ static ncclResult_t scheduleP2pTasksToPlan(ncclComm_t comm, int* p2pEpoch, int* 
             }
           }
           planner->nTasksP2p = 0;
+          planner->nTasksP2pSend = 0;
+          planner->nTasksP2pRecv = 0;
           planner->nTasksP2pAlltoall = 0;
           ncclMemoryPoolFree(&comm->memPool_ncclKernelPlan, plan);
           return ncclInvalidUsage;
@@ -1593,7 +1613,7 @@ static ncclResult_t scheduleP2pTasksToPlan(ncclComm_t comm, int* p2pEpoch, int* 
                 sendRank, send ? ((char*)(send->buff)) + sendOffset : NULL, sendBytes,
                 recvRank, recv ? ((char*)(recv->buff)) + recvOffset : NULL, recvBytes,
                 totSendBytes, totRecvBytes,
-                p2pTasks, maxP2pWorkPerBatch));
+                p2pTasks, maxP2pWorkPerBatch, nChannels, concurrentTasks));
         }
         sendOffset += sendChunkSize;
         recvOffset += recvChunkSize;
@@ -1605,6 +1625,7 @@ static ncclResult_t scheduleP2pTasksToPlan(ncclComm_t comm, int* p2pEpoch, int* 
         ncclIntruQueueDequeue(&peers[sendRank].sendQueue);
         ncclIntruQueueEnqueue(&plan->p2pTaskQueue, send);
         planner->nTasksP2p -= 1;
+        planner->nTasksP2pSend -= 1;
       }
       if (recv) {
         // Profiler - We can overwrite groupAPI event handles here since all operations here belong to the same group
@@ -1612,6 +1633,7 @@ static ncclResult_t scheduleP2pTasksToPlan(ncclComm_t comm, int* p2pEpoch, int* 
         ncclIntruQueueDequeue(&peers[recvRank].recvQueue);
         ncclIntruQueueEnqueue(&plan->p2pTaskQueue, recv);
         planner->nTasksP2p -= 1;
+        planner->nTasksP2pRecv -= 1;
       }
     }
     *p2pRound = 0;
@@ -2095,6 +2117,8 @@ static ncclResult_t p2pTaskAppend(
     isSendNotRecv ? &planner->peers[peer].sendQueue : &planner->peers[peer].recvQueue,
     p2p);
   planner->nTasksP2p += 1;
+  if (isSendNotRecv) planner->nTasksP2pSend += 1;
+  else planner->nTasksP2pRecv += 1;
   if (collAPI == ncclFuncAlltoAll) planner->nTasksP2pAlltoall += 1;
 
   // Mark channels that need pre-connect
@@ -2108,12 +2132,14 @@ static ncclResult_t p2pTaskAppend(
       int channelId = pcclP2pChannelId(comm, round, c);
       if (isSendNotRecv) {
         if (comm->channels[channelId].peers[peer]->send[1].connected == 0) {
+          comm->channels[channelId].peers[peer]->send[1].p2pOnly = 1;
           comm->connectSend[peer] |= (1UL<<channelId);
           ncclGroupCommPreconnect(comm);
         }
       }
       else {
         if (comm->channels[channelId].peers[peer]->recv[1].connected == 0) {
+          comm->channels[channelId].peers[peer]->recv[1].p2pOnly = 1;
           comm->connectRecv[peer] |= (1UL<<channelId);
           ncclGroupCommPreconnect(comm);
         }

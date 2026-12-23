@@ -117,6 +117,9 @@ struct ncclConnInfo {
   uint64_t llLastCleaning;
 };
 
+struct ncclProxyArgs;
+typedef ncclResult_t (*proxyProgressFunc_t)(struct ncclProxyState*, struct ncclProxyArgs*);
+
 struct ncclProxyConnector {
   bool initialized;
   int rank;
@@ -124,10 +127,12 @@ struct ncclProxyConnector {
   int tpLocalRank;
   int sameProcess;
   struct ncclProxyConnection* connection;
+  proxyProgressFunc_t proxyProgress;
 };
 
 struct ncclConnector {
   int connected;
+  int p2pOnly;
   struct ncclProxyConnector proxyConn;
   struct ncclTransportComm* transportComm;
   void* transportResources; // Host-side resources

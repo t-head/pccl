@@ -186,6 +186,8 @@ ncclResult_t wrap_ibv_modify_qp(ibv_qp* qp, ibv_qp_attr* attr, int mask) {
 }
 ncclResult_t wrap_ibv_query_port(ibv_context*, uint8_t, ibv_port_attr* port) {
   *port = {};
+  port->link_layer = ncclIbDevs[0].link;
+  if (port->link_layer == IBV_LINK_LAYER_INFINIBAND) port->lid = 1;
   port->active_mtu = IBV_MTU_4096;
   return ncclSuccess;
 }
@@ -293,7 +295,7 @@ struct TrafficCase {
   uint32_t slot;
 };
 
-static void testTrafficClass(const char* tc, const char* sl, std::initializer_list<TrafficCase> cases) {
+static void testTrafficClass(uint8_t link, const char* tc, const char* sl, std::initializer_list<TrafficCase> cases) {
   // Isolate the real IB parameter cache while keeping multiple GIN contexts
   // alive in each process to catch accidental sharing between communicators.
   pid_t child = fork();
@@ -308,6 +310,7 @@ static void testTrafficClass(const char* tc, const char* sl, std::initializer_li
     expectedSlots = 128;
     eicFunctions.createCq = createCq;
     ncclGinIbCollComm net{};
+    ncclIbDevs[net.dev].link = link;
     net.nranks = 2;
     net.getGidIndex = [](ibv_context*, uint8_t, ibv_port_attr*, int* index) {
       *index = 0;
@@ -339,14 +342,16 @@ static void testTrafficClass(const char* tc, const char* sl, std::initializer_li
       assert(handle && handle->handle && rtrAddresses.size() == 3);
       for (size_t i = 0; i < rtrAddresses.size(); ++i) {
         const auto& av = rtrAddresses[i];  // Self, remote peer, self responder.
-        assert(av.is_global == (i != 1) && av.sl == c.sl);
-        assert(av.grh.traffic_class == (i == 1 ? 0 : c.tc));
+        const bool hasGrh = link == IBV_LINK_LAYER_ETHERNET && i != 1;
+        assert(av.is_global == hasGrh && av.sl == c.sl);
+        assert(av.grh.traffic_class == (hasGrh ? c.tc : 0));
       }
       contexts.push_back(static_cast<EicContext*>(ctx));
     }
     size_t i = 0;
     for (const auto& c : cases) {
       auto* ctx = contexts[i++];
+      assert(ctx->trafficClass == c.tc);
       auto* exported = static_cast<pcclxGinEicGPUContext*>(ctx->deviceHandle->handle);
       assert(exported->mainQps[0].dscpSelect == c.slot && exported->mainQps[1].dscpSelect == 0);
       assert(ncclGinEicDestroyContext(ctx) == ncclSuccess);
@@ -448,14 +453,18 @@ int main() {
   testDepth(0, "-1", nullptr, 0, 0);
   testDepth(0, "32769", nullptr, 0, 0);
   testCapabilities();
-  testTrafficClass(nullptr, nullptr, {{136, 0, 0, 0}});
-  testTrafficClass("0", "0", {{136, 0, 0, 0}});
-  testTrafficClass("-1", "-1", {{NCCL_NET_TRAFFIC_CLASS_UNDEF, 0, 0, 0}, {5, 5, 5, 0}});
-  testTrafficClass("7", "-1", {{5, 7, 5, 0}});
-  testTrafficClass("-1", "3", {{34, 34, 3, 0}, {135, 135, 3, 0}, {136, 136, 3, 1},
-                               {139, 139, 3, 1}, {140, 140, 3, 0}});
-  testTrafficClass("136", "0", {{5, 136, 0, 1}});
-  testTrafficClass("136", "3", {{5, 136, 3, 1}});
+  testTrafficClass(IBV_LINK_LAYER_ETHERNET, nullptr, nullptr, {{NCCL_NET_TRAFFIC_CLASS_UNDEF, 0, 0, 0},
+                                                             {136, 136, 0, 1}});
+  testTrafficClass(IBV_LINK_LAYER_ETHERNET, "0", "0", {{136, 0, 0, 0}});
+  testTrafficClass(IBV_LINK_LAYER_ETHERNET, "-1", "-1", {{5, 5, 0, 0}, {136, 136, 0, 1}});
+  testTrafficClass(IBV_LINK_LAYER_ETHERNET, "7", "-1", {{5, 7, 0, 0}});
+  testTrafficClass(IBV_LINK_LAYER_ETHERNET, "-1", "3", {{34, 34, 3, 0}, {135, 135, 3, 0}, {136, 136, 3, 1},
+                                                      {139, 139, 3, 1}, {140, 140, 3, 0}});
+  testTrafficClass(IBV_LINK_LAYER_ETHERNET, "136", "0", {{5, 136, 0, 1}});
+  testTrafficClass(IBV_LINK_LAYER_ETHERNET, "136", "3", {{5, 136, 3, 1}});
+  testTrafficClass(IBV_LINK_LAYER_INFINIBAND, nullptr, nullptr, {{5, 5, 5, 0}});
+  testTrafficClass(IBV_LINK_LAYER_INFINIBAND, "136", "-1", {{5, 136, 5, 0}});
+  testTrafficClass(IBV_LINK_LAYER_INFINIBAND, "7", "0", {{5, 7, 0, 0}});
   testHardwareScanCache();
   testConcurrentHardwareScan();
   testEvent(IBV_EVENT_QP_FATAL, Target::Qp, 0, true);

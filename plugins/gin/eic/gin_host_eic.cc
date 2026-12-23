@@ -555,8 +555,9 @@ ncclResult_t ncclGinEicCreateContext(void* coll, ncclGinConfig_t* config,
     const int fallback = config->trafficClass == NCCL_NET_TRAFFIC_CLASS_UNDEF ? 0 : config->trafficClass;
     const int64_t ibTc = ncclParamIbTc();
     const int64_t ibSl = ncclParamIbSl();
+    const int fallbackSl = ncclIbDevs[net->dev].link == IBV_LINK_LAYER_INFINIBAND ? fallback : 0;
     ctx->trafficClass = static_cast<uint8_t>(ibTc == -1 ? fallback : ibTc);
-    ctx->serviceLevel = static_cast<uint8_t>(ibSl == -1 ? fallback : ibSl);
+    ctx->serviceLevel = static_cast<uint8_t>(ibSl == -1 ? fallbackSl : ibSl);
     status = eicCreateLocalContext(ctx, ctx->nContexts * (net->nranks + 1));
   }
   NCCLCHECKGOTO(agree(comm, status), status, fail);

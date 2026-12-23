@@ -38,9 +38,11 @@ send queue has at least 128 slots and rounds up to a power of two.
 
 ## EIC traffic class and service level
 
-`PCCL_IB_TC` and `PCCL_IB_SL` each default to 0. Set either to `-1` to
-inherit `pcclDevCommRequirements_t::ginTrafficClass` for that setting.
-If the class is undefined, the fallback is 0.
+When `PCCL_IB_TC` is unset or `-1`, EIC uses
+`pcclDevCommRequirements_t::ginTrafficClass`, then the communicator's
+`trafficClass`, then 0. When `PCCL_IB_SL` is unset or `-1`, EIC uses the
+same fallback on InfiniBand and 0 on RoCE. An explicit value, including
+0, overrides the fallback for that setting.
 
 On EIC SOE 1.3.9, GPU sends select one of two NIC-configured DSCP slots.
 An effective GRH traffic class of 136 through 139 selects slot 1. All other
