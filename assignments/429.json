@@ -1,0 +1,21 @@
+{
+  "classification": {
+    "base_ref": "release/v2.3.1",
+    "head_sha": "42073bec6922ce6a2a7bba191eb057adf53c648b",
+    "input_fingerprint": "32a036ae47d1db2752cff41f5ec7126b4d5c9e35cc01aab94dd8c1e6a2a53dc7",
+    "omitted_patches": [],
+    "pr_number": 429,
+    "proposal": {
+      "additional_modules": [],
+      "modules": [
+        "eic"
+      ],
+      "reason": "Primary change is EIC-specific GIN backend correctness: `src/include/pccl_device/gin/eic/gin_eic.h` rewrites SQ/CQ completion matching, doorbell publication, and GET visibility/readback sequencing (`eicPollCqAt`, `eicFinishGets`, `eicSubmitBatch`), while `ext-gin/eic/gin_host_eic.cc` and `src/include/pccl_device/gin/eic/gin_eic_device_host_common.h` add readback state/target tracking and bump `PCCLX_GIN_EIC_VERSION` 100\u2192102; this is owned by `eic` (EIC/FIC2 GIN backend + EIC device ABI), not generic `gin`."
+    },
+    "run_number": 901
+  },
+  "pending_run_id": 51276893893,
+  "reviewers": {
+    "eic": 341353320
+  }
+}
