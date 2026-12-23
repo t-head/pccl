@@ -87,6 +87,7 @@ static ncclResult_t ncclRmaProxyRegMrSym(ncclGin_t *ginComm, void *ginCollComm, 
       NCCLCHECK(ginComm->regMrSym(ginCollComm, addr, size, type, mr_flags, mhandle, ginHandle));
     }
   } else {
+    ERROR("RMA proxy: unsupported memory type %d", type);
     return ncclInvalidUsage;
   }
 
