@@ -17,10 +17,12 @@
 #include "bootstrap.h"
 #include "bitops.h"
 #include "compiler.h"
+#include "gin/gin_host.h"
 #include "rma/rma.h"
 #include "rma/rma_proxy.h"
 #include "dev_runtime.h"
 #include "pccl_device/gin/proxy/gin_proxy_device_host_common.h"
+#include <algorithm>
 #include <unistd.h>
 
 
@@ -343,10 +345,11 @@ void* ncclRmaProxyProgressThread(struct ncclRmaProxyState* rmaProxyState_) {
   }
 }
 
-ncclResult_t ncclRmaProxyConnectOnce(struct pcclComm* comm) {
-  ncclResult_t ret = ncclSuccess;
-  struct ncclRmaProxyState *rmaProxyState = &comm->rmaState.rmaProxyState;
-  if (rmaProxyState->ncclGin == NULL) {
+static ncclResult_t ncclRmaProxyGetLocalDevs(struct pcclComm* comm, int* ginDevs, int* count) {
+  struct ncclRmaProxyState* rmaProxyState = &comm->rmaState.rmaProxyState;
+  ncclGin_t* gin = rmaProxyState->ncclGin;
+  *count = 0;
+  if (gin == nullptr) {
     ERROR("GIN not supported.");
     return ncclInvalidUsage;
   }
@@ -354,53 +357,77 @@ ncclResult_t ncclRmaProxyConnectOnce(struct pcclComm* comm) {
     ERROR("GIN is disabled.");
     return ncclInternalError;
   }
-  if (rmaProxyState->connected) return ncclSuccess;
-
-  rmaProxyState->ginInstance = comm->rmaGinContext;
 
   int ndev = 0;
-  NCCLCHECK(rmaProxyState->ncclGin->devices(&ndev));
+  NCCLCHECK(gin->devices(&ndev));
   if (ndev <= 0) {
     ERROR("No GIN-capable devices found.");
     return ncclInternalError;
   }
 
-  ncclNetProperties_v12_t props;
-  NCCLCHECK(rmaProxyState->ncclGin->getProperties(0, &props));
-  rmaProxyState->ginType = props.netDeviceType;
-  if (rmaProxyState->ginType != NCCL_NET_DEVICE_GIN_PROXY) {
-    ERROR("RMA proxy backend type mismatch.");
-    return ncclInternalError;
+  // Topology returns NET indices. The RMA backend may expose only a subset, in a different order.
+  int netDevs[NCCL_TOPO_MAX_NODES];
+  int netCount = 0;
+  NCCLCHECK(ncclTopoGetLocalGinDevs(comm, netDevs, &netCount));
+  const int limit = std::min<int>(ndev, NCCL_GIN_MAX_CONNECTIONS);
+  for (int n = 0; n < netCount && *count < limit; n++) {
+    ncclNetProperties_t netProps = {};
+    NCCLCHECK(comm->ncclNet->getProperties(netDevs[n], &netProps));
+    if (!netProps.pciPath || !netProps.pciPath[0]) continue;
+    int match = -1;
+    for (int dev = 0; dev < ndev; dev++) {
+      ncclNetProperties_v12_t props = {};
+      NCCLCHECK(gin->getProperties(dev, &props));
+      if (props.netDeviceType != NCCL_NET_DEVICE_GIN_PROXY || !pcclGinDeviceMatchesNet(netProps, props)) continue;
+      if (match >= 0) {
+        ERROR("RMA proxy: NET device %d matches multiple backend devices", netDevs[n]);
+        return ncclInvalidUsage;
+      }
+      match = dev;
+      rmaProxyState->props[*count] = props;
+    }
+    if (match < 0 || std::find(ginDevs, ginDevs + *count, match) != ginDevs + *count) continue;
+    ginDevs[*count] = match;
+    (*count)++;
   }
+  if (*count == 0) {
+    ERROR("RMA proxy: rank %d has no matching device for the local NET topology", comm->rank);
+    return ncclInvalidUsage;
+  }
+  return ncclSuccess;
+}
 
-  int ginCommCount = 0;
-  int localGinDevs[NCCL_TOPO_MAX_NODES];
-  NCCLCHECK(ncclTopoGetLocalGinDevs(comm, localGinDevs, &ginCommCount));
-  ginCommCount = std::min<int>(ginCommCount, NCCL_GIN_MAX_CONNECTIONS);
-  ginCommCount = std::min<int>(ginCommCount, ndev);
+ncclResult_t ncclRmaProxyConnectOnce(struct pcclComm* comm) {
+  ncclResult_t ret = ncclSuccess;
+  struct ncclRmaProxyState *rmaProxyState = &comm->rmaState.rmaProxyState;
+  if (rmaProxyState->connected) return ncclSuccess;
 
-  int* allCommCounts = NULL;
+  struct deviceInfo { int count; ncclResult_t result; };
+  deviceInfo* allDevs = nullptr;
+  int localGinDevs[NCCL_GIN_MAX_CONNECTIONS];
+  int ginCommCount = NCCL_GIN_MAX_CONNECTIONS;
   void** handles = NULL;
   char* allHandles = NULL;
   void* pendingListen = NULL;
   int connectedCount = 0;
   int createdCtxCount = 0;
 
-  // Get the min local net count from all ranks
-  NCCLCHECK(ncclCalloc(&allCommCounts, comm->nRanks));
-  allCommCounts[comm->rank] = ginCommCount;
-  NCCLCHECKGOTO(bootstrapAllGather(comm->bootstrap, allCommCounts, sizeof(int)), ret, fail);
+  // Exchange local probe failures along with the counts before any rank starts listening.
+  NCCLCHECK(ncclCalloc(&allDevs, comm->nRanks));
+  allDevs[comm->rank].result = ncclRmaProxyGetLocalDevs(comm, localGinDevs, &allDevs[comm->rank].count);
+  NCCLCHECKGOTO(bootstrapAllGather(comm->bootstrap, allDevs, sizeof(*allDevs)), ret, fail);
   for (int i = 0; i < comm->nRanks; i++) {
-    ginCommCount = std::min<int>(ginCommCount, allCommCounts[i]);
+    if (allDevs[i].result != ncclSuccess) {
+      ERROR("RMA proxy: device selection failed on rank %d", i);
+      ret = allDevs[i].result;
+      goto fail;
+    }
+    ginCommCount = std::min(ginCommCount, allDevs[i].count);
   }
-  NCCLCHECK(ncclFree(allCommCounts));
-  allCommCounts = NULL;
+  NCCLCHECK(ncclFree(allDevs));
 
-  if (ginCommCount == 0) {
-    ERROR("Gin connect : min local net count is zero");
-    ret = ncclSystemError;
-    goto fail;
-  }
+  rmaProxyState->ginInstance = comm->rmaGinContext;
+  rmaProxyState->ginType = rmaProxyState->props[0].netDeviceType;
   rmaProxyState->ginCommCount = ginCommCount;
 
   NCCLCHECKGOTO(ncclCalloc(&allHandles, (size_t)comm->nRanks * NCCL_NET_HANDLE_MAXSIZE), ret, fail);
@@ -423,7 +450,6 @@ ncclResult_t ncclRmaProxyConnectOnce(struct pcclComm* comm) {
       ret, fail);
     rmaProxyState->ginComms[n] = collComm;
     connectedCount++;
-    NCCLCHECKGOTO(rmaProxyState->ncclGin->getProperties(localGinDevs[n], &rmaProxyState->props[n]), ret, fail);
     // closeListen may release the listener even when it returns an error.
     pendingListen = NULL;
     NCCLCHECKGOTO(rmaProxyState->ncclGin->closeListen(listenComm), ret, fail);
@@ -478,7 +504,7 @@ fail:
     rmaProxyState->ginComms[connectedCount] = NULL;
   }
   rmaProxyState->ginCommCount = 0;
-  NCCLCHECKIGNORE(ncclFree(allCommCounts), ret);
+  NCCLCHECKIGNORE(ncclFree(allDevs), ret);
   NCCLCHECKIGNORE(ncclFree(allHandles), ret);
   NCCLCHECKIGNORE(ncclFree(handles), ret);
   goto exit;
