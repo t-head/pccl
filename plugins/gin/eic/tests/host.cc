@@ -63,6 +63,15 @@ static hggcError_t mockDevicePointer(void** gpu, void* host, unsigned) {
   *gpu = host;
   return hggcSuccess;
 }
+static hggcError_t mockDeviceCount(int* count) {
+  *count = 2;
+  return hggcSuccess;
+}
+static hggcError_t mockAttributes(hggcPointerAttributes* attr, const void* address) {
+  attr->type = hggcMemoryTypeDevice;
+  attr->device = address == &doorbell ? 1 : 0;
+  return hggcSuccess;
+}
 
 // Compile the plugin entries with host-backed ring memory. libpccl supplies the
 // actual event dispatcher, window policy, parameter loader and public query.
@@ -75,6 +84,8 @@ static hggcError_t mockDevicePointer(void** gpu, void* host, unsigned) {
 #define hggcHostRegister(...) hggcSuccess
 #define hggcHostUnregister(...) hggcSuccess
 #define hggcHostGetDevicePointer mockDevicePointer
+#define hggcGetDeviceCount mockDeviceCount
+#define hggcPointerGetAttributes mockAttributes
 #define clockNano() queryTimeNs
 #include "../gin_host_eic.cc"
 #undef clockNano
@@ -99,6 +110,10 @@ static ncclResult_t registerWindow(void*, void* data, size_t, int, uint64_t, voi
 }
 
 static void testCapabilities() {
+  uint16_t target = 0;
+  assert(eicLocalTarget(&doorbell, NCCL_PTR_HGGC, &target) == ncclSuccess && target == 2);
+  assert(eicLocalTarget(&target, NCCL_PTR_HGGC, &target) == ncclSuccess && target == 1);
+  assert(eicLocalTarget(&doorbell, NCCL_PTR_HOST, &target) == ncclSuccess && target == 0);
   ncclSharedResources shared{};
   pcclComm comm{};
   comm.sharedRes = &shared;
@@ -195,11 +210,27 @@ ncclResult_t wrap_ibv_query_gid(ibv_context*, uint8_t, int, ibv_gid* gid) {
   *gid = {};
   return ncclSuccess;
 }
-ncclResult_t wrap_ibv_reg_mr(ibv_mr** mr, ibv_pd*, void*, size_t, int) {
+static ibv_mr* localWriteMr;
+static ibv_mr* failDeregOnce;
+
+ncclResult_t wrap_ibv_reg_mr(ibv_mr** mr, ibv_pd* pd, void* addr, size_t bytes, int access) {
   *mr = new ibv_mr{};
+  (*mr)->pd = pd;
+  (*mr)->addr = addr;
+  (*mr)->length = bytes;
+  (*mr)->lkey = 17;
+  if (access == IBV_ACCESS_LOCAL_WRITE) localWriteMr = *mr;
   return ncclSuccess;
 }
-ncclResult_t wrap_ibv_dereg_mr(ibv_mr* mr) { delete mr; return ncclSuccess; }
+ncclResult_t wrap_ibv_dereg_mr(ibv_mr* mr) {
+  if (mr == failDeregOnce) {
+    failDeregOnce = nullptr;
+    return ncclSystemError;
+  }
+  if (mr == localWriteMr) localWriteMr = nullptr;
+  delete mr;
+  return ncclSuccess;
+}
 ncclResult_t wrap_ibv_query_qp(ibv_qp* qp, ibv_qp_attr* attr, int mask, ibv_qp_init_attr*) {
   assert(mask == IBV_QP_STATE);
   ++hardwareQueries;
@@ -330,6 +361,8 @@ static void testTrafficClass(uint8_t link, const char* tc, const char* sl, std::
     EicCollComm::PeerStatus peers[2]{};
     EicCollComm coll{&net, peers, nullptr};
     std::vector<EicContext*> contexts;
+    const long pageSize = sysconf(_SC_PAGESIZE);
+    assert(pageSize > 0);
     for (const auto& c : cases) {
       ncclGinConfig_t config{};
       config.nContexts = 1;
@@ -340,6 +373,22 @@ static void testTrafficClass(uint8_t link, const char* tc, const char* sl, std::
       rtrAddresses.clear();
       assert(ncclGinEicCreateContext(&coll, &config, &ctx, &handle) == ncclSuccess);
       assert(handle && handle->handle && rtrAddresses.size() == 3);
+      auto* backend = static_cast<EicContext*>(ctx);
+      assert(handle->netDeviceVersion == PCCLX_GIN_EIC_VERSION && backend->readbackMr == localWriteMr);
+      assert(localWriteMr->addr == backend->readbackBytes && localWriteMr->length == 2 * sizeof(uint64_t));
+      assert(reinterpret_cast<uintptr_t>(localWriteMr->addr) % static_cast<size_t>(pageSize) == 0);
+      for (int peer = 0; peer < net.nranks; ++peer) {
+        const auto& qp = backend->gpuMainQps.gpu[peer];
+        const auto* sink = reinterpret_cast<pcclxGinEicQpSink*>(qp.sinkAddr);
+        const auto* rb = sink->readback;
+        assert(sink->version == PCCLX_GIN_EIC_VERSION && !sink->trackedEnd);
+        assert(rb->capacity == 3 && !rb->count && rb->pending == backend->readTargets + peer * 3);
+        assert(rb->home == 1 && !rb->otherGetEnd);
+        assert(sink->postedGetEnd == 0 && sink->visibleGetEnd == 0);
+        assert(rb == backend->readbacks.gpu + peer && rb->self == backend->gpuMainQps.gpu + net.rank);
+        assert(rb->hostByte == reinterpret_cast<uintptr_t>(backend->readbackBytes + peer));
+        assert(rb->hostLkey == localWriteMr->lkey && rb->slots == backend->getSlots + peer * qp.nwqes);
+      }
       for (size_t i = 0; i < rtrAddresses.size(); ++i) {
         const auto& av = rtrAddresses[i];  // Self, remote peer, self responder.
         const bool hasGrh = link == IBV_LINK_LAYER_ETHERNET && i != 1;
@@ -354,6 +403,11 @@ static void testTrafficClass(uint8_t link, const char* tc, const char* sl, std::
       assert(ctx->trafficClass == c.tc);
       auto* exported = static_cast<pcclxGinEicGPUContext*>(ctx->deviceHandle->handle);
       assert(exported->mainQps[0].dscpSelect == c.slot && exported->mainQps[1].dscpSelect == 0);
+      if (i == 1) {
+        failDeregOnce = ctx->readbackMr;
+        assert(ncclGinEicDestroyContext(ctx) == ncclSystemError);
+        assert(ctx->mainQps == nullptr && ctx->readbackMr->addr == ctx->readbackBytes);
+      }
       assert(ncclGinEicDestroyContext(ctx) == ncclSuccess);
     }
     _exit(0);
