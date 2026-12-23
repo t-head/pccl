@@ -157,7 +157,7 @@ ncclResult_t ncclRmaProxyCreateContext(struct pcclComm* comm, void* collComm, nc
                                      void** outRmaProxyCtx, ncclNetDeviceHandle_t** outDevHandle);
 ncclResult_t ncclRmaProxyDestroyContext(ncclGin_t* ginComm, void* rmaProxyCtx);
 ncclResult_t ncclRmaProxyProgress(ncclGin_t* ncclGin, void* rmaProxyCtx);
-void* ncclRmaProxyProgressThread(struct ncclRmaProxyState* rmaProxyState);
+void* ncclRmaProxyProgressThread(struct pcclComm* comm);
 
 // Circular buffer helpers
 bool ncclRmaProxyCircularBufFull(struct ncclRmaProxyCtx* ctx, int peer);

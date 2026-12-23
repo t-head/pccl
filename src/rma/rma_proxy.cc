@@ -23,6 +23,9 @@
 #include "dev_runtime.h"
 #include "pccl_device/gin/proxy/gin_proxy_device_host_common.h"
 #include <algorithm>
+#include <errno.h>
+#include <sched.h>
+#include <string.h>
 #include <unistd.h>
 
 
@@ -317,8 +320,12 @@ ncclResult_t ncclRmaProxyDeregister(struct pcclComm* comm, void* rmaHostWins[NCC
 
 // ---- Progress thread and global lifecycle ----
 
-void* ncclRmaProxyProgressThread(struct ncclRmaProxyState* rmaProxyState_) {
-  struct ncclRmaProxyState* rmaProxyState = (struct ncclRmaProxyState*)rmaProxyState_;
+void* ncclRmaProxyProgressThread(struct pcclComm* comm) {
+  struct ncclRmaProxyState* rmaProxyState = &comm->rmaState.rmaProxyState;
+  if (CPU_COUNT(&comm->cpuAffinity) && sched_setaffinity(0, sizeof(cpu_set_t), &comm->cpuAffinity) != 0) {
+    WARN("RMA proxy: rank %d failed to set CPU affinity: %s", comm->rank, strerror(errno));
+  }
+
   while (1) {
     std::unique_lock<std::mutex> lock(rmaProxyState->mutex);
     if (rmaProxyState->ginProgress == 1) {
@@ -479,7 +486,7 @@ ncclResult_t ncclRmaProxyConnectOnce(struct pcclComm* comm) {
   }
   if (rmaProxyState->needsProxyProgress) {
     rmaProxyState->ginProgress = 1;
-    rmaProxyState->thread = std::thread(ncclRmaProxyProgressThread, rmaProxyState);
+    rmaProxyState->thread = std::thread(ncclRmaProxyProgressThread, comm);
     ncclSetThreadName(rmaProxyState->thread, "PCCL RMA Proxy Progress%2d", comm->hggcDev);
   }
 
