@@ -1,0 +1,21 @@
+{
+  "classification": {
+    "base_ref": "release/v2.3.1",
+    "head_sha": "72ce6a0743d47eb79bb1316f4f47da97de926fac",
+    "input_fingerprint": "4bd3e0c96cd8778db981951568d3fe3f481cbc547b5dd71a4e279dd8d5b2ca6e",
+    "omitted_patches": [],
+    "pr_number": 436,
+    "proposal": {
+      "additional_modules": [],
+      "modules": [
+        "build"
+      ],
+      "reason": "makefiles/version.mk changes PCCL_PATCH from 0 to 1, which directly updates generated release/build version metadata (version code and library artifact naming) and is owned by the build system module rather than any runtime/library feature module."
+    },
+    "run_number": 916
+  },
+  "pending_run_id": 51318268767,
+  "reviewers": {
+    "build": 333277982
+  }
+}
