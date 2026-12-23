@@ -529,12 +529,12 @@ ncclResult_t ncclTopoCheckGdr(struct ncclTopoSystem* system, int rank, int64_t n
     distance = proxyGpu->paths[NET][n].type;
   }
   if (pcclGetPathTypeAlias(distance) > netGdrLevel) {
-    INFO(NCCL_NET,"GPU Direct RDMA Disabled for Rank %d / HCA %lx (distance %d > %d)", rank, netId, distance, netGdrLevel);
+    TRACE(NCCL_GRAPH | NCCL_NET, "GPU Direct RDMA Disabled for Rank %d / HCA %lx (distance %d > %d)", rank, netId, distance, netGdrLevel);
     return ncclSuccess;
   }
 
   *useGdr = 1;
-  INFO(NCCL_NET,"GPU Direct RDMA Enabled for Rank %d / HCA %lx (distance %d <= %d), read %d", rank, netId, distance, netGdrLevel, read);
+  TRACE(NCCL_GRAPH | NCCL_NET, "GPU Direct RDMA Enabled for Rank %d / HCA %lx (distance %d <= %d), read %d", rank, netId, distance, netGdrLevel, read);
   return ncclSuccess;
 }
 
