@@ -591,7 +591,7 @@ void rasStateMonitorAbort(const struct rasCollRequest* req, bool *pDone);
 
 
 // comm_state.cc — monitor trigger and report persistence
-void rasDiagTriggerFromMonitor(uint64_t commHash, uint64_t seq);
+void rasDiagTriggerFromMonitor(const struct rasDiagnosticsContext* ctx);
 struct rasDiagnosticsCommStateRecord;
 // Called inside the CommState check's exception boundary.
 ncclResult_t rasDiagWriteCommStateReport(const struct rasDiagnosticsCommStateRecord* records,

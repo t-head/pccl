@@ -383,28 +383,9 @@ static bool dedupShouldSkip(uint64_t commHash, uint64_t seq, int64_t now) {
 }
 }  // anon namespace
 
-void rasDiagTriggerFromMonitor(uint64_t commHash, uint64_t seq) {
-  struct rasDiagnosticsContext ctx = {};
-  ncclResult_t ret = ncclInvalidArgument;
-
-  // Copy the communicator identity while it is protected; the asynchronous
-  // request must not retain a pointer to the live communicator.
-  {
-    std::lock_guard<std::recursive_mutex> lock(ncclCommsMutex);
-    for (int i = 0; i < nNcclComms; i++) {
-      ncclComm_t comm = ncclComms[i].comm;
-      if (comm == nullptr || !__atomic_load_n(&comm->peerInfoValid, __ATOMIC_ACQUIRE) ||
-          comm->commHash != commHash) continue;
-      ret = rasDiagnosticsContextInit(&ctx, comm);
-      break;
-    }
-  }
-  if (ret != ncclSuccess) {
-    WARN("RAS diagnostics could not find communicator 0x%lx for sequence %lu",
-         (unsigned long)commHash, (unsigned long)seq);
-    return;
-  }
-
+void rasDiagTriggerFromMonitor(const struct rasDiagnosticsContext* ctx) {
+  const uint64_t commHash = ctx->commFilter.commHash;
+  const uint64_t seq = ctx->diagSeq;
   int64_t now = clockNano();
   if (dedupShouldSkip(commHash, seq, now)) {
     INFO(NCCL_RAS, "RAS diag: dedup skip (commHash 0x%lx, seq %lu)",
@@ -412,11 +393,7 @@ void rasDiagTriggerFromMonitor(uint64_t commHash, uint64_t seq) {
     return;
   }
 
-  ctx.triggerLocalDump = true;
-  ctx.diagSeq = seq;
-  ctx.persistReport = true;
-  ctx.summaryOnly = true;
-  ret = rasLocalHandleRunDiag(&ctx);
+  ncclResult_t ret = rasLocalHandleRunDiag(ctx);
   if (ret != ncclSuccess) {
     g_dedupExpiry.erase(dedupKey(commHash, seq));
     WARN("RAS diagnostics trigger returned %d for comm 0x%lx", ret, (unsigned long)commHash);
