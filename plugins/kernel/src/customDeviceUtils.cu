@@ -55,6 +55,7 @@ ncclResult_t kernelLaunchConfig(extKernelDevParams& devParams, extKernelHostPara
       devParams.eltsPerBlock = divUp(devParams.eltsTotal, nBlocks);
       devParams.eltsPerBlock = ROUNDUP(devParams.eltsPerBlock, eltsPerThread*nThreads);
       devParams.eltsPerBlock = std::min(devParams.eltsPerBlock, (uint32_t)devParams.eltsTotal);
+      nBlocks = divUp(devParams.eltsTotal, devParams.eltsPerBlock);
       break;
     }
     case TWOSHOT:
