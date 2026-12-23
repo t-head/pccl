@@ -1,0 +1,21 @@
+{
+  "classification": {
+    "base_ref": "main",
+    "head_sha": "7c418b4b194be3ea065e24cbf46b50ad03c9bb4d",
+    "input_fingerprint": "2bddfae5850581e6699dc720f57221bf8ef23384106ec5b5c5c06f5cf28aabda",
+    "omitted_patches": [],
+    "pr_number": 435,
+    "proposal": {
+      "additional_modules": [],
+      "modules": [
+        "ci"
+      ],
+      "reason": "`.github/workflows/pccl-daily-full.yml` removes `op_perf_shm_2_rack.json` from fulltest definitions, changing CI case-selection/generation to exclude cross-rack groups; corresponding updates in `.github/xtest/test_generate_cases.py` and `.github/xtest/test_platform_cases.py` adjust expected generated counts and coverage semantics, confirming this is CI workflow/test orchestration behavior rather than PCCL runtime module logic."
+    },
+    "run_number": 914
+  },
+  "pending_run_id": 51309295962,
+  "reviewers": {
+    "ci": 359605308
+  }
+}
