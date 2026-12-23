@@ -66,6 +66,8 @@ size_t min_num_elems = 0;
 // maximum payload size for random collective test, number of float elements
 size_t max_num_elems = 0;
 size_t buffer_offset = 0;
+bool check_guards = false;
+constexpr size_t guard_bytes = 1024 * 1024;
 // number of ppu to be used for collective test
 int num_gpus = 2;
 // number of iterations to do collective test
@@ -312,6 +314,8 @@ void parseArguments(int argc, char **argv) {
       cxxopts::value<size_t>()->default_value(std::to_string(max_num_elems)))
     ("b,buffer_offset", "Offset from start address of send&recvbuffer.",
       cxxopts::value<size_t>()->default_value(std::to_string(buffer_offset)))
+    ("check_guards", "Check 1 MiB on both sides of AllReduce and AllGather buffers.",
+      cxxopts::value<bool>()->default_value("false")->implicit_value("true"))
     ("i,num_iterations", "Number of test iterations.",
       cxxopts::value<int>()->default_value(std::to_string(num_iterations)))
     ("g,num_gpus", "Number of GPUs.", cxxopts::value<int>()->default_value(std::to_string(num_gpus)))
@@ -412,6 +416,17 @@ void parseArguments(int argc, char **argv) {
   };
   parseIntegerArguments<int>(int_param_pairs, args);
 
+  check_guards = args["check_guards"].as<bool>();
+  if (check_guards && coll_type != ALLREDUCE && coll_type != ALLGATHER) {
+    ERROR("--check_guards requires AllReduce or AllGather");
+    exit(testInternalError);
+  }
+  if (check_guards && (num_iterations <= 0 || ignore_data_init || ignore_data_verify ||
+                       local_memcpy_stress || abnormal_mode)) {
+    ERROR("--check_guards requires a normal collective with data initialization and verification");
+    exit(testInternalError);
+  }
+
   // Check legality of num_gpus parameter.
   if (num_gpus <= 0) {
     ERROR("Invalid GPU number: %d", num_gpus);
@@ -466,11 +481,13 @@ void _allocTestMem(size_t elems_num, T** sendbuff_origin, T** sendbuff,
   for (int i = 0; i < num_gpus; ++i) {
     // create device memory buffers and temp host buffers
     HGGCCHECK(hggcSetDevice(i));
-    HGGCCHECK(hggcMalloc(sendbuff_origin + i, (elems_num + buffer_offset) * sizeof(T)));
-    sendbuff[i] = sendbuff_origin[i] + buffer_offset;
-    if (inplace == 0) HGGCCHECK(hggcMalloc(recvbuff_origin + i, (elems_num + buffer_offset) * sizeof(T)));
+    const size_t guard_elems = check_guards ? guard_bytes / sizeof(T) : 0;
+    const size_t alloc_bytes = (elems_num + buffer_offset + 2 * guard_elems) * sizeof(T);
+    HGGCCHECK(hggcMalloc(sendbuff_origin + i, alloc_bytes));
+    sendbuff[i] = sendbuff_origin[i] + buffer_offset + guard_elems;
+    if (inplace == 0) HGGCCHECK(hggcMalloc(recvbuff_origin + i, alloc_bytes));
     else recvbuff_origin[i] = sendbuff_origin[i];
-    recvbuff[i] = recvbuff_origin[i] + buffer_offset;  // send & recv use the same offset
+    recvbuff[i] = recvbuff_origin[i] + buffer_offset + guard_elems;
     DEBUG("dev %d, sendbuff_origin addr %p, sendbuff addr %p, recvbuff_origin addr %p, recvbuff addr %p",
            i, sendbuff_origin[i], sendbuff[i],
            recvbuff_origin[i], recvbuff[i]);
@@ -1905,6 +1922,37 @@ void runTest(pcclComm_t* comms, size_t elems_num, void** sendbuff,
   }
 }
 
+// Initialize after input setup so the AllGather send guard starts at the per-rank boundary.
+static void bufferGuards(size_t elems, void** sendbuff, void** recvbuff,
+                         hggcStream_t* streams, bool verify) {
+  const size_t recv_bytes = elems * data_size;
+  const size_t send_bytes = coll_type == ALLGATHER ? recv_bytes / num_gpus : recv_bytes;
+  std::vector<unsigned char> bytes(verify ? guard_bytes : 0);
+  for (int rank = 0; rank < num_gpus; ++rank) {
+    HGGCCHECK(hggcSetDevice(rank));
+    for (bool send : {false, true}) {
+      if (send && inplace) continue;  // The receive buffer owns both guards.
+      auto* data = static_cast<unsigned char*>(send ? sendbuff[rank] : recvbuff[rank]);
+      size_t length = send ? send_bytes : recv_bytes;
+      unsigned char pattern = (send ? 0x30 : 0x50) + rank;
+      for (auto* guard : {data - guard_bytes, data + length}) {
+        if (verify) {
+          HGGCCHECK(hggcMemcpyAsync(bytes.data(), guard, guard_bytes, hggcMemcpyDeviceToHost, streams[rank]));
+          HGGCCHECK(hggcStreamSynchronize(streams[rank]));
+          auto mismatch = std::find_if(bytes.begin(), bytes.end(), [pattern](unsigned char b) { return b != pattern; });
+          if (mismatch != bytes.end()) {
+            ERROR("rank=%d %s %s guard changed at byte %zu", rank, send ? "send" : "recv",
+                  guard == data + length ? "suffix" : "prefix", size_t(mismatch - bytes.begin()));
+            exit(testInternalError);
+          }
+        } else {
+          HGGCCHECK(hggcMemsetAsync(guard, pattern, guard_bytes, streams[rank]));
+        }
+      }
+    }
+  }
+}
+
 int main(int argc, char* argv[])
 {
   gethostname(hostName, HOST_NAME_LEN);
@@ -1993,6 +2041,7 @@ int main(int argc, char* argv[])
         INFO("ignore init-data phase without caring for output results.");
       }
 
+      if (check_guards) bufferGuards(elems_array[c], sendbuff, recvbuff, s, false);
       if (local_memcpy_stress) {
         // running single device memcpy test
         INFO("Call local kernel +++");
@@ -2036,6 +2085,7 @@ int main(int argc, char* argv[])
         INFO("Call coll kernel ---");
       }
 
+      if (check_guards) bufferGuards(elems_array[c], sendbuff, recvbuff, s, true);
       // verify test results
       if (ignore_data_verify == 0) {
         INFO("Verify result start +++");
@@ -2048,7 +2098,7 @@ int main(int argc, char* argv[])
           printData(elems_array[c], sendbuff, expected, recvbuff, src_host, recv_host,
                   ref_host, deltas_host, max_deltas_host, s);
           if (ignore_error_check_result == 0) {
-            bufferFree((void**)sendbuff, (void**)recvbuff, (void**)expected, src_host,
+            bufferFree(sendbuff_origin, recvbuff_origin, (void**)expected, src_host,
                 recv_host, ref_host, deltas_host, deltas_device, max_delta_device);
             break;
           }
@@ -2088,6 +2138,7 @@ int main(int argc, char* argv[])
     INFO("Pass without data comparison.");
   } else if (res == 0) {
     INFO("Data Compare Success.");
+    if (check_guards) puts("BUFFER_GUARDS_OK");
   } else {
     ERROR("Data Compare Fail.");
   }
