@@ -1,0 +1,21 @@
+{
+  "classification": {
+    "base_ref": "main",
+    "head_sha": "d38783a1c1a7b4a26168a8de6c495bf2f50f9b63",
+    "input_fingerprint": "55e1fc12985ac83f889c40cfedb0531441e8d3e11a9d18e781c3ee7f02fcd3df",
+    "omitted_patches": [],
+    "pr_number": 438,
+    "proposal": {
+      "additional_modules": [],
+      "modules": [
+        "build"
+      ],
+      "reason": "makefiles/version.mk changes PCCL_PATCH from 0 to 1, updating core build/version metadata that drives generated artifacts (e.g., libpccl.so.2.3.1/version code) and is owned by the build system scope; no independent behavioral, policy, or CI workflow change is evidenced in the patch."
+    },
+    "run_number": 920
+  },
+  "pending_run_id": 51319980315,
+  "reviewers": {
+    "build": 341355176
+  }
+}
