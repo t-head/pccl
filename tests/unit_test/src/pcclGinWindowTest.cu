@@ -152,6 +152,16 @@ static void checkWindows(int rank, pcclComm_t comm, bool hostRma) {
   CHECK(MPI_Barrier(MPI_COMM_WORLD) == MPI_SUCCESS);
   CHECK(pcclCommWindowDeregister(comm, gin) == pcclSuccess);
   CHECK(pcclDevCommDestroy(comm, &dev) == pcclSuccess);
+
+  // Both ranks participate in this group, but only one queues a window.
+  // Neither may start the suspend or retain it for the next group.
+  CHECK(pcclGroupStart() == pcclSuccess);
+  CHECK(pcclCommSuspend(comm, PCCL_SUSPEND_MEM) == pcclSuccess);
+  if (rank) CHECK(pcclCommWindowRegister(comm, data, windowSize, &pending, PCCL_WIN_GIN_ONLY) == pcclSuccess);
+  CHECK(pcclGroupEnd() == pcclInvalidUsage);
+  CHECK(!pending);
+  CHECK(pcclCommWindowRegister(comm, data, windowSize, &gin, PCCL_WIN_GIN_ONLY) == pcclSuccess);
+  CHECK(pcclCommWindowDeregister(comm, gin) == pcclSuccess);
   CHECK(pcclMemFree(data) == pcclSuccess);
 }
 
@@ -163,6 +173,57 @@ __global__ void exchangeMixed(pcclDevComm comm, pcclWindow_t dst, pcclWindow_t s
           hggc::thread_scope_thread, hggc::thread_scope_device, pcclGinOptFlagsDefault, pcclGin_SegmentMixed{});
   gin.waitSignal(coop, 0, 1);
   gin.flush(coop);
+}
+
+static void checkPageReuse(int rank, pcclComm_t comm, const pcclDevComm& dev,
+                           HGmemAllocationProp host, HGmemAllocationProp gpu, size_t span) {
+  // A 17-segment table and a 32-entry lookup page share a shadow pool size class.
+  constexpr int segments = 17;
+  HGdeviceptr base;
+  CHECK(hgMemAddressReserve(&base, segments * span, span, 0, 0) == HGGC_SUCCESS);
+  for (int i = 0; i < segments; i++) {
+    HGmemGenericAllocationHandle handle{};
+    CHECK(hgMemCreate(&handle, span, i ? &gpu : &host, 0) == HGGC_SUCCESS);
+    CHECK(hgMemMap(base + i * span, span, 0, handle, 0) == HGGC_SUCCESS);
+    CHECK(hgMemRelease(handle) == HGGC_SUCCESS);
+  }
+  HGmemAccessDesc access{};
+  access.flags = HG_MEM_ACCESS_FLAGS_PROT_READWRITE;
+  access.location = gpu.location;
+  CHECK(hgMemSetAccess(base, segments * span, &access, 1) == HGGC_SUCCESS);
+  access.location = host.location;
+  CHECK(hgMemSetAccess(base, span, &access, 1) == HGGC_SUCCESS);
+  void* data = reinterpret_cast<void*>(base);
+  pcclWindow_t many = nullptr;
+  CHECK(pcclCommWindowRegister(comm, data, segments * span, &many, PCCL_WIN_GIN_ONLY) == pcclSuccess);
+  pcclWindow_vidmem view{};
+  CHECK(hggcMemcpy(&view, many, sizeof(view), hggcMemcpyDeviceToHost) == hggcSuccess);
+  CHECK(view.numSegments == segments);
+  CHECK(pcclCommWindowDeregister(comm, many) == pcclSuccess);
+
+  // Expand the partially filled GIN page using aliases of one short window.
+  // Read the new page directly so a stale next pointer is never followed.
+  pcclDevCommWindowTable page{};
+  CHECK(hggcMemcpy(&page, dev.windowTable, sizeof(page), hggcMemcpyDeviceToHost) == hggcSuccess);
+  auto* tail = page.next;
+  CHECK(tail);
+  CHECK(hggcMemcpy(&page, tail, sizeof(page), hggcMemcpyDeviceToHost) == hggcSuccess);
+  CHECK(!page.next);
+  pcclWindow_t aliases[32]{};
+  CHECK(pcclGroupStart() == pcclSuccess);
+  for (auto& alias : aliases) {
+    CHECK(pcclCommWindowRegister(comm, data, bytes, &alias, PCCL_WIN_GIN_ONLY) == pcclSuccess);
+  }
+  CHECK(pcclGroupEnd() == pcclSuccess);
+  CHECK(hggcMemcpy(&page, tail, sizeof(page), hggcMemcpyDeviceToHost) == hggcSuccess);
+  auto* added = page.next;
+  CHECK(added);
+  for (auto alias : aliases) CHECK(pcclCommWindowDeregister(comm, alias) == pcclSuccess);
+  CHECK(hggcMemcpy(&page, added, sizeof(page), hggcMemcpyDeviceToHost) == hggcSuccess);
+  CHECK(!page.next);
+  for (const auto& entry : page.entries) CHECK(!entry.base && !entry.size && !entry.window);
+  for (int i = 0; i < segments; i++) CHECK(hgMemUnmap(base + i * span, span) == HGGC_SUCCESS);
+  CHECK(hgMemAddressFree(base, segments * span) == HGGC_SUCCESS);
 }
 
 // Exercise an imported host allocation adjacent to a device allocation.
@@ -244,6 +305,7 @@ static void checkHostWindows(int rank, int device, pcclComm_t comm) {
   CHECK(hggcMemcpy(output, data + span, bytes / 2, hggcMemcpyDeviceToHost) == hggcSuccess);
   CHECK(memcmp(output, input + bytes / 2, bytes / 2) == 0);
   CHECK(MPI_Barrier(MPI_COMM_WORLD) == MPI_SUCCESS);
+  checkPageReuse(rank, comm, dev, host, gpu, span);
   CHECK(pcclDevCommDestroy(comm, &dev) == pcclSuccess);
   CHECK(pcclCommWindowDeregister(comm, mixed) == pcclSuccess);
   CHECK(pcclCommWindowDeregister(comm, win) == pcclSuccess);
@@ -255,15 +317,62 @@ static void checkHostWindows(int rank, int device, pcclComm_t comm) {
   CHECK(hgMemRelease(original) == HGGC_SUCCESS);
 }
 
+// Run both devices in one process so a failed worker would abort its peer.
+// With one rank per LSA team, symmetric registration activates GIN lazily.
+static void checkSymmetricRetry() {
+  const int rank = 0;
+  pcclComm_t comm[2]{};
+  int devices[] = {0, 1};
+  CHECK(pcclCommInitAll(comm, 2, devices) == pcclSuccess);
+  void* data[2]{};
+  pcclWindow_t pending[2]{}, sym[2]{};
+  for (int i = 0; i < 2; i++) {
+    CHECK(hggcSetDevice(i) == hggcSuccess);
+    CHECK(pcclMemAlloc(&data[i], windowSize) == pcclSuccess);
+  }
+  CHECK(pcclGroupStart() == pcclSuccess);
+  for (int i = 0; i < 2; i++) {
+    CHECK(pcclCommWindowRegister(comm[i], data[i], windowSize, &pending[i], PCCL_WIN_GIN_ONLY) == pcclSuccess);
+  }
+  CHECK(pcclGroupEnd() == pcclSuccess);
+  CHECK(pcclCommWindowDeregister(comm[0], pending[0]) == pcclSuccess);
+  for (int attempt = 0; attempt < 2; attempt++) {
+    CHECK(pcclGroupStart() == pcclSuccess);
+    for (int i = 0; i < 2; i++) {
+      CHECK(pcclCommWindowRegister(comm[i], data[i], windowSize, &sym[i],
+                                   PCCL_WIN_COLL_SYMMETRIC) == pcclSuccess);
+    }
+    CHECK(pcclGroupEnd() == (attempt ? pcclSuccess : pcclInvalidUsage));
+    if (!attempt) {
+      CHECK(!sym[0] && !sym[1]);
+      CHECK(pcclCommWindowDeregister(comm[1], pending[1]) == pcclSuccess);
+    }
+  }
+  for (int i = 0; i < 2; i++) {
+    CHECK(hggcSetDevice(i) == hggcSuccess);
+    CHECK(sym[i]);
+    CHECK(pcclCommWindowDeregister(comm[i], sym[i]) == pcclSuccess);
+    CHECK(pcclMemFree(data[i]) == pcclSuccess);
+    CHECK(pcclCommDestroy(comm[i]) == pcclSuccess);
+  }
+}
+
 int main(int argc, char** argv) {
   if (MPI_Init(&argc, &argv) != MPI_SUCCESS) return 1;
   int rank = -1, size, localRank;
   CHECK(MPI_Comm_rank(MPI_COMM_WORLD, &rank) == MPI_SUCCESS);
   CHECK(MPI_Comm_size(MPI_COMM_WORLD, &size) == MPI_SUCCESS);
-  CHECK(size == 2);
-  CHECK(argc == 1 || (argc == 2 && strcmp(argv[1], "--host") == 0));
   // Bound a regression that strands a rank in a collective.
   alarm(120);
+  if (argc == 2 && strcmp(argv[1], "--sym-gin") == 0) {
+    CHECK(size == 1);
+    checkSymmetricRetry();
+    printf("PASS: grouped symmetric GIN activation retry\n");
+    alarm(0);
+    return MPI_Finalize() == MPI_SUCCESS ? 0 : 1;
+  }
+  CHECK(size == 2);
+  CHECK(argc == 1 || (argc == 2 && strcmp(argv[1], "--host") == 0));
   MPI_Comm local;
   CHECK(MPI_Comm_split_type(MPI_COMM_WORLD, MPI_COMM_TYPE_SHARED, rank, MPI_INFO_NULL, &local) == MPI_SUCCESS);
   CHECK(MPI_Comm_rank(local, &localRank) == MPI_SUCCESS);

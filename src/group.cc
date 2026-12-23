@@ -219,7 +219,9 @@ struct ncclGroupSymmetricJob {
 static ncclResult_t checkWindowRegistrationFlags(ncclComm_t comm, ncclResult_t* collectiveError) {
   auto* task = ncclIntruQueueHead(&comm->devrState.regTaskQueue);
   auto* create = ncclIntruQueueHead(&comm->devrState.commCreateTaskQueue);
-  if ((!task && !create) || comm->nRanks == 1) return ncclSuccess;
+  // A suspend or resume can join this job with no local windows.
+  // Its zero count must still agree with peers before their first registration.
+  if (comm->nRanks == 1) return ncclSuccess;
 
   struct FlagBatch {
     uint32_t ginOnly, symmetric;

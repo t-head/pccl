@@ -853,6 +853,8 @@ static ncclResult_t symWindowCreate(
       ncclDevCommWindowTable *pageDev, *pageHost;
       NCCLCHECK(ncclShadowPoolAlloc(&devr->shadows, &pageDev, &pageHost, stream));
       pageHost->next = tableHost->next;
+      // A recycled slot can still contain a segment table. Clear it before linking the page.
+      HGGCCHECK(hggcMemsetAsync(pageDev, 0, sizeof(*pageDev), stream));
       if (pageHost->next) {
         HGGCCHECK(hggcMemcpyAsync(&pageDev->next, &pageHost->next, sizeof(pageHost->next), hggcMemcpyHostToDevice, stream));
       }
@@ -960,7 +962,7 @@ ncclResult_t ncclDevrWindowRegisterInGroup(
 
   if (winFlags & NCCL_WIN_COLL_SYMMETRIC) {
     // Defer symmetric kernel init until at least one window with that flag exists.
-    NCCLCHECKGOTO(ncclSymkInitOnce(comm), ret, fail_locReg);
+    NCCLCHECKGOTO(ncclSymkInitOnce(comm, collectiveError), ret, fail_locReg);
   }
 
   // Get underlying cumem base address and number of mapped physical segments that userPtr spans
