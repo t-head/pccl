@@ -12,6 +12,7 @@
 #include <unistd.h>
 
 #include <map>
+#include <memory>
 #include <mutex>
 #include <new>
 
@@ -238,6 +239,11 @@ struct EicContext {
   int* lockPool = nullptr;
   void* sinkBuffer = nullptr;
   struct ibv_mr* sinkMr = nullptr;
+  EicHostGpuMem<pcclxGinEicReadback> readbacks;
+  pcclxGinEicGetSlot* getSlots = nullptr;
+  pcclxGinEicReadTarget* readTargets = nullptr;
+  uint64_t* readbackBytes = nullptr;
+  struct ibv_mr* readbackMr = nullptr;
   ncclNetDeviceHandle_t* deviceHandle = nullptr;
   std::mutex qpScanMutex;
   uint64_t lastQpScanTime = 0;
@@ -472,7 +478,6 @@ static ncclResult_t eicExportContext(EicContext* context) {
   if (sinkBytes > pcclxGinEicMrSegmentBytes) return ncclInvalidArgument;
 
   NCCLCHECK(directAlignedAlloc(&context->sinkBuffer, sinkBytes));
-  HGGCCHECK(hggcMemset(context->sinkBuffer, 0, sinkBytes));
   NCCLCHECK(wrap_ibv_reg_mr(&context->sinkMr, net->ib.pd, context->sinkBuffer, sinkBytes, eicAccess));
   const size_t indexBytes = issueQps * stateSlots * sizeof(uint64_t);
   HGGCCHECK(hggcMalloc(reinterpret_cast<void**>(&context->indexPool), indexBytes));
@@ -483,6 +488,25 @@ static ncclResult_t eicExportContext(EicContext* context) {
   NCCLCHECK(context->gpuMainQps.allocate(issueQps));
   NCCLCHECK(context->gpuContexts.allocate(context->nContexts));
 
+  const size_t sqSlots = context->mainQps[0].sqLength / PCCL_EIC_SEND_WQE_BB;
+  int devices = 0, current = 0;
+  HGGCCHECK(hggcGetDevice(&current));
+  HGGCCHECK(hggcGetDeviceCount(&devices));
+  if (devices <= 0 || devices > UINT16_MAX) return ncclInvalidArgument;
+  const size_t targets = size_t(devices) + 1;  // Each visible PPU and host memory.
+  HGGCCHECK(hggcMalloc(reinterpret_cast<void**>(&context->readTargets),
+                       issueQps * targets * sizeof(pcclxGinEicReadTarget)));
+  const size_t getBytes = issueQps * sqSlots * sizeof(pcclxGinEicGetSlot);
+  HGGCCHECK(hggcMalloc(reinterpret_cast<void**>(&context->getSlots), getBytes));
+  HGGCCHECK(hggcMemset(context->getSlots, 0, getBytes));
+  const size_t readbackSize = issueQps * sizeof(uint64_t);
+  NCCLCHECK(ncclIbMalloc(reinterpret_cast<void**>(&context->readbackBytes), readbackSize));
+  NCCLCHECK(wrap_ibv_reg_mr(&context->readbackMr, net->ib.pd, context->readbackBytes,
+                             readbackSize, IBV_ACCESS_LOCAL_WRITE));
+  NCCLCHECK(context->readbacks.allocate(issueQps));
+  // Initialize the sink pointers in a single copy, also zeroing all frontiers.
+  std::unique_ptr<pcclxGinEicQpSink[]> sinks(new (std::nothrow) pcclxGinEicQpSink[issueQps]{});
+  if (!sinks) return ncclSystemError;
   for (size_t i = 0; i < issueQps; i++) {
     const auto& host = context->mainQps[i];
     auto& device = context->gpuMainQps.host[i];
@@ -506,7 +530,19 @@ static ncclResult_t eicExportContext(EicContext* context) {
     device.sinkAddr = reinterpret_cast<uintptr_t>(context->sinkBuffer) + i * sinkSlotBytes;
     device.sinkLkey = context->sinkMr->lkey;
     device.dscpSelect = host.dscpSelect;
+    auto& rb = context->readbacks.host[i];
+    rb.self = context->gpuMainQps.gpu + (i / net->nranks) * net->nranks + net->rank;
+    rb.slots = context->getSlots + i * sqSlots;
+    rb.pending = context->readTargets + i * targets;
+    rb.capacity = targets;
+    rb.home = current + 1;
+    rb.hostByte = reinterpret_cast<uintptr_t>(context->readbackBytes + i);
+    rb.hostLkey = context->readbackMr->lkey;
+    sinks[i].readback = context->readbacks.gpu + i;
+    sinks[i].version = PCCLX_GIN_EIC_VERSION;
   }
+  NCCLCHECK(context->readbacks.copyToGpu());
+  HGGCCHECK(hggcMemcpy(context->sinkBuffer, sinks.get(), sinkBytes, hggcMemcpyHostToDevice));
   for (int i = 0; i < context->nContexts; i++) {
     auto& gpu = context->gpuContexts.host[i];
     gpu.mainQps = context->gpuMainQps.gpu + size_t(i) * net->nranks;
@@ -605,6 +641,20 @@ ncclResult_t ncclGinEicDestroyContext(void* ginCtx) {
     NCCLCHECK(wrap_ibv_dereg_mr(ctx->sinkMr));
     ctx->sinkMr = nullptr;
   }
+  if (ctx->readbackMr != nullptr) {
+    NCCLCHECK(wrap_ibv_dereg_mr(ctx->readbackMr));
+    ctx->readbackMr = nullptr;
+  }
+  NCCLCHECK(ncclFree(ctx->readbackBytes));
+  NCCLCHECK(ctx->readbacks.releaseChecked());
+  if (ctx->readTargets != nullptr) {
+    HGGCCHECK(hggcFree(ctx->readTargets));
+    ctx->readTargets = nullptr;
+  }
+  if (ctx->getSlots != nullptr) {
+    HGGCCHECK(hggcFree(ctx->getSlots));
+    ctx->getSlots = nullptr;
+  }
   if (ctx->signalMr != nullptr) {
     NCCLCHECK(wrap_ibv_dereg_mr(ctx->signalMr));
     ctx->signalMr = nullptr;
@@ -638,7 +688,7 @@ ncclResult_t ncclGinEicDestroyContext(void* ginCtx) {
 }
 
 static ncclResult_t eicRegisterLocalMr(EicCollComm* comm, EicMrHandle* handle,
-                                       void* data, size_t size, int access) {
+                                       void* data, size_t size, int access, uint16_t target) {
   const size_t segments = (size - 1) / pcclxGinEicMrSegmentBytes + 1;
   if (segments > INT_MAX / sizeof(pcclxGinEicMrAddress) ||
       segments > SIZE_MAX / comm->net->nranks) return ncclInvalidArgument;
@@ -654,14 +704,27 @@ static ncclResult_t eicRegisterLocalMr(EicCollComm* comm, EicMrHandle* handle,
     if (bytes > pcclxGinEicMrSegmentBytes) bytes = pcclxGinEicMrSegmentBytes;
     char* base = static_cast<char*>(data) + offset;
     NCCLCHECK(wrap_ibv_reg_mr(&handle->mrs[i], comm->net->ib.pd, base, bytes, access));
-    handle->local.host[i] = {reinterpret_cast<uintptr_t>(base), handle->mrs[i]->lkey, 0};
+    handle->local.host[i] = {reinterpret_cast<uintptr_t>(base), handle->mrs[i]->lkey, handle->mrs[i]->rkey};
     offset += bytes;
   }
-  handle->device.host[0] = {handle->local.gpu, handle->remote.gpu, size, segments};
+  handle->device.host[0] = {handle->local.gpu, handle->remote.gpu, size, segments, target};
   return ncclSuccess;
 }
 
-ncclResult_t ncclGinEicRegMrSym(void* coll, void* data, size_t size, int, uint64_t mrFlags,
+static ncclResult_t eicLocalTarget(void* data, int type, uint16_t* target) {
+  if (type == NCCL_PTR_HOST) {
+    *target = 0;
+    return ncclSuccess;
+  }
+  hggcPointerAttributes attr{};
+  HGGCCHECK(hggcPointerGetAttributes(&attr, data));
+  if (attr.type != hggcMemoryTypeDevice || attr.device < 0 || attr.device >= UINT16_MAX)
+    return ncclInvalidArgument;
+  *target = static_cast<uint16_t>(attr.device + 1);
+  return ncclSuccess;
+}
+
+ncclResult_t ncclGinEicRegMrSym(void* coll, void* data, size_t size, int type, uint64_t mrFlags,
                                 void** mhandle, void** ginHandle) {
   *mhandle = nullptr;
   *ginHandle = nullptr;
@@ -678,7 +741,10 @@ ncclResult_t ncclGinEicRegMrSym(void* coll, void* data, size_t size, int, uint64
     // Use the stock SOE driver's VA registration. Each registration covers
     // only the pages it can represent in its own MTT.
     (void)mrFlags;
-    status = eicRegisterLocalMr(comm, handle, data, size, eicAccess);
+    uint16_t target;
+    status = eicLocalTarget(data, type, &target);
+    if (status == ncclSuccess)
+      status = eicRegisterLocalMr(comm, handle, data, size, eicAccess, target);
     if (status == ncclSuccess)
       status = ncclCalloc(&exported, handle->segments);
   }
