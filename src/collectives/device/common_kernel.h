@@ -1120,18 +1120,14 @@ __device__ __forceinline__ void ReduceCopy512BMultiBulk(int w, const int nw,
   if (w < Npack) {
     #pragma unroll
     for (int u = 0; u < UNROLL; ++u) {
-      if (SRC) {
-        BulkFetch128<BULK_LOAD_CP_CG>(vals[0][0][u], srcs[0]+u*RMT_BULK_V4_ELEMS);
-      } else {
-        BulkFetch128<BULK_LOAD_CP_CV>(vals[0][0][u], srcs[0]+u*RMT_BULK_V4_ELEMS);
-      }
+      BulkFetch128<BULK_LOAD_CP_CG>(vals[0][0][u], srcs[0]+u*RMT_BULK_V4_ELEMS);
       for (int i=1; i<MINSRCS; i++) {
-        BulkFetch128<BULK_LOAD_CP_CV>(vals[0][i][u], srcs[i]+u*RMT_BULK_V4_ELEMS);
+        BulkFetch128<BULK_LOAD_CP_CG>(vals[0][i][u], srcs[i]+u*RMT_BULK_V4_ELEMS);
       }
 
       for (int i=MINSRCS; i<MAXSRCS; i++) {
         if (i<nsrcs) {
-          BulkFetch128<BULK_LOAD_CP_CV>(vals[0][i][u], srcs[i]+u*RMT_BULK_V4_ELEMS);
+          BulkFetch128<BULK_LOAD_CP_CG>(vals[0][i][u], srcs[i]+u*RMT_BULK_V4_ELEMS);
         }
       }
     }
@@ -1149,19 +1145,15 @@ __device__ __forceinline__ void ReduceCopy512BMultiBulk(int w, const int nw,
       // next round of Load
       #pragma unroll
       for (int u = 0; u < UNROLL; ++u) {
-        if (SRC) {
-          BulkFetch128<BULK_LOAD_CP_CG>(vals[phase1][0][u], srcs[0]+inc+u*RMT_BULK_V4_ELEMS);
-        } else {
-          BulkFetch128<BULK_LOAD_CP_CV>(vals[phase1][0][u], srcs[0]+inc+u*RMT_BULK_V4_ELEMS);
-        }
+        BulkFetch128<BULK_LOAD_CP_CG>(vals[phase1][0][u], srcs[0]+inc+u*RMT_BULK_V4_ELEMS);
 
         for (int i=1; i<MINSRCS; i++) {
-          BulkFetch128<BULK_LOAD_CP_CV>(vals[phase1][i][u], srcs[i]+inc+u*RMT_BULK_V4_ELEMS);
+          BulkFetch128<BULK_LOAD_CP_CG>(vals[phase1][i][u], srcs[i]+inc+u*RMT_BULK_V4_ELEMS);
         }
 
         for (int i=MINSRCS; i<MAXSRCS; i++) {
           if (i<nsrcs) {
-            BulkFetch128<BULK_LOAD_CP_CV>(vals[phase1][i][u], srcs[i]+inc+u*RMT_BULK_V4_ELEMS);
+            BulkFetch128<BULK_LOAD_CP_CG>(vals[phase1][i][u], srcs[i]+inc+u*RMT_BULK_V4_ELEMS);
           }
         }
       }
@@ -1196,9 +1188,9 @@ __device__ __forceinline__ void ReduceCopy512BMultiBulk(int w, const int nw,
 
         for (int i = DST; i < MINDSTS; i++) {
           if (SENDCONNTYPE == CONN_ICN) {
-            RemoteBulkStore128<RMT_BULK_CP_NCP, RTMD>(dsts[i]+u*RMT_BULK_V4_ELEMS, vals[phase0][0][u]);
+            RemoteBulkStore128<RMT_BULK_CP_C, RTMD>(dsts[i]+u*RMT_BULK_V4_ELEMS, vals[phase0][0][u]);
           } else {
-            BulkStore128<BULK_STORE_CP_WT>(dsts[i]+u*RMT_BULK_V4_ELEMS, vals[phase0][0][u]);
+            BulkStore128<BULK_STORE_CP_CG>(dsts[i]+u*RMT_BULK_V4_ELEMS, vals[phase0][0][u]);
           }
         }
 
@@ -1206,9 +1198,9 @@ __device__ __forceinline__ void ReduceCopy512BMultiBulk(int w, const int nw,
         for (int i=MINDSTS; i<MAXDSTS; i++) {
           if (i<ndsts) {
             if (SENDCONNTYPE == CONN_ICN) {
-              RemoteBulkStore128<RMT_BULK_CP_NCP, RTMD>(dsts[i]+u*RMT_BULK_V4_ELEMS, vals[phase0][0][u]);
+              RemoteBulkStore128<RMT_BULK_CP_C, RTMD>(dsts[i]+u*RMT_BULK_V4_ELEMS, vals[phase0][0][u]);
             } else {
-              BulkStore128<BULK_STORE_CP_WT>(dsts[i]+u*RMT_BULK_V4_ELEMS, vals[phase0][0][u]);
+              BulkStore128<BULK_STORE_CP_CG>(dsts[i]+u*RMT_BULK_V4_ELEMS, vals[phase0][0][u]);
             }
           }
         }
@@ -1250,9 +1242,9 @@ __device__ __forceinline__ void ReduceCopy512BMultiBulk(int w, const int nw,
       #pragma unroll
       for (int i = DST; i < MINDSTS; i++) {
         if (SENDCONNTYPE == CONN_ICN) {
-          RemoteBulkStore128<RMT_BULK_CP_NCP, RTMD>(dsts[i]+u*RMT_BULK_V4_ELEMS, vals[0][0][u]);
+          RemoteBulkStore128<RMT_BULK_CP_C, RTMD>(dsts[i]+u*RMT_BULK_V4_ELEMS, vals[0][0][u]);
         } else {
-          BulkStore128<BULK_STORE_CP_WT>(dsts[i]+u*RMT_BULK_V4_ELEMS, vals[0][0][u]);
+          BulkStore128<BULK_STORE_CP_CG>(dsts[i]+u*RMT_BULK_V4_ELEMS, vals[0][0][u]);
         }
       }
 
@@ -1260,9 +1252,9 @@ __device__ __forceinline__ void ReduceCopy512BMultiBulk(int w, const int nw,
       for (int i=MINDSTS; i<MAXDSTS; i++) {
         if (i<ndsts) {
           if (SENDCONNTYPE == CONN_ICN) {
-            RemoteBulkStore128<RMT_BULK_CP_NCP, RTMD>(dsts[i]+u*RMT_BULK_V4_ELEMS, vals[0][0][u]);
+            RemoteBulkStore128<RMT_BULK_CP_C, RTMD>(dsts[i]+u*RMT_BULK_V4_ELEMS, vals[0][0][u]);
           } else {
-            BulkStore128<BULK_STORE_CP_WT>(dsts[i]+u*RMT_BULK_V4_ELEMS, vals[0][0][u]);
+            BulkStore128<BULK_STORE_CP_CG>(dsts[i]+u*RMT_BULK_V4_ELEMS, vals[0][0][u]);
           }
         }
       }
@@ -1275,18 +1267,14 @@ __device__ __forceinline__ void ReduceCopy512BMultiBulk(int w, const int nw,
       for (int i=0; i<MAXDSTS; i++) dsts[i] += inc;
       #pragma unroll
       for (int u = 0; u < UNROLL; ++u) {
-        if (SRC) {
-          BulkFetch128<BULK_LOAD_CP_CG>(vals[0][0][u], srcs[0]+u*RMT_BULK_V4_ELEMS);
-        } else {
-          BulkFetch128<BULK_LOAD_CP_CV>(vals[0][0][u], srcs[0]+u*RMT_BULK_V4_ELEMS);
-        }
+        BulkFetch128<BULK_LOAD_CP_CG>(vals[0][0][u], srcs[0]+u*RMT_BULK_V4_ELEMS);
         for (int i=1; i<MINSRCS; i++) {
-          BulkFetch128<BULK_LOAD_CP_CV>(vals[0][i][u], srcs[i]+u*RMT_BULK_V4_ELEMS);
+          BulkFetch128<BULK_LOAD_CP_CG>(vals[0][i][u], srcs[i]+u*RMT_BULK_V4_ELEMS);
         }
 
         for (int i=MINSRCS; i<MAXSRCS; i++) {
           if (i<nsrcs) {
-            BulkFetch128<BULK_LOAD_CP_CV>(vals[0][i][u], srcs[i]+u*RMT_BULK_V4_ELEMS);
+            BulkFetch128<BULK_LOAD_CP_CG>(vals[0][i][u], srcs[i]+u*RMT_BULK_V4_ELEMS);
           }
         }
       }
@@ -1424,11 +1412,7 @@ __device__ __forceinline__ void OneToOneCopy128bMultiBulk(int w, const int nw, F
   for (int i=0; i<NPEERS; i++) {
     if (i < npeers) {
       for (int u = 0; u < UNROLL; ++u) {
-        if (SRC) {
-          BulkFetch128<BULK_LOAD_CP_CG>(currVals[i][u], srcs[i]+u*RMT_BULK_V4_ELEMS);
-        } else {
-          BulkFetch128<BULK_LOAD_CP_CV>(currVals[i][u], srcs[i]+u*RMT_BULK_V4_ELEMS);
-        }
+        BulkFetch128<BULK_LOAD_CP_CG>(currVals[i][u], srcs[i]+u*RMT_BULK_V4_ELEMS);
         if (SRC) BULK_MULTI128<FUNC, T>().preOp(fn, currVals[i][u]);
       }
     }
@@ -1444,9 +1428,9 @@ __device__ __forceinline__ void OneToOneCopy128bMultiBulk(int w, const int nw, F
           for (int u = 0; u < UNROLL; ++u) BulkFetch128<BULK_LOAD_CP_CG>(nextVals[i][u], srcs[i]+inc+u*RMT_BULK_V4_ELEMS);
           for (int u = 0; u < UNROLL; ++u) {
             if (CONNTYPE == CONN_ICN) {
-              RemoteBulkStore128<RMT_BULK_CP_NCP, RTMD>(dsts[i]+u*RMT_BULK_V4_ELEMS, currVals[i][u]);
+              RemoteBulkStore128<RMT_BULK_CP_C, RTMD>(dsts[i]+u*RMT_BULK_V4_ELEMS, currVals[i][u]);
             } else {
-              BulkStore128<BULK_STORE_CP_WT>(dsts[i]+u*RMT_BULK_V4_ELEMS, currVals[i][u]);
+              BulkStore128<BULK_STORE_CP_CG>(dsts[i]+u*RMT_BULK_V4_ELEMS, currVals[i][u]);
             }
           }
         }
@@ -1455,7 +1439,9 @@ __device__ __forceinline__ void OneToOneCopy128bMultiBulk(int w, const int nw, F
       #pragma unroll
       for (int i=0; i<NPEERS; i++) {
         if (i < npeers) {
-          for (int u = 0; u < UNROLL; ++u) BulkFetch128<BULK_LOAD_CP_CV>(nextVals[i][u], srcs[i]+inc+u*RMT_BULK_V4_ELEMS);
+          for (int u = 0; u < UNROLL; ++u) {
+            BulkFetch128<BULK_LOAD_CP_CG>(nextVals[i][u], srcs[i]+inc+u*RMT_BULK_V4_ELEMS);
+          }
           for (int u = 0; u < UNROLL; ++u) BulkStore128<BULK_STORE_CP_CG>(dsts[i]+u*RMT_BULK_V4_ELEMS, currVals[i][u]);
         }
       }
@@ -1489,9 +1475,9 @@ __device__ __forceinline__ void OneToOneCopy128bMultiBulk(int w, const int nw, F
         if (i < npeers) {
           for (int u = 0; u < UNROLL; ++u) {
             if (CONNTYPE == CONN_ICN) {
-              RemoteBulkStore128<RMT_BULK_CP_NCP, RTMD>(dsts[i]+u*RMT_BULK_V4_ELEMS, currVals[i][u]);
+              RemoteBulkStore128<RMT_BULK_CP_C, RTMD>(dsts[i]+u*RMT_BULK_V4_ELEMS, currVals[i][u]);
             } else {
-              BulkStore128<BULK_STORE_CP_WT>(dsts[i]+u*RMT_BULK_V4_ELEMS, currVals[i][u]);
+              BulkStore128<BULK_STORE_CP_CG>(dsts[i]+u*RMT_BULK_V4_ELEMS, currVals[i][u]);
             }
           }
         }
