@@ -76,10 +76,10 @@ PCCL_DEVICE_INLINE void postGfd(Coop coop, pcclGinProxyGpuCtx_t* proxyCtx, pcclG
     while (queueSize <= idx - ci.load(hggc::memory_order_relaxed)) {
     }
     idx &= queueSize - 1;
-// 16 byte stores with the write-through cache hint
+    // Publish the descriptor in 16-byte chunks.
 #pragma unroll
     for (uint8_t i = 0; i < sizeof(pcclGinProxyGfd_t) / sizeof(uint4); i++) {
-      __stwt((uint4*)&q[idx] + i, ((uint4*)gfd)[i]);
+      __stcg((uint4*)&q[idx] + i, ((uint4*)gfd)[i]);
     }
   }
 }
