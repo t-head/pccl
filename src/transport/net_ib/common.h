@@ -15,6 +15,10 @@
 #include "net.h"
 #include "utils.h"
 #include "param.h"
+#ifdef NCCL_ENABLE_NET_PROFILING
+#include "pccl_profiler.h"
+#include "profiler/net_ib_v1.h"
+#endif
 
 #include <assert.h>
 #include <pthread.h>
@@ -90,6 +94,12 @@ struct ncclIbDev {
 extern struct ncclIbDev ncclIbDevs[MAX_IB_DEVS];
 extern int ncclGinIbGdakiDevIndexes[MAX_IB_DEVS];
 
+extern ncclProfilerCallback_t ncclProfilerFunction;
+
+#ifdef NCCL_ENABLE_NET_PROFILING
+#define MAX_QPS_PER_REQ 8
+#endif
+
 #define NCCL_NET_IB_MAX_RECVS 8
 
 #define NCCL_NET_IB_REQ_UNUSED 0
@@ -110,6 +120,16 @@ struct ncclIbRequest {
   int events;
   struct ncclIbNetCommDevBase* devBase;
   struct ncclSocket* sock;
+#ifdef NCCL_ENABLE_NET_PROFILING
+  struct ncclProfilerInfo {
+    void* qpEventHandles[MAX_QPS_PER_REQ];
+    int qpIndex[MAX_QPS_PER_REQ];
+    int nEventHandles;
+    ncclProfilerNetIbDescr_v1_t data;
+    void* pHandle;
+  };
+  struct ncclProfilerInfo pInfo[NCCL_NET_IB_MAX_RECVS];
+#endif
   int nreqs;
   union {
     struct {
@@ -332,7 +352,7 @@ ncclResult_t ncclIbPeerMemSupport();
 ncclResult_t ncclIbDmaBufSupport(int dev);
 
 // GIN bridge entry points (wrappers around the existing IB transport surface).
-ncclResult_t ncclIbInitDevices(ncclDebugLogger_t logFunction, void* config);
+ncclResult_t ncclIbInitDevices(ncclDebugLogger_t logFunction, ncclProfilerCallback_t profFunction);
 ncclResult_t ncclIbFinalizeDevices();
 ncclResult_t ncclIbSetTrafficClass(void* ctx, int trafficClass);
 ncclResult_t ncclIbGetPhysProperties(int dev, ncclNetProperties_t* props);

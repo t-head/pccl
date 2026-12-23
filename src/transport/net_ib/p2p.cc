@@ -101,6 +101,10 @@ ncclResult_t ncclIbMultiSend(struct ncclIbSendComm* comm, int slot) {
     wr->wr.rdma.rkey = slots[r].rkey;
     wr->next = wr + 1;
     wr_id += (reqs[r] - comm->base.reqs) << (r * 8);
+    wr->wr_id = wr_id;
+#ifdef NCCL_ENABLE_NET_PROFILING
+    reqs[r]->pInfo[0].nEventHandles = 0;
+#endif
   }
 
   // Write size as immediate data. In the case of multi-send, only write
@@ -161,6 +165,24 @@ ncclResult_t ncclIbMultiSend(struct ncclIbSendComm* comm, int slot) {
       }
     }
     struct ibv_send_wr* bad_wr;
+#ifdef NCCL_ENABLE_NET_PROFILING
+    for (int r = 0; r < nreqs; r++) {
+      void* pHandle = reqs[r]->pInfo[0].pHandle;
+      int nEventHandles = reqs[r]->pInfo[0].nEventHandles;
+      if (!pHandle || !ncclProfilerFunction || nEventHandles >= MAX_QPS_PER_REQ) continue;
+      reqs[r]->pInfo[0].qpIndex[nEventHandles] = comm->base.qpIndex;
+      int64_t pluginId = NCCL_PROFILER_NET_TYPE_IB | NCCL_PROFILER_NET_IB_VER;
+      reqs[r]->pInfo[0].data.type = ncclProfileQp;
+      reqs[r]->pInfo[0].data.qp.device = comm->dev.base.ibDevN;
+      reqs[r]->pInfo[0].data.qp.wr_id = comm->wrs[r].wr_id;
+      reqs[r]->pInfo[0].data.qp.opcode = comm->wrs[r].opcode;
+      reqs[r]->pInfo[0].data.qp.qpNum = comm->base.qps[comm->base.qpIndex]->qp_num;
+      reqs[r]->pInfo[0].data.qp.length = comm->sges[r].length;
+      NCCLCHECK(ncclProfilerFunction(&reqs[r]->pInfo[0].qpEventHandles[nEventHandles], ncclProfilerNetEventStart,
+                                     pHandle, pluginId, &reqs[r]->pInfo[0].data));
+      if (reqs[r]->pInfo[0].qpEventHandles[nEventHandles]) reqs[r]->pInfo[0].nEventHandles++;
+    }
+#endif
     NCCLCHECK(wrap_ibv_post_send(comm->base.qps[comm->base.qpIndex], comm->wrs, &bad_wr));
     comm->base.qpIndex = (comm->base.qpIndex + 1) % comm->base.nqps;
 
@@ -236,6 +258,9 @@ ncclResult_t ncclIbIsend(void* sendComm, void* data, size_t size, int tag, void*
     req->send.lkey = mr->lkey;
     req->send.offset = 0;
     req->events = requestQps;
+#ifdef NCCL_ENABLE_NET_PROFILING
+    req->pInfo[0].pHandle = phandle;
+#endif
     *request = reqs[r] = req;
     TRACE(NCCL_NET, "NET/IB: %s: Send request created (req=%p, comm=%p, slot=%d, reqIdx=%d, nreqs=%d, tag=%x, size=%ld, data=0x%016" PRIx64 ")",
           __func__, req, req->base, slot, r, nreqs, tag, size, (uint64_t)data);
@@ -349,6 +374,9 @@ ncclResult_t ncclIbIrecv(void* recvComm, int n, void** data, size_t* sizes, int*
         __func__, req, req->base, n, tags[0]);
 
   for (int i = 0; i < n; i++) req->recv.sizes[i] = 0;
+#ifdef NCCL_ENABLE_NET_PROFILING
+  for (int r = 0; r < n; r++) req->pInfo[r].nEventHandles = 0;
+#endif
 
   uint64_t reqIdx = req - comm->base.reqs;
   comm->recvReqs[reqIdx] = req;
@@ -365,6 +393,22 @@ ncclResult_t ncclIbIrecv(void* recvComm, int n, void** data, size_t* sizes, int*
       struct ibv_qp* qp = comm->base.qps[comm->base.qpIndex];
       struct ibv_recv_wr* bad_wr;
       NCCLCHECK(wrap_ibv_post_recv(qp, &wr, &bad_wr));
+#ifdef NCCL_ENABLE_NET_PROFILING
+      for (int r = 0; r < n && phandles; r++) {
+        int nEventHandles = req->pInfo[r].nEventHandles;
+        if (!phandles[r] || !ncclProfilerFunction || nEventHandles >= MAX_QPS_PER_REQ) continue;
+        req->pInfo[r].qpIndex[nEventHandles] = comm->base.qpIndex;
+        int64_t pluginId = NCCL_PROFILER_NET_TYPE_IB | NCCL_PROFILER_NET_IB_VER;
+        req->pInfo[r].data = {};
+        req->pInfo[r].data.type = ncclProfileQp;
+        req->pInfo[r].data.qp.device = comm->dev.base.ibDevN;
+        req->pInfo[r].data.qp.wr_id = wr.wr_id;
+        req->pInfo[r].data.qp.qpNum = qp->qp_num;
+        NCCLCHECK(ncclProfilerFunction(&req->pInfo[r].qpEventHandles[nEventHandles], ncclProfilerNetEventStart,
+                                       phandles[r], pluginId, &req->pInfo[r].data));
+        if (req->pInfo[r].qpEventHandles[nEventHandles]) req->pInfo[r].nEventHandles++;
+      }
+#endif
       comm->base.qpIndex = (comm->base.qpIndex + 1) % comm->base.nqps;
     }
   }
@@ -424,6 +468,16 @@ ncclResult_t ncclIbIflush(void* recvComm, int n, void** data, int* sizes, void**
   return ncclSuccess;
 }
 
+#ifdef NCCL_ENABLE_NET_PROFILING
+static int getReqQpIndex(struct ncclIbRequest* req, int request, uint32_t qpNumber) {
+  for (int i = 0; i < req->pInfo[request].nEventHandles; i++) {
+    int qpIndex = req->pInfo[request].qpIndex[i];
+    if (req->base->qps[qpIndex]->qp_num == qpNumber) return i;
+  }
+  return -1;
+}
+#endif
+
 // Log the details of a completion with error. The provided devIndex is the index
 // of the IB device on which the completion was received.
 static ncclResult_t ncclIbLogCompletionWithError(struct ncclIbNetCommBase* commBase, struct ibv_wc* wc, int devIndex) {
@@ -479,6 +533,14 @@ ncclResult_t ncclIbTest(void* request, int* done, int* sizes) {
           struct ncclIbRequest* sendReq = r->base->reqs + ((wc->wr_id >> (i * 8)) & 0xff);
           if ((sendReq->events <= 0)) return ncclInternalError;
           sendReq->events--;
+#ifdef NCCL_ENABLE_NET_PROFILING
+          // Each send in a multi-recv has its own request and uses pInfo[0].
+          int qpIndex = getReqQpIndex(sendReq, 0, wc->qp_num);
+          if (qpIndex >= 0) {
+            NCCLCHECK(ncclProfilerFunction(&sendReq->pInfo[0].qpEventHandles[qpIndex],
+                                           ncclProfilerNetEventStop, NULL, 0, NULL));
+          }
+#endif
         }
       } else {
         struct ncclIbRecvComm* recvComm = container_of(r->base, struct ncclIbRecvComm, base);
@@ -515,6 +577,15 @@ ncclResult_t ncclIbTest(void* request, int* done, int* sizes) {
             }
             if (!qpFound) return ncclInternalError;
           }
+#ifdef NCCL_ENABLE_NET_PROFILING
+          for (int j = 0; j < req->nreqs; j++) {
+            int qpIndex = getReqQpIndex(req, j, wc->qp_num);
+            if (qpIndex >= 0) {
+              NCCLCHECK(ncclProfilerFunction(&req->pInfo[j].qpEventHandles[qpIndex],
+                                             ncclProfilerNetEventStop, NULL, 0, NULL));
+            }
+          }
+#endif
         }
         req->events--;
       }

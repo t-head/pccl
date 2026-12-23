@@ -270,12 +270,13 @@ ncclResult_t ncclIbFinalizeDevices() {
   return ncclSuccess;
 }
 
-ncclResult_t ncclIbInitDevices(ncclDebugLogger_t logFunction, void* /*config*/) {
+ncclResult_t ncclIbInitDevices(ncclDebugLogger_t logFunction, ncclProfilerCallback_t profFunction) {
   std::lock_guard<std::mutex> lock(ncclIbMutex);
   if (netRefCount > 0) {
     netRefCount++;
     return ncclSuccess;
   }
+  ncclProfilerFunction = profFunction;
   static int shownIbHcaEnv = 0;
   if(wrap_ibv_symbols() != ncclSuccess) { return ncclInternalError; }
   if (ncclParamIbOooRq() && wrap_mlx5dv_symbols() != ncclSuccess) {
@@ -463,8 +464,8 @@ exit:
 }
 
 ncclResult_t ncclIbInit(void** ctx, uint64_t /*commId*/, ncclNetCommConfig_t* config,
-                       ncclDebugLogger_t logFunction, ncclProfilerCallback_t /*profFunction*/) {
-  NCCLCHECK(ncclIbInitDevices(logFunction, NULL));
+                       ncclDebugLogger_t logFunction, ncclProfilerCallback_t profFunction) {
+  NCCLCHECK(ncclIbInitDevices(logFunction, profFunction));
   ncclNetCommConfig_t* netCommConfig = NULL;
   ncclResult_t res;
   NCCLCHECKGOTO(ncclCalloc(&netCommConfig, 1), res, fail);

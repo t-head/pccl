@@ -11,6 +11,10 @@
 #include "socket.h"
 #include "net.h"
 #include "param.h"
+#ifdef NCCL_ENABLE_NET_PROFILING
+#include "pccl_profiler.h"
+#include "profiler/net_socket_v1.h"
+#endif
 
 #include <assert.h>
 #include <pthread.h>
@@ -33,6 +37,8 @@ static struct ncclNetSocketDev ncclNetSocketDevs[MAX_IFS];
 static std::mutex ncclNetSocketMutex;
 static int netRefCount;
 
+static ncclProfilerCallback_t ncclProfilerFunction;
+
 static ncclResult_t ncclNetSocketGetPciPath(char* devName, char** pciPath) {
   char devicePath[PATH_MAX];
   snprintf(devicePath, PATH_MAX, "/sys/class/net/%s/device", devName);
@@ -46,6 +52,7 @@ ncclResult_t ncclNetSocketInit(void** ctx, uint64_t /*commId*/, ncclNetCommConfi
   *ctx = NULL;
   std::lock_guard<std::mutex> lock(ncclNetSocketMutex);
   if (netRefCount == 0) {
+    ncclProfilerFunction = profFunction;
     if (ncclNetIfs == -1) {
       char names[MAX_IF_NAME_SIZE*MAX_IFS];
       union ncclSocketAddress addrs[MAX_IFS];
@@ -160,6 +167,13 @@ struct ncclNetSocketHandle {
   struct ncclNetSocketCommStage stage;
 };
 
+#ifdef NCCL_ENABLE_NET_PROFILING
+struct ncclProfilerInfo {
+  void* eHandle;
+  void* pHandle;
+};
+#endif
+
 struct ncclNetSocketTask {
   int op;
   void* data;
@@ -168,6 +182,9 @@ struct ncclNetSocketTask {
   int offset;
   int used;
   ncclResult_t result;
+#ifdef NCCL_ENABLE_NET_PROFILING
+  struct ncclProfilerInfo* pInfo;
+#endif
 };
 
 struct ncclNetSocketRequest {
@@ -181,6 +198,9 @@ struct ncclNetSocketRequest {
   struct ncclNetSocketComm* comm;
   struct ncclNetSocketTask* tasks[MAX_SOCKETS];
   int nSubs;
+#ifdef NCCL_ENABLE_NET_PROFILING
+  struct ncclProfilerInfo pInfo;
+#endif
 };
 
 struct ncclNetSocketTaskQueue {
@@ -240,6 +260,9 @@ void* persistentSocketThread(void *args_) {
   struct ncclNetSocketComm* comm = resource->comm;
   struct ncclNetSocketTaskQueue* myQueue = &resource->threadTaskQueue;
   int nSocksPerThread = comm->nSocks / comm->nThreads;
+#ifdef NCCL_ENABLE_NET_PROFILING
+  void* eHandle[MAX_REQUESTS * MAX_SOCKETS] = {0};
+#endif
   while (1) {
     int idle = 1;
     int mark = myQueue->next; // mark newest task seen
@@ -249,14 +272,40 @@ void* persistentSocketThread(void *args_) {
         repeat = 0;
         for (int j=0; j<nSocksPerThread; j++) {
           struct ncclNetSocketTask* r = myQueue->tasks+i+j;
+#ifdef NCCL_ENABLE_NET_PROFILING
+          if (__atomic_load_n(&r->pInfo, __ATOMIC_ACQUIRE) == NULL) continue;
+#endif
           if (r != NULL && r->used == 1 && r->offset < r->size) {
+#ifdef NCCL_ENABLE_NET_PROFILING
+            if (!eHandle[i+j] && r->pInfo->pHandle && ncclProfilerFunction) {
+              ncclProfilerNetSockDescr_v1_t data;
+              data.type = ncclProfileSocket;
+              data.sock.fd = r->sock->fd;
+              data.sock.op = r->op;
+              data.sock.length = r->size;
+              NCCLVERIFY(ncclProfilerFunction(&eHandle[i+j], ncclProfilerNetEventStart, r->pInfo->pHandle,
+                                              NCCL_PROFILER_NET_TYPE_SOCK | NCCL_PROFILER_NET_SOCKET_VER, &data));
+            }
+#endif
             r->result = ncclSocketProgress(r->op, r->sock, r->data, r->size, &r->offset);
+#ifdef NCCL_ENABLE_NET_PROFILING
+            if ((r->result != ncclSuccess || r->offset == r->size) && eHandle[i+j]) {
+              NCCLVERIFY(ncclProfilerFunction(&eHandle[i+j], ncclProfilerNetEventStop, NULL, 0, NULL));
+              eHandle[i+j] = NULL;
+            }
+#endif
             if (r->result != ncclSuccess) {
+#ifdef NCCL_ENABLE_NET_PROFILING
+              __atomic_store_n(&r->pInfo, nullptr, __ATOMIC_RELEASE);
+#endif
               WARN("NET/Socket : socket progress error");
               return NULL;
             }
             idle = 0;
             if (r->offset < r->size) repeat = 1;
+#ifdef NCCL_ENABLE_NET_PROFILING
+            else __atomic_store_n(&r->pInfo, nullptr, __ATOMIC_RELEASE);
+#endif
           }
         }
       } while (repeat);
@@ -504,7 +553,11 @@ ncclResult_t ncclNetSocketGetRequest(struct ncclNetSocketComm* comm, int op, voi
   return ncclInternalError;
 }
 
-ncclResult_t ncclNetSocketGetTask(struct ncclNetSocketComm* comm, int op, void* data, int size, struct ncclNetSocketTask** req) {
+ncclResult_t ncclNetSocketGetTask(struct ncclNetSocketComm* comm,
+#ifdef NCCL_ENABLE_NET_PROFILING
+                                  struct ncclProfilerInfo* pInfo,
+#endif
+                                  int op, void* data, int size, struct ncclNetSocketTask** req) {
   int tid = comm->nextSock % comm->nThreads;
   struct ncclNetSocketThreadResources* res = comm->threadResources+tid;
   struct ncclNetSocketTaskQueue* queue = &res->threadTaskQueue;
@@ -532,6 +585,10 @@ ncclResult_t ncclNetSocketGetTask(struct ncclNetSocketComm* comm, int op, void* 
     r->result = ncclSuccess;
     comm->nextSock = (comm->nextSock + 1) % comm->nSocks;
     r->used = 1;
+#ifdef NCCL_ENABLE_NET_PROFILING
+    // Each queued task borrows its own request's pInfo, even when the parent handle is null.
+    __atomic_store_n(&r->pInfo, pInfo, __ATOMIC_RELEASE);
+#endif
     *req = r;
     pthread_mutex_lock(&res->threadLock);
     queue->next = (queue->next+1)%queue->len;
@@ -602,7 +659,12 @@ ncclResult_t ncclNetSocketTest(void* request, int* done, int* size) {
       int taskSize = std::max(r->comm->minTaskSize, remaining / r->comm->nSocks + (remaining % r->comm->nSocks != 0));
       while (chunkOffset < r->size) {
         int chunkSize = std::min(taskSize, r->size-chunkOffset);
+#ifdef NCCL_ENABLE_NET_PROFILING
+        NCCLCHECK(ncclNetSocketGetTask(r->comm, &r->pInfo, r->op, (char*)r->data + chunkOffset, chunkSize,
+                                       r->tasks + i++));
+#else
         NCCLCHECK(ncclNetSocketGetTask(r->comm, r->op, (char*)(r->data)+chunkOffset, chunkSize, r->tasks+i++));
+#endif
         chunkOffset += chunkSize;
       }
     }
@@ -613,6 +675,10 @@ ncclResult_t ncclNetSocketTest(void* request, int* done, int* size) {
       int nCompleted = 0;
       for (int i=0; i<r->nSubs; i++) {
         struct ncclNetSocketTask* sub = r->tasks[i];
+#ifdef NCCL_ENABLE_NET_PROFILING
+        // The helper releases the request only after its socket event has stopped.
+        if (__atomic_load_n(&sub->pInfo, __ATOMIC_ACQUIRE)) continue;
+#endif
         if (sub->result != ncclSuccess) return sub->result;
         if (sub->offset == sub->size) nCompleted++;
       }
@@ -626,9 +692,29 @@ ncclResult_t ncclNetSocketTest(void* request, int* done, int* size) {
         }
       }
     } else { // progress request using main thread
+#ifdef NCCL_ENABLE_NET_PROFILING
+      if (r->pInfo.pHandle && ncclProfilerFunction) {
+        ncclProfilerNetSockDescr_v1_t data;
+        data.type = ncclProfileSocket;
+        data.sock.fd = r->ctrlSock->fd;
+        data.sock.op = r->op;
+        data.sock.length = r->size;
+        NCCLVERIFY(ncclProfilerFunction(&r->pInfo.eHandle, ncclProfilerNetEventStart, r->pInfo.pHandle,
+                                        NCCL_PROFILER_NET_TYPE_SOCK | NCCL_PROFILER_NET_SOCKET_VER, &data));
+        r->pInfo.pHandle = NULL;
+      }
+      ncclResult_t ret = ncclSuccess;
+      if (r->offset < r->size) ret = ncclSocketProgress(r->op, r->ctrlSock, r->data, r->size, &r->offset);
+      if ((ret != ncclSuccess || r->offset == r->size) && r->pInfo.eHandle) {
+        NCCLVERIFY(ncclProfilerFunction(&r->pInfo.eHandle, ncclProfilerNetEventStop, NULL, 0, NULL));
+        r->pInfo.eHandle = NULL;
+      }
+      NCCLCHECK(ret);
+#else
       if (r->offset < r->size) {
         NCCLCHECK(ncclSocketProgress(r->op, r->ctrlSock, r->data, r->size, &r->offset));
       }
+#endif
       if (r->offset == r->size) {
         if (size) *size = r->size;
         *done = 1;
@@ -647,6 +733,10 @@ ncclResult_t ncclNetSocketDeregMr(void* comm, void* mhandle) { return ncclSucces
 ncclResult_t ncclNetSocketIsend(void* sendComm, void* data, size_t size, int tag, void* mhandle, void* phandle, void** request) {
   struct ncclNetSocketComm* comm = (struct ncclNetSocketComm*)sendComm;
   NCCLCHECK(ncclNetSocketGetRequest(comm, NCCL_SOCKET_SEND, data, (int)size, (struct ncclNetSocketRequest**)request));
+#ifdef NCCL_ENABLE_NET_PROFILING
+  struct ncclNetSocketRequest* req = *(struct ncclNetSocketRequest**)request;
+  req->pInfo = {NULL, phandle};
+#endif
   return ncclSuccess;
 }
 
@@ -654,6 +744,10 @@ ncclResult_t ncclNetSocketIrecv(void* recvComm, int n, void** data, size_t* size
   struct ncclNetSocketComm* comm = (struct ncclNetSocketComm*)recvComm;
   if (n != 1) return ncclInternalError;
   NCCLCHECK(ncclNetSocketGetRequest(comm, NCCL_SOCKET_RECV, data[0], (int)sizes[0], (struct ncclNetSocketRequest**)request));
+#ifdef NCCL_ENABLE_NET_PROFILING
+  struct ncclNetSocketRequest* req = *(struct ncclNetSocketRequest**)request;
+  req->pInfo = {NULL, phandles ? phandles[0] : NULL};
+#endif
   return ncclSuccess;
 }
 
