@@ -1324,13 +1324,13 @@ static ncclResult_t addP2pToPlan(
   struct ncclDevWorkP2p* work = (struct ncclDevWorkP2p*)(workNode+1);
   work->comm = comm->devComm;
   work->sendbuff = sendAddr;
-  work->sendChunkSize = chunkSize[1];
+  work->sendChunkSize = chunkDataSize[1];
   work->sendCount = sendBytes;
   work->sendRegUsed = ipcRegistered[1];
   work->sendProtoLL = protoLL[1];
   work->sendRank = sendRank;
   work->recvbuff = recvAddr;
-  work->recvChunkSize = chunkSize[0];
+  work->recvChunkSize = chunkDataSize[0];
   work->recvCount = recvBytes;
   work->recvRank = recvRank;
   work->recvRegUsed = ipcRegistered[0];
@@ -1382,7 +1382,7 @@ static ncclResult_t addP2pToPlan(
       proxyOps[dir].nbytes = 0;
     } else {
       proxyOps[dir].nsteps = DIVUP(bytes, chunkDataSize[dir]);
-      proxyOps[dir].nbytes = bytes;
+      proxyOps[dir].nbytes = std::min<ssize_t>(bytes, chunkDataSize[dir]);
       if (proxyOps[dir].protocol == NCCL_PROTO_LL) {
         proxyOps[dir].nbytes *= 2;
         proxyOps[dir].nbytes = ROUNDUP(proxyOps[dir].nbytes, sizeof(union ncclLLFifoLine));

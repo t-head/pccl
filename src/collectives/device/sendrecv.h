@@ -24,9 +24,7 @@ __device__ __forceinline__ void runRecv(
   if (recvCount == 0) {
     prims.recv(recvbuff, 0);
   } else for (ssize_t offset = 0; offset < recvCount; offset += chunkSize) {
-    int realChunkSize = min(chunkSize, recvCount-offset);
-    ALIGN_SIZE(realChunkSize, nt*sizeof(uint64_t)/sizeof(T));
-    int nelem = min(realChunkSize, recvCount-offset);
+    int nelem = min(chunkSize, recvCount-offset);
     prims.directRecv(recvbuff+offset, offset, nelem);
   }
 }
@@ -40,9 +38,7 @@ __device__ __forceinline__ void runSend(
   if (sendCount == 0) {
     prims.send(sendbuff, 0);
   } else for (ssize_t offset = 0; offset < sendCount; offset += chunkSize) {
-    int realChunkSize = min(chunkSize, sendCount-offset);
-    ALIGN_SIZE(realChunkSize, nt*sizeof(uint64_t)/sizeof(T));
-    int nelem = min(realChunkSize, sendCount-offset);
+    int nelem = min(chunkSize, sendCount-offset);
     prims.directSend(sendbuff+offset, offset, nelem);
   }
 }
