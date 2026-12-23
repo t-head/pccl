@@ -15,6 +15,7 @@
 #include "gdrwrap.h"
 #include "comm.h"
 #include "bootstrap.h"
+#include "bitops.h"
 #include "compiler.h"
 #include "rma/rma.h"
 #include "rma/rma_proxy.h"
@@ -93,7 +94,6 @@ static ncclResult_t ncclRmaProxyRegMrSym(ncclGin_t *ginComm, void *ginCollComm, 
 
   return ncclSuccess;
 }
-static uint64_t isPowerOfTwo(uint64_t n) { return (n > 0) && ((n & (n - 1)) == 0); }
 
 // ---- Context lifecycle ----
 
@@ -141,10 +141,10 @@ static ncclResult_t ncclRmaProxyCtxAlloc(struct pcclComm* comm, ncclGin_t* ginCo
          "PCCL_RMA_PROXY_QUEUE_SIZE is less than 1, using the default/maximum value instead");
     queueSize = maxRequests;
   }
-  if (!isPowerOfTwo(queueSize)) {
+  if (!isPow2(queueSize)) {
     // Ring indexing uses a mask even if the backend capacity is not a power of two.
     queueSize = maxRequests;
-    while (!isPowerOfTwo(queueSize)) queueSize &= queueSize - 1;
+    while (!isPow2(queueSize)) queueSize &= queueSize - 1;
     INFO(NCCL_NET, "RMA proxy: using a power-of-two queue size of %lu", (unsigned long)queueSize);
   }
   rmaProxyCtx->queueSize = queueSize;
