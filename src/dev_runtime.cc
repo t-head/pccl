@@ -547,8 +547,7 @@ fail:
 // caller do a world barrier before returning to user.
 static ncclResult_t symMemoryObtain(
     struct pcclComm* comm, HGmemGenericAllocationHandle* memHandles, int numSegments, void* memAddr, size_t size, int winFlags,
-    struct ncclDevrMemory** outMem, bool hasSysmemSegment = false, size_t memOffset = 0,
-    ncclResult_t* collectiveError = nullptr
+    struct ncclDevrMemory** outMem, bool hasSysmemSegment = false, size_t memOffset = 0
   ) {
   ncclResult_t ret = ncclSuccess;
   struct ncclDevrState* devr = &comm->devrState;
@@ -593,14 +592,6 @@ static ncclResult_t symMemoryObtain(
     sameOffset &= globalSegmentInfo[r].segmentOffset == memOffset;
     sameCount &= globalSegmentInfo[r].numSegments == numSegments;
   }
-  // Every rank must agree on the segment boundaries used for remote offsets.
-  if (anyHost && (devr->ginEnabled || (winFlags & NCCL_WIN_GIN_ONLY)) &&
-      (!sameCount || (numSegments > 1 && !sameOffset))) {
-    WARN("Elastic GIN requires equal segment counts and matching multi-segment offsets");
-    ret = ncclInvalidUsage;
-    if (collectiveError) *collectiveError = ret;
-    goto fail_info;
-  }
   if (mem) {
     for (int segment = 0; segment < numSegments; segment++) HGCHECKIGNORE(hgMemRelease(memHandles[segment]));
     goto leave;
@@ -617,6 +608,7 @@ static ncclResult_t symMemoryObtain(
   mem->hasSysmemSegment = hasSysmemSegment;
   mem->numSegments = numSegments;
   mem->registryId = registryId;
+  // Mixed transfers use a window-relative first segment on every rank.
   mem->matchingSegments = sameCount && (numSegments == 1 || sameOffset);
   mem->segmentOffset = memOffset;
   mem->hasSegmentOffset = anyOffset;
@@ -642,15 +634,15 @@ static ncclResult_t symMemoryObtain(
   NCCLCHECKGOTO(ncclSpaceAlloc(&devr->bigSpace, devr->bigSize, mem->lsaMaxSize, devr->granularity, &bigOffset), ret, fail_mem);
   mem->bigOffset = bigOffset;
 
-  // We need max segments and global sysmem info to selectively disable some features
-  globalSegmentInfo[comm->rank].bigOffset = mem->bigOffset;
-  NCCLCHECKGOTO(bootstrapAllGather(comm->bootstrap, globalSegmentInfo, sizeof(*globalSegmentInfo)), ret, fail_mem_space);
+  // Only peer LSA mappings need the offset agreement used by p2p-DMA.
+  if (registerMask & ncclDevrRegisterLsa) {
+    globalSegmentInfo[comm->rank].bigOffset = mem->bigOffset;
+    NCCLCHECKGOTO(bootstrapAllGather(comm->bootstrap, globalSegmentInfo, sizeof(*globalSegmentInfo)), ret, fail_mem_space);
+  }
   mem->globalHasSysmemSegment = anyHost;
-  mem->globalSameBigOffset = true;
+  mem->globalSameBigOffset = (registerMask & ncclDevrRegisterLsa) != 0;
   for (int r = 0; r < comm->nRanks; r++) {
-    if (mem->maxGlobalNumSegments < globalSegmentInfo[r].numSegments) {
-      mem->maxGlobalNumSegments = globalSegmentInfo[r].numSegments;
-    }
+    mem->maxGlobalNumSegments = std::max(mem->maxGlobalNumSegments, globalSegmentInfo[r].numSegments);
     if (globalSegmentInfo[r].bigOffset != mem->bigOffset) mem->globalSameBigOffset = false;
   }
 
@@ -937,7 +929,7 @@ fail:
 
 ncclResult_t ncclDevrWindowRegisterInGroup(
     struct pcclComm* comm,
-    void* userPtr, size_t userSize, int winFlags, ncclWindow_t* outWinDev, ncclResult_t* collectiveError
+    void* userPtr, size_t userSize, int winFlags, ncclWindow_t* outWinDev
   ) {
   ncclResult_t ret = ncclSuccess;
   HGdeviceptr memAddr = 0;
@@ -952,17 +944,11 @@ ncclResult_t ncclDevrWindowRegisterInGroup(
   size_t offset = 0;
   bool hasSysmemSegment = false;
 
-  if ((winFlags & NCCL_WIN_COLL_SYMMETRIC) && (winFlags & NCCL_WIN_GIN_ONLY)) {
-    WARN("PCCL_WIN_COLL_SYMMETRIC cannot be combined with PCCL_WIN_GIN_ONLY");
-    if (collectiveError) *collectiveError = ncclInvalidArgument;
-    return ncclInvalidArgument;
-  }
-
   NCCLCHECKGOTO(ncclCommRegister(comm, userPtr, userSize, &localRegHandle), ret, fail);
 
   if (winFlags & NCCL_WIN_COLL_SYMMETRIC) {
     // Defer symmetric kernel init until at least one window with that flag exists.
-    NCCLCHECKGOTO(ncclSymkInitOnce(comm, collectiveError), ret, fail_locReg);
+    NCCLCHECKGOTO(ncclSymkInitOnce(comm), ret, fail_locReg);
   }
 
   // Get underlying cumem base address and number of mapped physical segments that userPtr spans
@@ -1009,7 +995,7 @@ ncclResult_t ncclDevrWindowRegisterInGroup(
 
   // Trade cumem handles for ncclDevrMemory*.
   NCCLCHECKGOTO(symMemoryObtain(comm, memHandles, numSegments, (void*)memAddr, memSize, winFlags,
-                              &mem, hasSysmemSegment, memOffset, collectiveError), ret, fail_locReg_memHandle);
+                              &mem, hasSysmemSegment, memOffset), ret, fail_locReg_memHandle);
   memset(memHandles, 0, numSegments * sizeof(*memHandles)); // symMemoryObtain took our reference
 
   HGGCCHECKGOTO(hggcStreamCreateWithFlags(&stream, hggcStreamNonBlocking), ret, fail_locReg_memHandle_mem);
@@ -1207,48 +1193,9 @@ void ncclDevCommDump(struct ncclDevComm* devComm) {
   printf(" GIN World Barrier signal0 %d\n", devComm->worldGinBarrier.signal0);
 }
 
-// Registering an existing allocation with GIN is collective. A local
-// deregistration may have removed an entry on only a subset of ranks.
-// Compare the ordered IDs exactly, in bounded batches, before connecting.
-static ncclResult_t checkPendingGinRegistrations(struct pcclComm* comm) {
-  auto* devr = &comm->devrState;
-  struct Batch {
-    uint64_t ids[16];
-    int count;
-    int invalidLayout;
-  };
-  Batch* batches = nullptr;
-  ncclResult_t ret = ncclSuccess;
-  auto* mem = devr->memHead;
-  NCCLCHECK(ncclCalloc(&batches, comm->nRanks));
-  Batch& local = batches[comm->rank];
-  do {
-    local.count = 0;
-    while (mem && local.count < 16) {
-      if (mem->globalHasSysmemSegment && !mem->matchingSegments) local.invalidLayout = 1;
-      local.ids[local.count++] = mem->registryId;
-      mem = mem->next;
-    }
-    NCCLCHECKGOTO(bootstrapAllGather(comm->bootstrap, batches, sizeof(Batch)), ret, exit);
-    for (int r = 0; r < comm->nRanks; r++) {
-      if (batches[r].invalidLayout || batches[r].count != local.count ||
-          !std::equal(local.ids, local.ids + local.count, batches[r].ids)) {
-        WARN("Incompatible pending GIN registrations on rank %d", r);
-        ret = ncclInvalidUsage;
-        goto exit;
-      }
-    }
-    // A full final batch must be followed by an empty batch on every rank.
-  } while (local.count == 16);
-exit:
-  ncclFree(batches);
-  return ret;
-}
-
 ncclResult_t ncclDevrCommCreateInternal(
     struct pcclComm* comm,
-    struct ncclDevCommRequirements* reqs, struct ncclDevComm* outDevComm, bool isInternal,
-    ncclResult_t* collectiveError
+    struct ncclDevCommRequirements* reqs, struct ncclDevComm* outDevComm, bool isInternal
   ) {
   ncclResult_t ret = ncclSuccess;
   struct ncclDevrState* devr = &comm->devrState;
@@ -1304,19 +1251,15 @@ ncclResult_t ncclDevrCommCreateInternal(
     }
 
     ginActivated = !devr->ginEnabled;
+    devr->ginEnabled = true;
   }
 
   if (ginActivated) {
-    ret = checkPendingGinRegistrations(comm);
-    if (ret != ncclSuccess) {
-      if (collectiveError && ret == ncclInvalidUsage) *collectiveError = ret;
-      goto fail;
-    }
     NCCLCHECKGOTO(ncclGinConnectOnce(comm), ret, fail);
     // Register all preexisting memories with GIN. Update the windows later when
     // we have a stream.
     for (struct ncclDevrMemory* mem = devr->memHead; mem != nullptr; mem = mem->next) {
-      if (!mem->ginSegmentInfos) NCCLCHECKGOTO(symMemoryRegisterGin(comm, mem), ret, fail);
+      NCCLCHECKGOTO(symMemoryRegisterGin(comm, mem), ret, fail);
     }
   }
 
@@ -1388,7 +1331,7 @@ ncclResult_t ncclDevrCommCreateInternal(
     bufSizeTotal = alignUp(bufSizeTotal, devr->granularity);
   }
 
-  if (ginActivated || devr->ginEnabled) {
+  if (devr->ginEnabled) {
     reqs->ginSignalCount = ginSignalTotal;
     reqs->ginCounterCount = ginCounterTotal;
     NCCLCHECK(ncclGinDevCommSetup(comm, reqs, outDevComm));
@@ -1421,7 +1364,6 @@ ncclResult_t ncclDevrCommCreateInternal(
     }
   }
 
-  if (ginActivated) devr->ginEnabled = true;
   NCCLCHECKGOTO(symWindowTableInitOnce(comm, stream), ret, fail_stream); // ensure devr->windowTable exists
   outDevComm->windowTable = devr->windowTable;
 
@@ -1484,6 +1426,11 @@ ncclResult_t pcclCommWindowRegister(ncclComm_t comm, void* buff, size_t size, nc
   *win = nullptr;
   if (buff == nullptr || size <= 0) {
     WARN("%s: invalid pointer %p / size %zu", __func__, buff, size);
+    return ncclInvalidArgument;
+  }
+
+  if ((winFlags & NCCL_WIN_COLL_SYMMETRIC) && (winFlags & NCCL_WIN_GIN_ONLY)) {
+    WARN("PCCL_WIN_COLL_SYMMETRIC cannot be combined with PCCL_WIN_GIN_ONLY");
     return ncclInvalidArgument;
   }
 

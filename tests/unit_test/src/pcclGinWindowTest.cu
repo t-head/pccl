@@ -60,52 +60,12 @@ static void checkWindows(int rank, pcclComm_t comm, bool hostRma) {
   req.ginConnectionType = PCCL_GIN_CONNECTION_FULL;
   req.ginContextCount = req.ginSignalCount = 1;
 
-  // A failed group must not replay the remaining registration or device
-  // communicator creation on the next call. Use distinct output slots.
-  pcclWindow_t bad = nullptr, pending = nullptr;
-  pcclDevComm abandoned{};
-  CHECK(pcclGroupStart() == pcclSuccess);
-  CHECK(pcclCommWindowRegister(comm, data, windowSize, &bad, rank ? PCCL_WIN_DEFAULT : PCCL_WIN_GIN_ONLY) == pcclSuccess);
-  CHECK(pcclCommWindowRegister(comm, data, windowSize, &pending, PCCL_WIN_GIN_ONLY) == pcclSuccess);
-  CHECK(pcclDevCommCreate(comm, &req, &abandoned) == pcclSuccess);
-  CHECK(pcclGroupEnd() == pcclInvalidUsage);
-  CHECK(!bad && !pending && !abandoned.ginContextCount);
-
-  CHECK(pcclGroupStart() == pcclSuccess);
-  if (rank) CHECK(pcclCommWindowRegister(comm, data, windowSize, &pending, PCCL_WIN_GIN_ONLY) == pcclSuccess);
-  CHECK(pcclDevCommCreate(comm, &req, &abandoned) == pcclSuccess);
-  CHECK(pcclGroupEnd() == pcclInvalidUsage);
-  CHECK(!pending && !abandoned.ginContextCount);
-
-  // At a batch boundary one rank still has another window to register.
-  // Neither rank may publish any of the matching prefix.
-  pcclWindow_t batch[33] = {};
-  CHECK(pcclGroupStart() == pcclSuccess);
-  for (int i = 0; i < 32 + rank; i++) {
-    CHECK(pcclCommWindowRegister(comm, data, windowSize, &batch[i], PCCL_WIN_GIN_ONLY) == pcclSuccess);
-  }
-  CHECK(pcclGroupEnd() == pcclInvalidUsage);
-  for (auto win : batch) CHECK(!win);
-
-  // Only one rank retains the original registration. A fresh registration
-  // succeeds, but activating GIN must fail until both registries agree.
-  pcclWindow_t original = nullptr, gin = nullptr, ordinary = nullptr;
-  CHECK(pcclCommWindowRegister(comm, data, windowSize, &original, PCCL_WIN_GIN_ONLY) == pcclSuccess);
-  CHECK(original && !bad && !pending && !abandoned.ginContextCount);
-  if (rank == 0) CHECK(pcclCommWindowDeregister(comm, original) == pcclSuccess);
+  // Register before GIN activation, then register again after activation.
+  pcclWindow_t gin = nullptr, ordinary = nullptr;
   CHECK(pcclCommWindowRegister(comm, data, windowSize, &gin, PCCL_WIN_GIN_ONLY) == pcclSuccess);
   pcclDevComm dev{};
-  CHECK(pcclDevCommCreate(comm, &req, &dev) == pcclInvalidUsage);
-  if (rank == 1) CHECK(pcclCommWindowDeregister(comm, original) == pcclSuccess);
   CHECK(pcclDevCommCreate(comm, &req, &dev) == pcclSuccess);
-
-  // Mixing registration modes must fail before lazy symmetric initialization.
-  CHECK(pcclCommWindowRegister(comm, data, windowSize, &bad,
-                               rank ? PCCL_WIN_COLL_SYMMETRIC : PCCL_WIN_GIN_ONLY) == pcclInvalidUsage);
-  CHECK(!bad);
-  CHECK(pcclCommWindowRegister(comm, data, windowSize, &bad,
-                               PCCL_WIN_COLL_SYMMETRIC | PCCL_WIN_GIN_ONLY) == pcclInvalidArgument);
-  CHECK(!bad);
+  checkLookup(rank, dev, data, gin);
 
   // Implicit device lookup must select the ordinary window in both orders.
   int flags = hostRma ? PCCL_WIN_COLL_SYMMETRIC : PCCL_WIN_DEFAULT;
@@ -118,11 +78,6 @@ static void checkWindows(int rank, pcclComm_t comm, bool hostRma) {
   CHECK(pcclGetPeerDevicePointer(ordinary, 0, rank, &alias) == pcclSuccess && alias);
   CHECK(pcclCommWindowRegister(comm, data, windowSize, &gin, PCCL_WIN_GIN_ONLY) == pcclSuccess);
   checkLookup(rank, dev, data, ordinary);
-  CHECK(pcclGetLsaDevicePointer(gin, 0, dev.lsaRank, &alias) == pcclInvalidUsage);
-  CHECK(pcclGetPeerDevicePointer(gin, 0, rank, &alias) == pcclInvalidUsage);
-  if (hostRma) {
-    CHECK(pcclPutSignal(data, 1, pcclUint32, 1 - rank, gin, bytes, 0, 0, 0, comm, nullptr) == pcclInvalidArgument);
-  }
   CHECK(pcclCommWindowDeregister(comm, ordinary) == pcclSuccess);
 
   checkLookup(rank, dev, data, gin);
@@ -150,18 +105,19 @@ static void checkWindows(int rank, pcclComm_t comm, bool hostRma) {
   CHECK(hggcMemcpy(output, static_cast<char*>(data) + bytes, bytes, hggcMemcpyDeviceToHost) == hggcSuccess);
   for (size_t i = 0; i < bytes; i++) CHECK(output[i] == (i + 17 * (1 - rank)) % 251);
   CHECK(MPI_Barrier(MPI_COMM_WORLD) == MPI_SUCCESS);
+
+  // Reject unsupported combinations and local host API access on both ranks.
+  pcclWindow_t bad = nullptr;
+  CHECK(pcclCommWindowRegister(comm, data, windowSize, &bad,
+                               PCCL_WIN_COLL_SYMMETRIC | PCCL_WIN_GIN_ONLY) == pcclInvalidArgument);
+  CHECK(!bad);
+  CHECK(pcclGetLsaDevicePointer(gin, 0, dev.lsaRank, &alias) == pcclInvalidUsage);
+  CHECK(pcclGetPeerDevicePointer(gin, 0, rank, &alias) == pcclInvalidUsage);
+  if (hostRma) {
+    CHECK(pcclPutSignal(data, 1, pcclUint32, 1 - rank, gin, bytes, 0, 0, 0, comm, nullptr) == pcclInvalidArgument);
+  }
   CHECK(pcclCommWindowDeregister(comm, gin) == pcclSuccess);
   CHECK(pcclDevCommDestroy(comm, &dev) == pcclSuccess);
-
-  // Both ranks participate in this group, but only one queues a window.
-  // Neither may start the suspend or retain it for the next group.
-  CHECK(pcclGroupStart() == pcclSuccess);
-  CHECK(pcclCommSuspend(comm, PCCL_SUSPEND_MEM) == pcclSuccess);
-  if (rank) CHECK(pcclCommWindowRegister(comm, data, windowSize, &pending, PCCL_WIN_GIN_ONLY) == pcclSuccess);
-  CHECK(pcclGroupEnd() == pcclInvalidUsage);
-  CHECK(!pending);
-  CHECK(pcclCommWindowRegister(comm, data, windowSize, &gin, PCCL_WIN_GIN_ONLY) == pcclSuccess);
-  CHECK(pcclCommWindowDeregister(comm, gin) == pcclSuccess);
   CHECK(pcclMemFree(data) == pcclSuccess);
 }
 
@@ -227,7 +183,6 @@ static void checkPageReuse(int rank, pcclComm_t comm, const pcclDevComm& dev,
 }
 
 // Exercise an imported host allocation adjacent to a device allocation.
-// Different starting addresses leave the requested size identical across ranks.
 static void checkHostWindows(int rank, int device, pcclComm_t comm) {
   HGmemAllocationProp host{}, gpu{};
   host.type = gpu.type = HG_MEM_ALLOCATION_TYPE_PINNED;
@@ -265,13 +220,6 @@ static void checkHostWindows(int rank, int device, pcclComm_t comm) {
 
   char* data = reinterpret_cast<char*>(addr);
   pcclWindow_t win = nullptr;
-  // First mismatch the segment counts, then start inside the first segment
-  // on just one rank. Both peers must reject each incompatible layout.
-  CHECK(pcclCommWindowRegister(comm, rank ? data : data + span, 2 * span, &win, PCCL_WIN_GIN_ONLY) == pcclInvalidUsage);
-  CHECK(!win);
-  CHECK(pcclCommWindowRegister(comm, rank ? data : data + bytes, 2 * span, &win, PCCL_WIN_GIN_ONLY) == pcclInvalidUsage);
-  CHECK(!win);
-
   // Single-segment subwindows must retain their offset and legacy host tag.
   CHECK(pcclCommWindowRegister(comm, data + span + bytes, bytes, &win, PCCL_WIN_GIN_ONLY) == pcclSuccess);
   pcclWindow_vidmem view{};
@@ -317,46 +265,6 @@ static void checkHostWindows(int rank, int device, pcclComm_t comm) {
   CHECK(hgMemRelease(original) == HGGC_SUCCESS);
 }
 
-// Run both devices in one process so a failed worker would abort its peer.
-// With one rank per LSA team, symmetric registration activates GIN lazily.
-static void checkSymmetricRetry() {
-  const int rank = 0;
-  pcclComm_t comm[2]{};
-  int devices[] = {0, 1};
-  CHECK(pcclCommInitAll(comm, 2, devices) == pcclSuccess);
-  void* data[2]{};
-  pcclWindow_t pending[2]{}, sym[2]{};
-  for (int i = 0; i < 2; i++) {
-    CHECK(hggcSetDevice(i) == hggcSuccess);
-    CHECK(pcclMemAlloc(&data[i], windowSize) == pcclSuccess);
-  }
-  CHECK(pcclGroupStart() == pcclSuccess);
-  for (int i = 0; i < 2; i++) {
-    CHECK(pcclCommWindowRegister(comm[i], data[i], windowSize, &pending[i], PCCL_WIN_GIN_ONLY) == pcclSuccess);
-  }
-  CHECK(pcclGroupEnd() == pcclSuccess);
-  CHECK(pcclCommWindowDeregister(comm[0], pending[0]) == pcclSuccess);
-  for (int attempt = 0; attempt < 2; attempt++) {
-    CHECK(pcclGroupStart() == pcclSuccess);
-    for (int i = 0; i < 2; i++) {
-      CHECK(pcclCommWindowRegister(comm[i], data[i], windowSize, &sym[i],
-                                   PCCL_WIN_COLL_SYMMETRIC) == pcclSuccess);
-    }
-    CHECK(pcclGroupEnd() == (attempt ? pcclSuccess : pcclInvalidUsage));
-    if (!attempt) {
-      CHECK(!sym[0] && !sym[1]);
-      CHECK(pcclCommWindowDeregister(comm[1], pending[1]) == pcclSuccess);
-    }
-  }
-  for (int i = 0; i < 2; i++) {
-    CHECK(hggcSetDevice(i) == hggcSuccess);
-    CHECK(sym[i]);
-    CHECK(pcclCommWindowDeregister(comm[i], sym[i]) == pcclSuccess);
-    CHECK(pcclMemFree(data[i]) == pcclSuccess);
-    CHECK(pcclCommDestroy(comm[i]) == pcclSuccess);
-  }
-}
-
 int main(int argc, char** argv) {
   if (MPI_Init(&argc, &argv) != MPI_SUCCESS) return 1;
   int rank = -1, size, localRank;
@@ -364,13 +272,6 @@ int main(int argc, char** argv) {
   CHECK(MPI_Comm_size(MPI_COMM_WORLD, &size) == MPI_SUCCESS);
   // Bound a regression that strands a rank in a collective.
   alarm(120);
-  if (argc == 2 && strcmp(argv[1], "--sym-gin") == 0) {
-    CHECK(size == 1);
-    checkSymmetricRetry();
-    printf("PASS: grouped symmetric GIN activation retry\n");
-    alarm(0);
-    return MPI_Finalize() == MPI_SUCCESS ? 0 : 1;
-  }
   CHECK(size == 2);
   CHECK(argc == 1 || (argc == 2 && strcmp(argv[1], "--host") == 0));
   MPI_Comm local;

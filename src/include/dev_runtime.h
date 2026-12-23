@@ -110,13 +110,12 @@ int64_t ncclParamWinStride();
 ncclResult_t ncclDevrFindWindow(struct pcclComm* comm, void const* userPtr, struct ncclDevrWindow** outWin);
 
 ncclResult_t ncclDevrWindowRegisterInGroup(
-  struct pcclComm* comm, void* ptr, size_t size, int winFlags, ncclWindow_t* outWinDev,
-  ncclResult_t* collectiveError = nullptr
+  struct pcclComm* comm, void* ptr, size_t size, int winFlags, ncclWindow_t* outWinDev
 );
 
 ncclResult_t ncclDevrCommCreateInternal(
   struct pcclComm* comm, struct ncclDevCommRequirements* reqs, struct ncclDevComm* outDevComm,
-  bool isInternal = false, ncclResult_t* collectiveError = nullptr
+  bool isInternal = false
 );
 
 void freeDevCommRequirements(struct ncclDevCommRequirements* reqs);

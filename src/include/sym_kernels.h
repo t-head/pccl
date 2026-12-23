@@ -132,7 +132,7 @@ typedef enum {
 // Host API
 
 // Initialize symmetric kernel state (lazy, on first symk-eligible task)
-ncclResult_t ncclSymkInitOnce(struct pcclComm* comm, ncclResult_t* collectiveError = nullptr);
+ncclResult_t ncclSymkInitOnce(struct pcclComm* comm);
 ncclResult_t ncclSymkFinalize(struct pcclComm* comm);
 
 // Check if a collective operation can use the symmetric kernel path

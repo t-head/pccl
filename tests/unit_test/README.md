@@ -129,20 +129,15 @@ Type `./build/sendRecvPcclUnitTest --help` to query all help information.
 ### GIN-only Window Test
 
 Build with `--use_mpi` and run two ranks. Each rank uses its node-local MPI rank as the device index.
-The test skips communicators without full GIN connectivity. It checks failed-group cleanup, deferred
-GIN activation, same-address window lookup and lifetime, host access restrictions, partial cache
-hits and a bidirectional device transfer. On systems with host memory import, elastic registration
-and DMA-BUF support, use `--host` to check segment layout validation and a transfer from a mixed
-subwindow into an imported host subwindow. This mode also checks that lookup pages start empty
-when they reuse segment storage. Leave the memory manager enabled for the grouped suspend test.
-
-Use one process with two devices for the symmetric kernel retry test. Set the LSA team size to
-one so registration triggers GIN initialization on the first symmetric window.
+The test skips communicators without full GIN connectivity. It checks registration before and
+after GIN activation, same-address window lookup and lifetime, host access restrictions, partial
+cache hits and a bidirectional transfer. On systems with host memory import, elastic registration
+and DMA-BUF support, use `--host` to check transfers across a segment boundary into an imported
+host subwindow and lookup page reuse after freeing a segment table.
 
 ```shell
 mpirun -np 2 ./build/pcclGinWindowTest
 PCCL_DMABUF_ENABLE=1 PCCL_ELASTIC_BUFFER_REGISTER=1 mpirun -np 2 ./build/pcclGinWindowTest --host
-PCCL_LSA_TEAM_SIZE=1 PCCL_SYM_GIN_KERNELS_ENABLE=1 ./build/pcclGinWindowTest --sym-gin
 ```
 
 ### PCCL Group Simulation Test

@@ -189,7 +189,7 @@ static void queryModel(struct pcclComm* comm, ncclSymkKernelId k, size_t nBytes,
   }
 }
 
-ncclResult_t ncclSymkInitOnce(struct pcclComm* comm, ncclResult_t* collectiveError) {
+ncclResult_t ncclSymkInitOnce(struct pcclComm* comm) {
   ncclResult_t ret = ncclSuccess;
   // ncclTeamLsa() below calls this internally but drops the error code so we do it here.
   NCCLCHECK(ncclDevrInitOnce(comm));
@@ -253,8 +253,7 @@ ncclResult_t ncclSymkInitOnce(struct pcclComm* comm, ncclResult_t* collectiveErr
       reqs.ginConnectionType = NCCL_GIN_CONNECTION_RAIL;
     }
 
-    NCCLCHECKGOTO(ncclDevrCommCreateInternal(comm, &reqs, &symk->kcomm.devComm, true, collectiveError),
-                  ret, exit);
+    NCCLCHECKGOTO(ncclDevrCommCreateInternal(comm, &reqs, &symk->kcomm.devComm, true), ret, exit);
 
     NCCLCHECKGOTO(ncclCeInit(comm), ret, exit);
     symk->initialized = true;
