@@ -1,0 +1,214 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PCCL #163 · A/B 性能对比</title>
+<style>
+:root { color-scheme: light dark; font: 15px/1.55 system-ui,sans-serif; --a:#1682c4; --b:#d66b16; --gain:#17856d; }
+* { box-sizing:border-box; }
+body { margin:0; padding:28px 18px; }
+main { max-width:1060px; margin:auto; }
+h1 { margin:0 0 6px; font-size:clamp(22px,4vw,34px); }
+p { margin:8px 0; }
+header { margin-bottom:24px; }
+.eyebrow { font-size:13px; letter-spacing:.12em; color:var(--a); font-weight:650; }
+.muted { opacity:.73; }
+.panel, details { border:1px solid color-mix(in srgb, currentColor 22%, transparent); border-radius:10px; padding:16px; margin:14px 0; }
+.filters { display:grid; grid-template-columns:1fr 1.5fr 1.15fr .75fr; gap:12px; }
+label { display:grid; align-content:start; gap:5px; font-weight:650; min-width:0; }
+select { min-width:0; width:100%; font:inherit; font-weight:400; padding:5px 7px; border-radius:6px; }
+svg { display:block; width:100%; }
+svg text { fill:currentColor; font-size:12px; }
+.legend { display:flex; flex-wrap:wrap; gap:6px 22px; }
+.legend span { border-left:4px solid; padding-left:7px; }
+.legend span:first-child { border-color:var(--a); }
+.legend span:nth-child(2) { border-color:var(--b); }
+#quality { border-left:3px solid var(--a); padding:5px 10px; }
+#quality[data-partial="true"] { border-color:var(--b); }
+.scroll { overflow:auto; }
+table { width:100%; border-collapse:collapse; font-variant-numeric:tabular-nums; }
+th,td { padding:6px 9px; border-bottom:1px solid color-mix(in srgb, currentColor 15%, transparent); text-align:left; }
+.num { text-align:right; }
+summary { cursor:pointer; font-weight:650; }
+@media (max-width:740px) { .filters {grid-template-columns:repeat(2,minmax(0,1fr));} }
+@media (max-width:450px) { .filters {grid-template-columns:1fr;} }
+</style>
+<main>
+<header>
+  <p class="eyebrow">890P CX8 / 810E EIC · FP16 OP PERF</p>
+  <h1 id="report-title">PCCL #163 · A/B 性能对比</h1>
+  <p><a id="run"></a> · <span id="revisions"></span></p>
+  <p id="quality" aria-live="polite"></p>
+</header>
+<section class="panel" aria-label="性能曲线与筛选">
+  <div class="filters">
+    <label>拓扑<select id="topo"></select></label>
+    <label>Case<select id="case"></select></label>
+    <label>测量布局<select id="layout"></select></label>
+    <label>指标<select id="metric"><option value="0">耗时 (µs)</option><option value="1">算法带宽 (GB/s)</option><option value="2">总线带宽 (GB/s)</option></select></label>
+  </div>
+  <p class="muted" id="axis-note"></p>
+  <div class="legend"><span>A · 无 patch</span><span>B · 有 patch</span></div>
+  <p id="empty" role="status"></p>
+  <svg id="chart" viewBox="0 0 930 350" role="img" aria-label="A 与 B 的消息大小性能折线图"></svg>
+  <div id="percent-section">
+    <h2>性能变化（%）</h2>
+    <p class="muted" id="percent-note"></p>
+    <svg id="percent-chart" viewBox="0 0 930 230" role="img" aria-label="性能变化百分比折线图"></svg>
+  </div>
+</section>
+<details id="point-section"><summary>逐消息大小对比</summary><div class="scroll"><table>
+  <thead><tr><th>消息大小</th><th class="num">A 中位数</th><th class="num">B 中位数</th><th class="num">性能变化</th></tr></thead><tbody id="points"></tbody>
+</table></div></details>
+<details id="anomaly-section"><summary id="anomaly-title"></summary><div class="scroll"><table>
+  <thead><tr><th>分组</th><th>轮次</th><th>版本</th><th>Case</th><th>异常</th></tr></thead><tbody id="anomalies"></tbody>
+</table></div></details>
+</main>
+<script type="application/json" id="report-data">@@REPORT_DATA@@</script>
+<script>
+'use strict';
+const byId = id => document.getElementById(id);
+const report = JSON.parse(byId('report-data').textContent);
+const [topo, op, layout, metric, chart, percentChart] = ['topo','case','layout','metric','chart','percent-chart'].map(byId);
+document.title = byId('report-title').textContent = `PCCL #163 · A/B 性能对比`;
+byId('axis-note').textContent = `每点为 A、B 各三次有效测量的中位数。横轴从 ${size(report.axisStart)} 起按二次幂排列，仅展示实测数据。`;
+const url = new URL(report.runUrl);
+if (url.protocol === 'https:') byId('run').href = url.href;
+byId('run').textContent = `GitHub Actions #${report.runId}`;
+byId('revisions').textContent = `A ${report.base} · B ${report.patch}`;
+const partial = report.benchmark !== 'success' || report.incomplete > 0 || report.anomalies.length > 0 || !report.paired;
+byId('quality').dataset.partial = String(partial);
+byId('quality').textContent = `${partial ? '结果不齐或存在异常' : '测试完成'} · ${report.paired} 个完整配对点 · ${report.incomplete} 个样本不足点 · ${report.anomalies.length} 条异常`;
+function appendRow(parent, values, numeric = false) {
+  const tr = parent.insertRow();
+  values.forEach((v, i) => { const td = tr.insertCell(); td.textContent = v; if (numeric && i) td.className = 'num'; });
+}
+byId('anomaly-section').hidden = !report.anomalies.length;
+byId('anomaly-title').textContent = `异常记录（${report.anomalies.length}）`;
+report.anomalies.forEach(row => appendRow(byId('anomalies'), row));
+function options(select, entries) {
+  const previous = select.value;
+  select.replaceChildren(...entries.map(([value, label]) => new Option(label, value)));
+  select.disabled = !entries.length;
+  if (entries.some(([value]) => value === previous)) select.value = previous;
+}
+function size(n) {
+  const units = ['B','KiB','MiB','GiB','TiB'];
+  const i = Math.min(units.length - 1, Math.floor(Math.log(n) / Math.log(1024) + 1e-10));
+  return `${+(n / 1024 ** i).toPrecision(4)} ${units[i]}`;
+}
+const fmt = n => Number(n.toPrecision(5)).toLocaleString('en-US', {maximumSignificantDigits:5});
+const percentLabel = n => n === null ? '—' : `${n > 0 ? '+' : ''}${n.toFixed(2)}%`;
+function svg(tag, attrs, text) {
+  const el = document.createElementNS('http://www.w3.org/2000/svg', tag);
+  Object.entries(attrs).forEach(([key, value]) => el.setAttribute(key, value));
+  if (text !== undefined) el.textContent = text;
+  return el;
+}
+function add(target, tag, attrs, text) {
+  return target.appendChild(svg(tag, attrs, text));
+}
+function grid(target, ticks, y, label) {
+  for (const v of ticks) {
+    add(target,'line',{x1:76,x2:898,y1:y(v),y2:y(v),stroke:'currentColor',
+      'stroke-opacity':v === 0 ? '.45' : '.18','stroke-dasharray':v === 0 ? '4 4' : 'none'});
+    add(target,'text',{x:66,y:y(v)+4,'text-anchor':'end'},label(v));
+  }
+}
+function xTicks(target, x, powerMin, powerMax, y) {
+  const step = Math.max(1, Math.ceil((powerMax-powerMin)/10));
+  for (let power = powerMin; power <= powerMax; power += step) {
+    add(target,'text',{x:x(2 ** power),y,'text-anchor':'middle'},size(2 ** power));
+  }
+}
+function series(target, pairs, x, y, color, label, dash = 'none') {
+  let segment = [], previous;
+  function flush() {
+    if (segment.length > 1) add(target,'polyline',{points:segment.join(' '),fill:'none',
+      stroke:color,'stroke-width':2,'stroke-dasharray':dash});
+    segment = [];
+  }
+  for (const [n, value] of pairs) {
+    if (value === null || (previous !== undefined && n > 2*previous)) flush();
+    if (value === null) continue;
+    previous = n;
+    segment.push(`${x(n)},${y(value)}`);
+    const point = add(target,'circle',{cx:x(n),cy:y(value),r:3,fill:color});
+    point.append(svg('title',{},`${size(n)} · ${label(value)}`));
+  }
+  flush();
+}
+function render() {
+  const cases = report.charts[+topo.value].cases;
+  const data = cases[op.value]?.[layout.value] || [];
+  const m = +metric.value;
+  chart.replaceChildren();
+  percentChart.replaceChildren();
+  byId('points').replaceChildren();
+  for (const id of ['point-section','percent-section']) byId(id).hidden = !data.length;
+  chart.style.display = data.length ? 'block' : 'none';
+  byId('empty').textContent = data.length ? '' : '所选条件没有完整的 A/B 样本。';
+  if (!data.length) return;
+
+  // Preserve the old chart's orientation: a positive value is an improvement.
+  const values = data.map(p => {
+    const [a,b] = [p[m*2+1],p[m*2+2]];
+    const [numerator,denominator] = m === 0 ? [a,b] : [b,a];
+    return [p[0],a,b,denominator > 0 ? (numerator/denominator-1)*100 : null];
+  });
+  const pmin = Math.log2(report.axisStart);
+  const pmax = Math.max(pmin+1, Math.ceil(Math.log2(values[values.length-1][0])));
+  const x = n => 76 + (Math.log2(n)-pmin)/(pmax-pmin)*822;
+  const ymax = Math.max(...values.flatMap(([,a,b]) => [a,b]))*1.05 || 1;
+  const y = n => 301 - n/ymax*261;
+  grid(chart,Array.from({length:6},(_,i)=>ymax*i/5),y,fmt);
+  xTicks(chart,x,pmin,pmax,324);
+  add(chart,'text',{x:76,y:23},metric.selectedOptions[0].text);
+  series(chart,values.map(([n,a])=>[n,a]),x,y,'var(--a)',v=>`A ${fmt(v)}`);
+  series(chart,values.map(([n,,b])=>[n,b]),x,y,'var(--b)',v=>`B ${fmt(v)}`,'5 3');
+
+  const pctValues = values.map(([n,,,pct])=>[n,pct]);
+  const pctDefined = pctValues.filter(([,pct])=>pct !== null);
+  const skipped = values.length - pctDefined.length;
+  const basis = m === 0 ? '耗时：(A ÷ B − 1) × 100%' : '带宽：(B ÷ A − 1) × 100%';
+  byId('percent-note').textContent = `${basis}；正值表示 B 更好。${skipped ? ` ${skipped} 个点分母为 0，百分比留空。` : ''}`;
+  percentChart.style.display = pctDefined.length ? 'block' : 'none';
+  if (pctDefined.length) {
+    const limit = Math.max(2, ...pctDefined.map(([,pct])=>Math.abs(pct)*1.08));
+    const ypct = pct => 104 - pct/limit*80;
+    grid(percentChart,[-limit,-limit/2,0,limit/2,limit],ypct,percentLabel);
+    xTicks(percentChart,x,pmin,pmax,212);
+    series(percentChart,pctValues,x,ypct,'var(--gain)',percentLabel);
+  }
+  for (const [n,a,b,pct] of values) {
+    appendRow(byId('points'),[size(n),fmt(a),fmt(b),percentLabel(pct)],true);
+  }
+}
+function updateLayout() {
+  const layouts = report.charts[+topo.value].cases[op.value] || {};
+  const preferred = layout.value.split(' · ')[0] || 'out-of-place';
+  const keys = Object.keys(layouts).sort();
+  const previous = layout.value;
+  options(layout,keys.map(k=>[k,k]));
+  if (!keys.includes(previous)) {
+    const match = keys.find(k=>k.startsWith(preferred + ' · '));
+    if (match) layout.value = match;
+  }
+  render();
+}
+function updateCase() {
+  const label = key => key.replace(/^test_op_(rdma_|2_rack_icn\d+_)?/,'').split('_perf_ranks_')[0];
+  const current = label(op.value);
+  options(op,Object.keys(report.charts[+topo.value].cases).sort().map(k=>[k,label(k) + '_perf']));
+  const match = Array.from(op.options).find(option => label(option.value) === current);
+  if (match) op.value = match.value;
+  updateLayout();
+}
+options(topo,report.charts.map((c,i)=>[String(i),c.label]));
+topo.addEventListener('change',updateCase);
+op.addEventListener('change',updateLayout);
+layout.addEventListener('change',render);
+metric.addEventListener('change',render);
+updateCase();
+</script>
+</html>

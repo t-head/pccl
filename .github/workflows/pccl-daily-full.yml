@@ -5,6 +5,10 @@ on:
   # build-artifactory-ppu.yml dispatches this run immediately after uploading the for-test row.
   workflow_dispatch:
     inputs:
+      benchmark_pr163:
+        description: Run only the PR 163 paired Op Perf benchmark on the benchmark branch
+        type: boolean
+        default: false
       build_artifact_id:
         description: GitHub Actions artifact ID of a for-test bundle from build_artifactory on this ref
         required: true
@@ -71,7 +75,12 @@ env:
   REQUESTED_EXECUTION_TIMEOUT_MINUTES: ${{ inputs.execution_timeout_minutes }}
 
 jobs:
+  paired-pr163:
+    if: inputs.benchmark_pr163 && github.ref == 'refs/heads/bench/pr163-op-perf-ab'
+    uses: ./.github/workflows/pccl-pr163-op-perf-ab.yml
+    secrets: inherit
   bundle:
+    if: '!inputs.benchmark_pr163'
     name: Download and stage the for-test bundle
     runs-on: k8s-runner-group-cpu-thead
     container:
@@ -984,7 +993,7 @@ jobs:
   summary:
     name: Daily grouped result summary and NAS cleanup
     needs: [bundle, prepare, stage-cache, execute]
-    if: always()
+    if: always() && !inputs.benchmark_pr163
     env:
       HPN_SDK_URL: ${{ needs.prepare.outputs.hpn_sdk_url }}
     runs-on: k8s-runner-group-cpu-thead
