@@ -306,6 +306,7 @@ class DailySmokeTests(unittest.TestCase):
         self.assertNotIn('  push:', text)
         self.assertNotIn('  schedule:', text)
         self.assertIn('options: [smoke, full]', text)
+        self.assertNotIn('--definition .github/xtest/test_lists/op_perf_shm_2_rack.json', text)
         self.assertIn('description: Optional node-count debug filter', text)
         self.assertIn('options: [all, m890p, oam810e_eic]', text)
         self.assertIn("PLATFORM: ${{ inputs.platform || 'all' }}", text)

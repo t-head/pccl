@@ -349,7 +349,10 @@ class PublicGeneratorTests(unittest.TestCase):
         self.assertIn('--definition .github/xtest/test_lists/op_perf_shm.json', workflow)
         self.assertIn('--definition .github/xtest/test_lists/postsil_daily_shm.json', workflow)
         for family in ALL_FAMILIES:
-            self.assertIn(f'.github/xtest/test_lists/{family}.json', workflow)
+            if family == "op_perf_shm_2_rack":
+                self.assertNotIn(f'.github/xtest/test_lists/{family}.json', workflow)
+            else:
+                self.assertIn(f'.github/xtest/test_lists/{family}.json', workflow)
         self.assertIn('if [[ "$DATASET" == full ]]', workflow)
         self.assertIn("--output generated-case-input", workflow)
         self.assertIn("case-groups/generation.json", workflow)
