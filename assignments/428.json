@@ -1,0 +1,21 @@
+{
+  "classification": {
+    "base_ref": "release/v2.3.1",
+    "head_sha": "b2e69fe9c24bee1d90803f18bb37d87bd7f0b28f",
+    "input_fingerprint": "71391c3fe01719b8b2815d4228b3ea577b972044c192ec1ec4833c12e848f02c",
+    "omitted_patches": [],
+    "pr_number": 428,
+    "proposal": {
+      "additional_modules": [],
+      "modules": [
+        "eic"
+      ],
+      "reason": "ext-gin/eic/gin_host_eic.cc and src/include/pccl_device/gin/eic/gin_eic.h add the new EIC/FIC2 GIN backend implementation (context/QP setup, MR registration, CQ/error handling, device-side PUT/GET/flush/wait semantics), which is the main behavior change and is explicitly owned by the eic scope; related shared-net wiring in src/transport/net_ib/init.cc (IB_PROVIDER_EIC detection) is EIC-specific integration rather than an independent generic network or workflow change."
+    },
+    "run_number": 894
+  },
+  "pending_run_id": 51270709002,
+  "reviewers": {
+    "eic": 56992129
+  }
+}
