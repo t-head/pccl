@@ -17,9 +17,6 @@ NCCL_PARAM(IbTimeout, "IB_TIMEOUT", 20);
 NCCL_PARAM(IbRetryCnt, "IB_RETRY_CNT", 7);
 NCCL_PARAM(IbPkey, "IB_PKEY", 0);
 NCCL_PARAM(IbUseInline, "IB_USE_INLINE", 0);
-#define NCCL_IB_SL_DEFAULT 0
-#define NCCL_IB_TC_DEFAULT 0
-
 NCCL_PARAM(IbSl, "IB_SL", -1);
 NCCL_PARAM(IbTc, "IB_TC", -1);
 NCCL_PARAM(IbFifoTc, "IB_FIFO_TC", -1);
@@ -480,6 +477,7 @@ ncclResult_t ncclIbRtrQp(ibv_qp* qp, uint32_t qpn, struct ncclIbConnectionMetada
       qpAttr.ah_attr.grh.dgid = remoteGid;
       qpAttr.ah_attr.grh.sgid_index = gidIndex;
       qpAttr.ah_attr.grh.hop_limit = 255;
+      qpAttr.ah_attr.grh.traffic_class = tc;
     }
   }
   qpAttr.ah_attr.sl = sl;
@@ -595,11 +593,11 @@ ib_connect_check:
   NCCLCHECKGOTO(wrap_ibv_query_port(ctx, ib_port, &portAttr), res, fail);
   struct ncclIbConnectionMetadata meta;
   memset(&meta, 0, sizeof(meta));
-  meta.sl = (ncclParamIbSl() != -1) ? ncclParamIbSl() :
-    (portAttr.link_layer == IBV_LINK_LAYER_INFINIBAND && config &&
-     config->trafficClass != NCCL_NET_TRAFFIC_CLASS_UNDEF) ? config->trafficClass : NCCL_IB_SL_DEFAULT;
-  meta.tc = (ncclParamIbTc() != -1) ? ncclParamIbTc() :
-    (config && config->trafficClass != NCCL_NET_TRAFFIC_CLASS_UNDEF) ? config->trafficClass : NCCL_IB_TC_DEFAULT;
+  {
+    const int configTrafficClass = config ? config->trafficClass : NCCL_NET_TRAFFIC_CLASS_UNDEF;
+    meta.sl = pcclIbResolveServiceLevel(ncclParamIbSl(), portAttr.link_layer, configTrafficClass, PCCL_IB_SL_DEFAULT);
+    meta.tc = pcclIbResolveTrafficClass(ncclParamIbTc(), configTrafficClass, PCCL_IB_TC_DEFAULT);
+  }
   meta.ib_port = ib_port;
   for (int q=0; q<comm->base.nqps; q++) {
     meta.qpInfo[q].qpn = comm->base.qps[q]->qp_num;
@@ -765,8 +763,8 @@ ib_recv:
     if (remMeta.qpInfo[q].ece_supported) {
       NCCLCHECKGOTO(wrap_ibv_set_ece(qp, &remMeta.qpInfo[q].ece, &meta.qpInfo[q].ece_supported), res, fail);
     }
-    int fifoTc = useFifoTc && remMeta.lid == 0 && ncclParamIbFifoTc() != -1 ?
-                 ncclParamIbFifoTc() : remMeta.tc;
+    int fifoTc = useFifoTc && remMeta.lid == 0 ?
+                 pcclIbResolveFifoTrafficClass(ncclParamIbFifoTc(), remMeta.tc) : remMeta.tc;
     NCCLCHECKGOTO(ncclIbRtrQp(qp, remMeta.qpInfo[q].qpn, &remMeta, lComm->dev,
                                fifoTc, remMeta.sl), res, fail);
     NCCLCHECKGOTO(ncclIbRtsQp(qp), res, fail);

@@ -17,6 +17,9 @@
 #include "param.h"
 
 #include <assert.h>
+#include <ctype.h>
+#include <errno.h>
+#include <limits.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -103,6 +106,109 @@ extern const char* ncclIbReqTypeStr[];
 
 // Maximal number of QPs a communicator can have for data transfers
 #define NCCL_IB_MAX_QPS 128
+
+#define PCCL_IB_SL_DEFAULT 0
+#define PCCL_IB_SL_MAX 15
+#define PCCL_IB_TC_DEFAULT 0
+#define PCCL_IB_TC_MAX 255
+
+static inline int pcclIbResolveTrafficClass(int64_t envTc, int fallbackTrafficClass,
+                                            int defaultTc = PCCL_IB_TC_DEFAULT) {
+  if (envTc != -1) {
+    if (envTc >= 0 && envTc <= PCCL_IB_TC_MAX) return static_cast<int>(envTc);
+    WARN("NET/IB: Invalid IB_TC value %lld (valid range: -1 or 0..%d); using default %d",
+         (long long)envTc, PCCL_IB_TC_MAX, defaultTc);
+    return defaultTc;
+  }
+  if (fallbackTrafficClass == NCCL_NET_TRAFFIC_CLASS_UNDEF) return defaultTc;
+  if (fallbackTrafficClass >= 0 && fallbackTrafficClass <= PCCL_IB_TC_MAX) {
+    return fallbackTrafficClass;
+  }
+  WARN("NET/IB: Invalid trafficClass value %d (valid range: 0..%d); using default %d",
+       fallbackTrafficClass, PCCL_IB_TC_MAX, defaultTc);
+  return defaultTc;
+}
+
+static inline int pcclIbResolveServiceLevel(int64_t envSl, uint8_t linkLayer,
+                                            int fallbackTrafficClass,
+                                            int defaultSl = PCCL_IB_SL_DEFAULT) {
+  if (envSl != -1) {
+    if (envSl >= 0 && envSl <= PCCL_IB_SL_MAX) return static_cast<int>(envSl);
+    WARN("NET/IB: Invalid IB_SL value %lld (valid range: -1 or 0..%d); using default %d",
+         (long long)envSl, PCCL_IB_SL_MAX, defaultSl);
+    return defaultSl;
+  }
+  if (linkLayer != IBV_LINK_LAYER_INFINIBAND ||
+      fallbackTrafficClass == NCCL_NET_TRAFFIC_CLASS_UNDEF) {
+    return defaultSl;
+  }
+  if (fallbackTrafficClass >= 0 && fallbackTrafficClass <= PCCL_IB_SL_MAX) {
+    return fallbackTrafficClass;
+  }
+  WARN("NET/IB: trafficClass %d exceeds InfiniBand SL range 0..%d; using default SL %d",
+       fallbackTrafficClass, PCCL_IB_SL_MAX, defaultSl);
+  return defaultSl;
+}
+
+static inline int pcclIbResolveFifoTrafficClass(int64_t envFifoTc, int fallbackTc) {
+  if (envFifoTc == -1) return fallbackTc;
+  if (envFifoTc >= 0 && envFifoTc <= PCCL_IB_TC_MAX) return static_cast<int>(envFifoTc);
+  WARN("NET/IB: Invalid IB_FIFO_TC value %lld (valid range: -1 or 0..%d); using traffic class %d",
+       (long long)envFifoTc, PCCL_IB_TC_MAX, fallbackTc);
+  return fallbackTc;
+}
+
+static inline bool pcclIbParseGlobalTrafficClass(const char* line, uint8_t* trafficClass) {
+  static constexpr char prefix[] = "Global tclass=";
+  if (line == nullptr || trafficClass == nullptr ||
+      strncmp(line, prefix, sizeof(prefix) - 1) != 0) {
+    return false;
+  }
+  const char* valueBegin = line + sizeof(prefix) - 1;
+  char* valueEnd = nullptr;
+  errno = 0;
+  long parsedValue = strtol(valueBegin, &valueEnd, 10);
+  if (valueEnd == valueBegin || errno == ERANGE) return false;
+  while (*valueEnd != '\0' && isspace(static_cast<unsigned char>(*valueEnd))) ++valueEnd;
+  if (*valueEnd != '\0' || parsedValue < 0 || parsedValue > PCCL_IB_TC_MAX) return false;
+  *trafficClass = static_cast<uint8_t>(parsedValue);
+  return true;
+}
+
+static inline bool pcclIbQueryGlobalTrafficClass(const char* devName, uint8_t portNum,
+                                                 uint8_t* globalTc) {
+  if (devName == nullptr || devName[0] == '\0' || portNum == 0 || globalTc == nullptr) {
+    return false;
+  }
+  char path[PATH_MAX];
+  int len = snprintf(path, sizeof(path), "/sys/class/infiniband/%s/tc/%u/traffic_class",
+                     devName, static_cast<unsigned>(portNum));
+  if (len < 0 || static_cast<size_t>(len) >= sizeof(path)) return false;
+
+  FILE* file = fopen(path, "r");
+  if (file == nullptr) {
+    if (errno != ENOENT && errno != EACCES && errno != EPERM) {
+      WARN("NET/IB: Failed to open %s: %s", path, strerror(errno));
+    }
+    return false;
+  }
+
+  bool found = false;
+  uint8_t parsed = 0;
+  char line[256];
+  while (fgets(line, sizeof(line), file) != nullptr) {
+    if (pcclIbParseGlobalTrafficClass(line, &parsed)) {
+      found = true;
+      break;
+    }
+  }
+  if (!found && ferror(file)) {
+    WARN("NET/IB: Failed to read %s", path);
+  }
+  fclose(file);
+  if (found) *globalTc = parsed;
+  return found;
+}
 
 struct ncclIbRequest {
   struct ncclIbNetCommBase* base;

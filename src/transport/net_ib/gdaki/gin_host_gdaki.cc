@@ -578,8 +578,9 @@ ncclResult_t ncclGinGdakiCreateContext(void *collComm, int nSignals, int nCounte
   GdakiGlobalGPUBufferTable<uint64_t> *counters_table = new GdakiGlobalGPUBufferTable<uint64_t>();
   GdakiGlobalGPUBufferTable<uint64_t> *signals_table = new GdakiGlobalGPUBufferTable<uint64_t>();
 
-  const int ib_sl = (ncclParamIbSl() != -1) ? ncclParamIbSl() : (trafficClass != NCCL_NET_TRAFFIC_CLASS_UNDEF) ? trafficClass : 0;
-  const int ib_tc = (ncclParamIbTc() != -1) ? ncclParamIbTc() : (trafficClass != NCCL_NET_TRAFFIC_CLASS_UNDEF) ? trafficClass : 0;
+  int ib_sl = 0;
+  int ib_tc = 0;
+  uint8_t globalTc = 0;
   int ib_gid_index = 0;
 
   NCCLCHECKGOTO(cComm->getProperties(cComm->dev, &props), status, out);
@@ -649,6 +650,21 @@ ncclResult_t ncclGinGdakiCreateContext(void *collComm, int nSignals, int nCounte
     inet_ntop(AF_INET6, gdaki_ctx->rgid.raw, gidStr, sizeof(gidStr));
     INFO(NCCL_INIT, "GDAKI GID: rank=%d dev=%d gid_index=%d gid=%s", rank, cComm->dev, ib_gid_index, gidStr);
 #endif
+
+  ib_sl = pcclIbResolveServiceLevel(ncclParamIbSl(), gdaki_ctx->port_attr.link_layer, trafficClass);
+  ib_tc = pcclIbResolveTrafficClass(ncclParamIbTc(), trafficClass);
+  // Match libibverbs behavior: global traffic class overrides user config and environment variable.
+  if (gdaki_ctx->port_attr.link_layer == IBV_LINK_LAYER_ETHERNET) {
+    const char *devName = (cComm->ib.context && cComm->ib.context->device)
+                            ? wrap_ibv_get_device_name(cComm->ib.context->device)
+                            : nullptr;
+    if (devName == nullptr) devName = props.name;
+    if (pcclIbQueryGlobalTrafficClass(devName, gdaki_ctx->port_num, &globalTc)) {
+      INFO(NCCL_NET, "GIN/GDAKI: dev=%d (%s) port=%u using host global traffic class %u (overriding %d)",
+           cComm->dev, devName, (unsigned)gdaki_ctx->port_num, (unsigned)globalTc, ib_tc);
+      ib_tc = globalTc;
+    }
+  }
 
   NCCLCHECKGOTO(gdakiCreateVerbsAh(gdaki_ctx, cComm->ib.context, ib_sl, ib_tc, ib_gid_index), status, out);
 
