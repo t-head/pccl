@@ -15,13 +15,24 @@
 #include <unistd.h>
 
 #include "core.h"
+#include "bootstrap.h"
 #include "transport.h"
 #include "ext_kernel_plugin.h"
 
 pthread_mutex_t extKernelPluginLock = PTHREAD_MUTEX_INITIALIZER;
 static int extKernelPluginRefCount;
 static void* extKernelPluginLib = NULL;
-pcclExtKernel_t* extKernelSymbol = NULL;
+static struct pcclExtKernel extKernelPlugin;
+
+template <typename Plugin>
+static void setExtKernelCallbacks(const Plugin* plugin) {
+  extKernelPlugin.name = plugin->name;
+  extKernelPlugin.kernelPluginInit = plugin->kernelPluginInit;
+  extKernelPlugin.kernelPluginConfigWorkspace = plugin->kernelPluginConfigWorkspace;
+  extKernelPlugin.kernelPluginExecute = plugin->kernelPluginExecute;
+  extKernelPlugin.kernelPluginDump = plugin->kernelPluginDump;
+  extKernelPlugin.kernelPluginDestroy = plugin->kernelPluginDestroy;
+}
 
 PCCL_PARAM(EnableExtKernel, "ENABLE_EXT_KERNEL", 1);
 
@@ -93,40 +104,25 @@ enum {
 #define MAX_PLUGIN_LOAD 2
 
 static int extKernelPluginStatus = extKernelPluginLoadReady;
-ncclResult_t pcclExtKernelPluginLoad(ncclComm_t comm) {
-  // Initialize to NULL by default if plugin extKernel cannot be loaded.
-  comm->extKernel = NULL;
-  if (pcclParamEnableExtKernel() == 0) return ncclSuccess;
+static void loadExtKernelPlugin(ncclComm_t comm) {
+  if (pcclParamEnableExtKernel() == 0) return;
   const char* algoStr = pcclGetEnvWithDualPrefix("PCCL_ALGO");
   const char* protoStr = pcclGetEnvWithDualPrefix("PCCL_PROTO");
   if (algoStr != NULL || protoStr != NULL) {
     INFO(NCCL_EXT, "Skip ext kernel init due to PCCL_ALGO or PCCL_PROTO set");
-    return ncclSuccess;
-  }
-
-  if (comm->nNodes > 1) {
-    INFO(NCCL_EXT, "Skip ext kernel init due to nNodes(%d)>1", comm->nNodes);
-    return ncclSuccess;
-  }
-
-  if ((comm->nRanks != 2 && comm->nRanks != 4 && comm->nRanks != 8 &&
-       comm->nRanks != 16 && comm->nRanks != 32)) {
-    INFO(NCCL_EXT, "Skip ext kernel init due to nRanks(%d) not 2/4/8/16/32", comm->nRanks);
-    return ncclSuccess;
+    return;
   }
 
   if (!comm->globalIcnP2pSupport) {
     INFO(NCCL_EXT, "Skip ext kernel init due to not fully icn connection");
-    return ncclSuccess;
+    return;
   }
 
   char couldNotFindNames[MAX_PLUGIN_LOAD*PATH_MAX] = { 0 };
-  if (extKernelPluginLoadFailed == extKernelPluginStatus) {
-    return ncclSuccess;
-  }
   pthread_mutex_lock(&extKernelPluginLock);
+  if (extKernelPluginLoadFailed == extKernelPluginStatus) goto exit;
   if (extKernelPluginLoadSuccess == extKernelPluginStatus) {
-    comm->extKernel = extKernelSymbol;
+    comm->extKernel = &extKernelPlugin;
     ++extKernelPluginRefCount;
     goto exit;
   }
@@ -141,20 +137,29 @@ ncclResult_t pcclExtKernelPluginLoad(ncclComm_t comm) {
     goto fail;
   }
 
-  extKernelSymbol = (pcclExtKernel_t*)dlsym(extKernelPluginLib, PCCL_EXT_KERNEL_PLUGIN_SYMBOL);
-  if (extKernelSymbol == NULL) {
-    INFO(NCCL_INIT|NCCL_EXT, "ExtKernel/Plugin: Failed to find " PCCL_EXT_KERNEL_PLUGIN_SYMBOL " symbol in plugin, Using default pccl kernel");
-    goto fail;
+  extKernelPlugin.v2 = static_cast<const pcclExtKernel_v2_t*>(
+      dlsym(extKernelPluginLib, PCCL_EXT_KERNEL_PLUGIN_SYMBOL_V2));
+  if (extKernelPlugin.v2 != NULL) {
+    setExtKernelCallbacks(extKernelPlugin.v2);
+  } else {
+    extKernelPlugin.v1 = static_cast<const pcclExtKernel_v1_t*>(
+        dlsym(extKernelPluginLib, PCCL_EXT_KERNEL_PLUGIN_SYMBOL_V1));
+    if (extKernelPlugin.v1 == NULL) {
+      INFO(NCCL_INIT|NCCL_EXT, "ExtKernel/Plugin: No v2 or v1 symbol found. Using default pccl kernel.");
+      goto fail;
+    }
+    setExtKernelCallbacks(extKernelPlugin.v1);
   }
 
-  VERBOSE(NCCL_EXT, "ExtKernel/Plugin: Using extKernel plugin %s", extKernelSymbol->name);
-  comm->extKernel = extKernelSymbol;
+  VERBOSE(NCCL_EXT, "ExtKernel/Plugin: Using extKernel plugin %s (v%d)",
+      extKernelPlugin.name, extKernelPlugin.v2 ? 2 : 1);
+  comm->extKernel = &extKernelPlugin;
   ++extKernelPluginRefCount;
   extKernelPluginStatus = extKernelPluginLoadSuccess;
 
 exit:
   pthread_mutex_unlock(&extKernelPluginLock);
-  return ncclSuccess;
+  return;
 
 fail:
   if (extKernelPluginLib) dlclose(extKernelPluginLib);
@@ -163,14 +168,45 @@ fail:
   goto exit;
 }
 
+ncclResult_t pcclExtKernelPluginLoad(ncclComm_t comm) {
+  comm->extKernel = NULL;
+  if (comm->nNodes > 1) {
+    INFO(NCCL_EXT, "Skip ext kernel init due to nNodes(%d)>1", comm->nNodes);
+    return ncclSuccess;
+  }
+  if (comm->nRanks != 2 && comm->nRanks != 4 && comm->nRanks != 8 && comm->nRanks != 16 && comm->nRanks != 32) {
+    INFO(NCCL_EXT, "Skip ext kernel init due to nRanks(%d) not 2/4/8/16/32", comm->nRanks);
+    return ncclSuccess;
+  }
+
+  loadExtKernelPlugin(comm);
+  const int version = comm->extKernel == NULL ? 0 : (comm->extKernel->v2 ? 2 : 1);
+  int versions[NCCL_MAX_LOCAL_RANKS] = {};
+  versions[comm->rank] = version;
+  ncclResult_t res = bootstrapAllGather(comm->bootstrap, versions, sizeof(versions[0]));
+  if (res != ncclSuccess) {
+    NCCLCHECK(pcclExtKernelPluginUnload(comm));
+    return res;
+  }
+  for (int peer = 0; peer < comm->nRanks; ++peer) {
+    if (versions[peer] != version) {
+      INFO(NCCL_INIT|NCCL_EXT, "ExtKernel/Plugin: ABI differs across ranks. Using default pccl kernel.");
+      NCCLCHECK(pcclExtKernelPluginUnload(comm));
+      break;
+    }
+  }
+  return ncclSuccess;
+}
+
 ncclResult_t pcclExtKernelPluginUnload(ncclComm_t comm) {
+  if (comm->extKernel == NULL) return ncclSuccess;
   pthread_mutex_lock(&extKernelPluginLock);
   comm->extKernel = NULL;
-  if (0 == (--extKernelPluginRefCount) && extKernelPluginLib != NULL) {
-    VERBOSE(NCCL_EXT, "Closing extKernel: '%s'", extKernelSymbol->name);
+  if (--extKernelPluginRefCount == 0) {
+    VERBOSE(NCCL_EXT, "Closing extKernel: '%s'", extKernelPlugin.name);
     dlclose(extKernelPluginLib);
     extKernelPluginLib = NULL;
-    extKernelSymbol = NULL;
+    extKernelPlugin = {};
     extKernelPluginStatus = extKernelPluginLoadReady;
   }
   pthread_mutex_unlock(&extKernelPluginLock);

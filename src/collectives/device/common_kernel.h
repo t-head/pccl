@@ -11,6 +11,8 @@
 
 #include "devcomm.h"
 #include "utils.h"
+#include "op128.h"
+#include "reduce_kernel.h"
 #include <cstdio>
 #include <cstdint>
 
@@ -81,489 +83,240 @@ inline __device__ void printPtrValue(int rank, int bid, int tid,
   printU64Value(rank, bid, tid, ptrName, uint64_t(ptrValue));
 }
 
-typedef uint64_t PackType;
+////////////////////////////////////////////////////////////////////////////////
+// reduceCopy: pack-wise reduce+copy, shared by the protocol implementations.
 
-template<typename Fn>
-struct FuncTraits /*{
-  __device__ static Fn make();
-  __device__ static T preOp(Fn, T);
-  __device__ static T postOp(Fn, T);
-}*/;
+template<typename RedFn, typename T, int Unroll, int BytePerPack,
+         int MultimemSrcs, int MinSrcs, int MaxSrcs,
+         int MultimemDsts, int MinDsts, int MaxDsts,
+         int PreOpSrcs, typename IntBytes, typename SrcPtrFn, typename DstPtrFn>
+__device__ __forceinline__ void reduceCopyPacks(
+    int nThreads, int &thread, uint64_t redArg, uint64_t *preOpArgs, bool postOp,
+    int nSrcs, SrcPtrFn const &srcPtrFn, int nDsts, DstPtrFn const &dstPtrFn,
+    IntBytes &nBytesBehind, IntBytes &nBytesAhead
+  ) {
+  static_assert(std::is_signed<IntBytes>::value, "IntBytes must be a signed integral type.");
+  static_assert(BytePerPack != 0, "BytePerPack must be non-zero.");
+  static_assert(MultimemSrcs == 0 && MultimemDsts == 0,
+                "PPU has no multimem.* instruction; multimem reduce/copy is not implemented.");
+  static_assert(MinSrcs >= 1, "reduceCopyPacks needs at least one guaranteed source.");
 
-// unpack x and y to elements of type T and apply FUNC to each element
-template<class FUNC, typename T>
-struct MULTI {
-  __device__ PackType operator()(FUNC fn, const PackType x, const PackType y) const;
-  __device__ PackType preOp(FUNC fn, PackType x) const;
-  __device__ PackType postOp(FUNC fn, PackType x) const;
-};
+  constexpr int BytePerHunk = Unroll*WARP_SIZE*BytePerPack;
+  int nWarps = nThreads/WARP_SIZE;
+  int warp = thread/WARP_SIZE;
+  int lane = thread%WARP_SIZE;
 
-template<class FUNC>
-struct MULTI<FUNC, int8_t> {
-  static_assert(sizeof(PackType) == 2 * sizeof(uint32_t),
-      "PackType must be twice the size of uint32_t.");
-  union converter {
-    PackType storage;
-    struct {
-      uint32_t a, b;
-    };
-  };
-
-  __device__ PackType operator()(FUNC fn, const PackType x, const PackType y) const {
-    converter cx, cy, cr;
-    cx.storage = x;
-    cy.storage = y;
-
-    // for char, we do these as vector ops
-    cr.a = fn(cx.a, cy.a);
-    cr.b = fn(cx.b, cy.b);
-
-    return cr.storage;
+  // This thread's initial position.
+  IntBytes threadBytesBehind = nBytesBehind + (warp*BytePerHunk + lane*BytePerPack);
+  IntBytes threadBytesAhead = nBytesAhead - (warp*BytePerHunk + lane*BytePerPack);
+  // Number of hunks to be consumed over all warps.
+  IntBytes nHunksAhead = nBytesAhead/(BytePerHunk + !BytePerHunk);
+  // Advance collective position.
+  nBytesBehind += nHunksAhead*BytePerHunk;
+  nBytesAhead -= nHunksAhead*BytePerHunk;
+  if (Unroll==1 && BytePerPack <= nBytesAhead) {
+    // Only Unroll=1 can do partial hunks (where not all threads partake).
+    nHunksAhead += 1;
+    nBytesBehind += nBytesAhead - (nBytesAhead%(BytePerPack + !BytePerPack));
+    nBytesAhead = nBytesAhead%(BytePerPack + !BytePerPack);
   }
-  __device__ PackType preOp(FUNC fn, PackType x) const {
-    union {
-      PackType pack;
-      int8_t elt[8];
-    } u;
-    u.pack = x;
-    #pragma unroll
-    for (int i=0; i < 8; i++)
-      u.elt[i] = FuncTraits<FUNC>().preOp(fn, u.elt[i]);
-    return u.pack;
-  }
-  __device__ PackType postOp(FUNC fn, PackType x) const {
-    union {
-      PackType pack;
-      int8_t elt[8];
-    } u;
-    u.pack = x;
-    #pragma unroll
-    for (int i=0; i < 8; i++)
-      u.elt[i] = FuncTraits<FUNC>().postOp(fn, u.elt[i]);
-    return u.pack;
-  }
-};
+  nHunksAhead -= warp;
 
-template<class FUNC>
-struct MULTI<FUNC, uint8_t> {
-  static_assert(sizeof(PackType) == 2 * sizeof(uint32_t),
-      "PackType must be twice the size of uint32_t.");
-  union converter {
-    PackType storage;
-    struct {
-      uint32_t a, b;
-    };
-  };
+  RedFn redFn(redArg);
+  uintptr_t minSrcs[MinSrcs + !MinSrcs];
+  uintptr_t minDsts[MinDsts + !MinDsts];
+  #pragma unroll
+  for (int s=0; s < MinSrcs; s++)
+    minSrcs[s] = cvta_to_global(srcPtrFn(s)) + threadBytesBehind;
+  #pragma unroll
+  for (int d=0; d < MinDsts; d++)
+    minDsts[d] = cvta_to_global(dstPtrFn(d)) + threadBytesBehind;
 
-  __device__ PackType operator()(FUNC fn, const PackType x, const PackType y) const {
-    converter cx, cy, cr;
-    cx.storage = x;
-    cy.storage = y;
+  // The loop termination condition depends on whether partial hunks can be
+  // handled or not.
+  while (Unroll==1 ? (BytePerPack <= threadBytesAhead) : (0 < nHunksAhead)) {
+    BytePack<BytePerPack> acc[Unroll];
 
-    // for char, we do these as vector ops
-    cr.a = fn(cx.a, cy.a);
-    cr.b = fn(cx.b, cy.b);
-
-    return cr.storage;
-  }
-  __device__ PackType preOp(FUNC fn, PackType x) const {
-    union {
-      PackType pack;
-      uint8_t elt[8];
-    } u;
-    u.pack = x;
-    #pragma unroll
-    for (int i=0; i < 8; i++)
-      u.elt[i] = FuncTraits<FUNC>().preOp(fn, u.elt[i]);
-    return u.pack;
-  }
-  __device__ PackType postOp(FUNC fn, PackType x) const {
-    union {
-      PackType pack;
-      uint8_t elt[8];
-    } u;
-    u.pack = x;
-    #pragma unroll
-    for (int i=0; i < 8; i++)
-      u.elt[i] = FuncTraits<FUNC>().postOp(fn, u.elt[i]);
-    return u.pack;
-  }
-};
-
-template<class FUNC>
-struct MULTI<FUNC, int32_t> {
-  static_assert(sizeof(PackType) == 2 * sizeof(int32_t),
-      "PackType must be twice the size of int.");
-  union converter {
-    PackType storage;
-    struct {
-      int32_t a, b;
-    };
-  };
-
-  __device__ PackType operator()(FUNC fn, const PackType x, const PackType y) const {
-    converter cx, cy, cr;
-    cx.storage = x;
-    cy.storage = y;
-
-    cr.a = fn(cx.a, cy.a);
-    cr.b = fn(cx.b, cy.b);
-
-    return cr.storage;
-  }
-  __device__ PackType preOp(FUNC fn, PackType x) const {
-    union {
-      PackType pack;
-      int32_t elt[2];
-    } u;
-    u.pack = x;
-    u.elt[0] = FuncTraits<FUNC>().preOp(fn, u.elt[0]);
-    u.elt[1] = FuncTraits<FUNC>().preOp(fn, u.elt[1]);
-    return u.pack;
-  }
-  __device__ PackType postOp(FUNC fn, PackType x) const {
-    union {
-      PackType pack;
-      int32_t elt[2];
-    } u;
-    u.pack = x;
-    u.elt[0] = FuncTraits<FUNC>().postOp(fn, u.elt[0]);
-    u.elt[1] = FuncTraits<FUNC>().postOp(fn, u.elt[1]);
-    return u.pack;
-  }
-};
-
-template<class FUNC>
-struct MULTI<FUNC, uint32_t> {
-  static_assert(sizeof(PackType) == 2 * sizeof(uint32_t),
-      "PackType must be twice the size of int.");
-  union converter {
-    PackType storage;
-    struct {
-      uint32_t a, b;
-    };
-  };
-
-  __device__ PackType operator()(FUNC fn, const PackType x, const PackType y) const {
-    converter cx, cy, cr;
-    cx.storage = x;
-    cy.storage = y;
-
-    cr.a = fn(cx.a, cy.a);
-    cr.b = fn(cx.b, cy.b);
-
-    return cr.storage;
-  }
-  __device__ PackType preOp(FUNC fn, PackType x) const {
-    union {
-      PackType pack;
-      uint32_t elt[2];
-    } u;
-    u.pack = x;
-    u.elt[0] = FuncTraits<FUNC>().preOp(fn, u.elt[0]);
-    u.elt[1] = FuncTraits<FUNC>().preOp(fn, u.elt[1]);
-    return u.pack;
-  }
-  __device__ PackType postOp(FUNC fn, PackType x) const {
-    union {
-      PackType pack;
-      uint32_t elt[2];
-    } u;
-    u.pack = x;
-    u.elt[0] = FuncTraits<FUNC>().postOp(fn, u.elt[0]);
-    u.elt[1] = FuncTraits<FUNC>().postOp(fn, u.elt[1]);
-    return u.pack;
-  }
-};
-
-template<class FUNC>
-struct MULTI<FUNC, half> {
-  static_assert(sizeof(PackType) == 4 * sizeof(half),
-      "PackType must be four times the size of half.");
-
-  union Converter {
-    PackType pack;
-    half2 h2[2];
-  };
-  __device__ PackType operator()(FUNC fn, const PackType x, const PackType y) const {
-    Converter cx, cy, cr;
-    cx.pack = x;
-    cy.pack = y;
-    cr.h2[0] = fn(cx.h2[0], cy.h2[0]);
-    cr.h2[1] = fn(cx.h2[1], cy.h2[1]);
-    return cr.pack;
-  }
-  __device__ PackType preOp(FUNC fn, PackType x) const {
-    Converter c;
-    c.pack = x;
-    c.h2[0] = FuncTraits<FUNC>().preOp(fn, c.h2[0]);
-    c.h2[1] = FuncTraits<FUNC>().preOp(fn, c.h2[1]);
-    return c.pack;
-  }
-  __device__ PackType postOp(FUNC fn, PackType x) const {
-    Converter c;
-    c.pack = x;
-    c.h2[0] = FuncTraits<FUNC>().postOp(fn, c.h2[0]);
-    c.h2[1] = FuncTraits<FUNC>().postOp(fn, c.h2[1]);
-    return c.pack;
-  }
-};
-
-template<class FUNC>
-struct MULTI<FUNC, __ppu_bfloat16> {
-  static_assert(sizeof(PackType) == 4 * sizeof(__ppu_bfloat16),
-      "PackType must be four times the size of __ppu_bfloat16.");
-
-  union Converter {
-    PackType pack;
-    __ppu_bfloat162 h2[2];
-  };
-  __device__ PackType operator()(FUNC fn, const PackType x, const PackType y) const {
-    Converter cx, cy, cr;
-    cx.pack = x;
-    cy.pack = y;
-    cr.h2[0] = fn(cx.h2[0], cy.h2[0]);
-    cr.h2[1] = fn(cx.h2[1], cy.h2[1]);
-    return cr.pack;
-  }
-  __device__ PackType preOp(FUNC fn, PackType x) const {
-    Converter c;
-    c.pack = x;
-    c.h2[0] = FuncTraits<FUNC>().preOp(fn, c.h2[0]);
-    c.h2[1] = FuncTraits<FUNC>().preOp(fn, c.h2[1]);
-    return c.pack;
-  }
-  __device__ PackType postOp(FUNC fn, PackType x) const {
-    Converter c;
-    c.pack = x;
-    c.h2[0] = FuncTraits<FUNC>().postOp(fn, c.h2[0]);
-    c.h2[1] = FuncTraits<FUNC>().postOp(fn, c.h2[1]);
-    return c.pack;
-  }
-};
-
-template<class FUNC>
-struct MULTI<FUNC, __hg_fp8_e4m3> {
-#if (defined __HGGC_ARCH__) && (__HGGC_ARCH__ >= 150)
-  static_assert(sizeof(PackType) == 4 * sizeof(__hg_fp8x2_e4m3),
-    "PackType must be four times the size of __hg_fp8x2_e4m3.");
-
-  union Converter {
-    PackType pack;
-    __hg_fp8x2_e4m3 f2[4];
-  };
-  __device__ PackType operator()(FUNC fn, const PackType x, const PackType y) const {
-    Converter cx, cy, cr;
-    cx.pack = x;
-    cy.pack = y;
-    for (int i = 0; i < 4; i++) {
-      cr.f2[i] = fn(cx.f2[i], cy.f2[i]);
-    }
-    return cr.pack;
-  }
-  __device__ PackType preOp(FUNC fn, PackType x) const {
-    Converter c;
-    c.pack = x;
-    for (int i = 0; i < 4; i++) {
-      c.f2[i] = FuncTraits<FUNC>().preOp(fn, c.f2[i]);
-    }
-    return c.pack;
-  }
-  __device__ PackType postOp(FUNC fn, PackType x) const {
-    Converter c;
-    c.pack = x;
-    for (int i = 0; i < 4; i++) {
-      c.f2[i] = FuncTraits<FUNC>().postOp(fn, c.f2[i]);
-    }
-    return c.pack;
-  }
+    { // minSrcs[0] cannot be nullptr, so it is always processed.
+      RedFn preFn(0 < PreOpSrcs ? preOpArgs[0] : 0);
+      #pragma unroll Unroll
+      for (int u=0; u < Unroll; u++) {
+        // Volatile loads, in case credits are polled for with volatile rather
+        // than acquire.
+#ifndef LOAD_BYPASS
+        acc[u] = ld_volatile_global<BytePerPack>(minSrcs[0]);
 #else
-  __device__ PackType operator()(FUNC fn, const PackType x, const PackType y) const {
-    return 0;
-  }
-  __device__ PackType preOp(FUNC fn, PackType x) const {
-    return 0;
-  }
-  __device__ PackType postOp(FUNC fn, PackType x) const {
-    return 0;
-  }
+        acc[u] = BytePack<BytePerPack>{};
 #endif
-};
+        if (0 < PreOpSrcs) acc[u] = applyPreOp(preFn, acc[u]);
+        minSrcs[0] += WARP_SIZE*BytePerPack;
+      }
+    }
 
-template<class FUNC>
-struct MULTI<FUNC, __hg_fp8_e5m2> {
-#if (defined __HGGC_ARCH__) && (__HGGC_ARCH__ >= 150)
-  static_assert(sizeof(PackType) == 4 * sizeof(__hg_fp8x2_e5m2),
-    "PackType must be four times the size of __hg_fp8x2_e5m2.");
-
-  union Converter {
-    PackType pack;
-    __hg_fp8x2_e5m2 f2[4];
-  };
-  __device__ PackType operator()(FUNC fn, const PackType x, const PackType y) const {
-    Converter cx, cy, cr;
-    cx.pack = x;
-    cy.pack = y;
-    for (int i = 0; i < 4; i++) {
-      cr.f2[i] = fn(cx.f2[i], cy.f2[i]);
-    }
-    return cr.pack;
-  }
-  __device__ PackType preOp(FUNC fn, PackType x) const {
-    Converter c;
-    c.pack = x;
-    for (int i = 0; i < 4; i++) {
-      c.f2[i] = FuncTraits<FUNC>().preOp(fn, c.f2[i]);
-    }
-    return c.pack;
-  }
-  __device__ PackType postOp(FUNC fn, PackType x) const {
-    Converter c;
-    c.pack = x;
-    for (int i = 0; i < 4; i++) {
-      c.f2[i] = FuncTraits<FUNC>().postOp(fn, c.f2[i]);
-    }
-    return c.pack;
-  }
+    #pragma unroll (MinSrcs - 1 + !(MinSrcs - 1))
+    for (int s=1; s < MinSrcs; s++) {
+      BytePack<BytePerPack> tmp[Unroll];
+      RedFn preFn(s < PreOpSrcs ? preOpArgs[s] : 0);
+      #pragma unroll Unroll
+      for (int u=0; u < Unroll; u++) {
+#ifndef LOAD_BYPASS
+        tmp[u] = ld_volatile_global<BytePerPack>(minSrcs[s]);
 #else
-  __device__ PackType operator()(FUNC fn, const PackType x, const PackType y) const {
-    return 0;
-  }
-  __device__ PackType preOp(FUNC fn, PackType x) const {
-    return 0;
-  }
-  __device__ PackType postOp(FUNC fn, PackType x) const {
-    return 0;
-  }
+        tmp[u] = BytePack<BytePerPack>{};
 #endif
+        minSrcs[s] += WARP_SIZE*BytePerPack;
+      }
+      #pragma unroll Unroll
+      for (int u=0; u < Unroll; u++) {
+        if (s < PreOpSrcs) tmp[u] = applyPreOp(preFn, tmp[u]);
+        acc[u] = applyReduce(redFn, acc[u], tmp[u]);
+      }
+    }
+
+    for (int s=MinSrcs; (MinSrcs < MaxSrcs) && (s < MaxSrcs) && (s < nSrcs); s++) {
+      uintptr_t src = cvta_to_global(srcPtrFn(s)) + threadBytesBehind;
+      BytePack<BytePerPack> tmp[Unroll];
+      RedFn preFn(s < PreOpSrcs ? preOpArgs[s] : 0);
+      #pragma unroll Unroll
+      for (int u=0; u < Unroll; u++) {
+#ifndef LOAD_BYPASS
+        tmp[u] = ld_volatile_global<BytePerPack>(src);
+#else
+        tmp[u] = BytePack<BytePerPack>{};
+#endif
+        src += WARP_SIZE*BytePerPack;
+      }
+      #pragma unroll Unroll
+      for (int u=0; u < Unroll; u++) {
+        if (s < PreOpSrcs) tmp[u] = applyPreOp(preFn, tmp[u]);
+        acc[u] = applyReduce(redFn, acc[u], tmp[u]);
+      }
+    }
+
+    if (postOp) {
+      #pragma unroll Unroll
+      for (int u=0; u < Unroll; u++)
+        acc[u] = applyPostOp(redFn, acc[u]);
+    }
+
+    #pragma unroll (MinDsts + !MinDsts)
+    for (int d=0; d < MinDsts; d++) {
+      #pragma unroll Unroll
+      for (int u=0; u < Unroll; u++) {
+#ifndef STORE_BYPASS
+        st_volatile_global<BytePerPack>(minDsts[d], acc[u]);
+#endif
+        minDsts[d] += WARP_SIZE*BytePerPack;
+      }
+    }
+    for (int d=MinDsts; (MinDsts < MaxDsts) && (d < MaxDsts) && (d < nDsts); d++) {
+      uintptr_t dst = cvta_to_global(dstPtrFn(d)) + threadBytesBehind;
+      #pragma unroll Unroll
+      for (int u=0; u < Unroll; u++) {
+#ifndef STORE_BYPASS
+        st_volatile_global<BytePerPack>(dst, acc[u]);
+#endif
+        dst += WARP_SIZE*BytePerPack;
+      }
+    }
+
+    nWarps = nThreads/WARP_SIZE;
+    #pragma unroll
+    for (int s=0; s < MinSrcs; s++) minSrcs[s] += (nWarps-1)*BytePerHunk;
+    #pragma unroll
+    for (int d=0; d < MinDsts; d++) minDsts[d] += (nWarps-1)*BytePerHunk;
+    threadBytesBehind += nWarps*BytePerHunk;
+    threadBytesAhead -= nWarps*BytePerHunk;
+    nHunksAhead -= nWarps;
+  }
+
+  nWarps = nThreads/WARP_SIZE;
+  warp = thread/WARP_SIZE;
+  lane = thread%WARP_SIZE;
+  if (Unroll==1 && nHunksAhead > 0) nHunksAhead -= nWarps;
+  warp = -nHunksAhead;
+  thread = warp*WARP_SIZE + lane;
+}
+
+template<int Unroll, typename RedFn, typename T,
+         int MultimemSrcs, int MinSrcs, int MaxSrcs,
+         int MultimemDsts, int MinDsts, int MaxDsts,
+         int PreOpSrcs, typename IntBytes, typename SrcPtrFn, typename DstPtrFn>
+__device__ __forceinline__ void reduceCopy(
+    int thread, int nThreads, uint64_t redArg, uint64_t *preOpArgs, bool postOp,
+    int nSrcs, SrcPtrFn const &srcPtrFn, int nDsts, DstPtrFn const &dstPtrFn,
+    IntBytes nElts
+  ) {
+  static_assert(MultimemSrcs <= MinSrcs && MultimemDsts <= MinDsts,
+                "Multimem pointers cannot exceed respective Min values.");
+  static_assert(MultimemSrcs == 0 && MultimemDsts == 0,
+                "PPU has no multimem.* instruction; multimem reduce/copy is not implemented.");
+
+  constexpr int BigPackSize = (MultimemSrcs == 0) ? 16 : LoadMultimem_BigPackSize<RedFn>::BigPackSize;
+
+  if (MaxDsts==0) return;
+  if (MinDsts==0 && nDsts==0) return;
+
+  IntBytes nBytesBehind = 0;
+  IntBytes nBytesAhead = nElts*sizeof(T);
+
+  #if __cpp_if_constexpr
+  if constexpr (BigPackSize > sizeof(T)) {
+  #else
+  if (BigPackSize > sizeof(T)) {
+  #endif
+    // Take the wide path only if every pointer this warp holds is BigPackSize
+    // aligned.
+    int lane = thread%WARP_SIZE;
+    bool aligned = true;
+    if (lane < nSrcs) aligned &= 0 == cvta_to_global(srcPtrFn(lane))%(BigPackSize + !BigPackSize);
+    if (lane < nDsts) aligned &= 0 == cvta_to_global(dstPtrFn(lane))%(BigPackSize + !BigPackSize);
+    aligned = __all_sync(~0u, aligned);
+    if (aligned) {
+      reduceCopyPacks<RedFn, T, Unroll, BigPackSize,
+        MultimemSrcs, MinSrcs, MaxSrcs, MultimemDsts, MinDsts, MaxDsts, PreOpSrcs>
+        (nThreads, /*&*/thread, redArg, preOpArgs, postOp,
+         nSrcs, srcPtrFn, nDsts, dstPtrFn, /*&*/nBytesBehind, /*&*/nBytesAhead);
+      if (nBytesAhead == 0) return;
+
+      reduceCopyPacks<RedFn, T, /*Unroll=*/1, BigPackSize,
+        MultimemSrcs, MinSrcs, MaxSrcs, MultimemDsts, MinDsts, MaxDsts, PreOpSrcs>
+        (nThreads, /*&*/thread, redArg, preOpArgs, postOp,
+         nSrcs, srcPtrFn, nDsts, dstPtrFn, /*&*/nBytesBehind, /*&*/nBytesAhead);
+      if (nBytesAhead == 0) return;
+    }
+  }
+
+  reduceCopyPacks<RedFn, T, Unroll*(16/sizeof(T))/2, /*BytePerPack=*/sizeof(T),
+    MultimemSrcs, MinSrcs, MaxSrcs, MultimemDsts, MinDsts, MaxDsts, PreOpSrcs>
+    (nThreads, /*&*/thread, redArg, preOpArgs, postOp,
+     nSrcs, srcPtrFn, nDsts, dstPtrFn, /*&*/nBytesBehind, /*&*/nBytesAhead);
+  if (nBytesAhead == 0) return;
+
+  reduceCopyPacks<RedFn, T, /*Unroll=*/1, /*BytePerPack=*/sizeof(T),
+    MultimemSrcs, MinSrcs, MaxSrcs, MultimemDsts, MinDsts, MaxDsts, PreOpSrcs>
+    (nThreads, /*&*/thread, redArg, preOpArgs, postOp,
+     nSrcs, srcPtrFn, nDsts, dstPtrFn, /*&*/nBytesBehind, /*&*/nBytesAhead);
+}
+
+struct ReduceCopyPtrArray {
+  void **ptrs;
+  __device__ __forceinline__ ReduceCopyPtrArray(void **ptrs): ptrs(ptrs) {}
+  __device__ __forceinline__ void* operator()(int i) const { return ptrs[i]; }
 };
 
-template<class FUNC>
-struct MULTI<FUNC, float> {
-  static_assert(sizeof(PackType) == 2 * sizeof(float),
-      "PackType must be twice the size of float.");
-  union converter {
-    PackType storage;
-    struct {
-      float a, b;
-    };
-  };
-
-  __device__ PackType operator()(FUNC fn, const PackType x, const PackType y) const {
-    converter cx, cy, cr;
-    cx.storage = x;
-    cy.storage = y;
-
-    cr.a = fn(cx.a, cy.a);
-    cr.b = fn(cx.b, cy.b);
-
-    return cr.storage;
-  }
-  __device__ PackType preOp(FUNC fn, PackType x) const {
-    union {
-      PackType pack;
-      float elt[2];
-    } u;
-    u.pack = x;
-    u.elt[0] = FuncTraits<FUNC>().preOp(fn, u.elt[0]);
-    u.elt[1] = FuncTraits<FUNC>().preOp(fn, u.elt[1]);
-    return u.pack;
-  }
-  __device__ PackType postOp(FUNC fn, PackType x) const {
-    union {
-      PackType pack;
-      float elt[2];
-    } u;
-    u.pack = x;
-    u.elt[0] = FuncTraits<FUNC>().postOp(fn, u.elt[0]);
-    u.elt[1] = FuncTraits<FUNC>().postOp(fn, u.elt[1]);
-    return u.pack;
-  }
-};
-
-template<class FUNC>
-struct MULTI<FUNC, double> {
-  static_assert(sizeof(PackType) == sizeof(double),
-      "PackType must be the same size as double.");
-  __device__ PackType operator()(FUNC fn, const PackType x, const PackType y) const {
-    double rv = fn(__longlong_as_double(x), __longlong_as_double(y));
-    return __double_as_longlong(rv);
-  }
-  __device__ PackType preOp(FUNC fn, PackType x) const {
-    union {
-      PackType pack;
-      double elt;
-    } u;
-    u.pack = x;
-    u.elt = FuncTraits<FUNC>().preOp(fn, u.elt);
-    return u.pack;
-  }
-  __device__ PackType postOp(FUNC fn, PackType x) const {
-    union {
-      PackType pack;
-      double elt;
-    } u;
-    u.pack = x;
-    u.elt = FuncTraits<FUNC>().postOp(fn, u.elt);
-    return u.pack;
-  }
-};
-
-template<class FUNC>
-struct MULTI<FUNC, uint64_t> {
-  static_assert(sizeof(PackType) == sizeof(uint64_t),
-      "PackType must be the same size as uint64_t.");
-  __device__ PackType operator()(FUNC fn, const PackType x, const PackType y) const {
-    uint64_t rv = fn(x, y);
-    return rv;
-  }
-  __device__ PackType preOp(FUNC fn, PackType x) const {
-    union {
-      PackType pack;
-      uint64_t elt;
-    } u;
-    u.pack = x;
-    u.elt = FuncTraits<FUNC>().preOp(fn, u.elt);
-    return u.pack;
-  }
-  __device__ PackType postOp(FUNC fn, PackType x) const {
-    union {
-      PackType pack;
-      uint64_t elt;
-    } u;
-    u.pack = x;
-    u.elt = FuncTraits<FUNC>().postOp(fn, u.elt);
-    return u.pack;
-  }
-};
-
-template<class FUNC>
-struct MULTI<FUNC, int64_t> {
-  static_assert(sizeof(PackType) == sizeof(int64_t),
-      "PackType must be the same size as int64_t.");
-  __device__ PackType operator()(FUNC fn, const PackType x, const PackType y) const {
-    int64_t rv = fn((int64_t)x, (int64_t)y);
-    return rv;
-  }
-  __device__ PackType preOp(FUNC fn, PackType x) const {
-    union {
-      PackType pack;
-      int64_t elt;
-    } u;
-    u.pack = x;
-    u.elt = FuncTraits<FUNC>().preOp(fn, u.elt);
-    return u.pack;
-  }
-  __device__ PackType postOp(FUNC fn, PackType x) const {
-    union {
-      PackType pack;
-      int64_t elt;
-    } u;
-    u.pack = x;
-    u.elt = FuncTraits<FUNC>().postOp(fn, u.elt);
-    return u.pack;
-  }
-};
+template<int Unroll, typename RedFn, typename T,
+         int MultimemSrcs, int MinSrcs, int MaxSrcs,
+         int MultimemDsts, int MinDsts, int MaxDsts,
+         int PreOpSrcs, typename IntBytes>
+__device__ __forceinline__ void reduceCopy(
+    int thread, int nThreads, uint64_t redArg, uint64_t *preOpArgs, bool postOp,
+    int nSrcs, void **srcPtrs, int nDsts, void **dstPtrs, IntBytes nElts
+  ) {
+  reduceCopy<Unroll, RedFn, T, MultimemSrcs, MinSrcs, MaxSrcs, MultimemDsts, MinDsts, MaxDsts, PreOpSrcs>
+    (thread, nThreads, redArg, preOpArgs, postOp,
+     nSrcs, ReduceCopyPtrArray(srcPtrs), nDsts, ReduceCopyPtrArray(dstPtrs), nElts);
+}
 
 template<typename T> inline __device__
 T vFetch(const volatile T* ptr) {
@@ -703,34 +456,18 @@ union Pack128 {
 #define PACKELEMS (sizeof(Pack128) / sizeof(T))
 
 template<class FUNC, typename T>
-struct MULTI128 {
-  __device__ void operator()(FUNC fn, Pack128& x, Pack128 const& y) const {
-    x.l2.x = MULTI<FUNC, T>()(fn, x.l2.x, y.l2.x);
-    x.l2.y = MULTI<FUNC, T>()(fn, x.l2.y, y.l2.y);
-  }
-  __device__ void preOp(FUNC fn, Pack128 &x) const {
-    x.l2.x = MULTI<FUNC, T>().preOp(fn, x.l2.x);
-    x.l2.y = MULTI<FUNC, T>().preOp(fn, x.l2.y);
-  }
-  __device__ void postOp(FUNC fn, Pack128 &x) const {
-    x.l2.x = MULTI<FUNC, T>().postOp(fn, x.l2.x);
-    x.l2.y = MULTI<FUNC, T>().postOp(fn, x.l2.y);
-   }
-};
-
-template<class FUNC, typename T>
 struct BULK_MULTI128 {
   __device__ void operator()(FUNC fn, Pack128& x, Pack128& y) const {
-    x.l2.x = MULTI<FUNC, T>()(fn, x.l2.x, y.l2.x);
-    x.l2.y = MULTI<FUNC, T>()(fn, x.l2.y, y.l2.y);
+    x.l2.x = applyReduce(fn, x.l2.x, y.l2.x);
+    x.l2.y = applyReduce(fn, x.l2.y, y.l2.y);
   }
   __device__ void preOp(FUNC fn, Pack128 &x) const {
-    x.l2.x = MULTI<FUNC, T>().preOp(fn, x.l2.x);
-    x.l2.y = MULTI<FUNC, T>().preOp(fn, x.l2.y);
+    x.l2.x = applyPreOp(fn, x.l2.x);
+    x.l2.y = applyPreOp(fn, x.l2.y);
   }
   __device__ void postOp(FUNC fn, Pack128 &x) const {
-    x.l2.x = MULTI<FUNC, T>().postOp(fn, x.l2.x);
-    x.l2.y = MULTI<FUNC, T>().postOp(fn, x.l2.y);
+    x.l2.x = applyPostOp(fn, x.l2.x);
+    x.l2.y = applyPostOp(fn, x.l2.y);
    }
 };
 
@@ -739,21 +476,21 @@ struct BULK_MULTI128<FUNC, int64_t> {
   __device__ void operator()(FUNC fn, Pack128& x, Pack128& y) const {
     x.i4 = __ppu_swizzle_bulk_b32x4(x.i4);
     y.i4 = __ppu_swizzle_bulk_b32x4(y.i4);
-    x.l2.x = MULTI<FUNC, int64_t>()(fn, x.l2.x, y.l2.x);
-    x.l2.y = MULTI<FUNC, int64_t>()(fn, x.l2.y, y.l2.y);
+    x.l2.x = applyReduce(fn, x.l2.x, y.l2.x);
+    x.l2.y = applyReduce(fn, x.l2.y, y.l2.y);
     x.i4 = __ppu_swizzle_bulk_b32x4(x.i4);
     y.i4 = __ppu_swizzle_bulk_b32x4(y.i4);
   }
   __device__ void preOp(FUNC fn, Pack128 &x) const {
     x.i4 = __ppu_swizzle_bulk_b32x4(x.i4);
-    x.l2.x = MULTI<FUNC, int64_t>().preOp(fn, x.l2.x);
-    x.l2.y = MULTI<FUNC, int64_t>().preOp(fn, x.l2.y);
+    x.l2.x = applyPreOp(fn, x.l2.x);
+    x.l2.y = applyPreOp(fn, x.l2.y);
     x.i4 = __ppu_swizzle_bulk_b32x4(x.i4);
   }
   __device__ void postOp(FUNC fn, Pack128 &x) const {
     x.i4 = __ppu_swizzle_bulk_b32x4(x.i4);
-    x.l2.x = MULTI<FUNC, int64_t>().postOp(fn, x.l2.x);
-    x.l2.y = MULTI<FUNC, int64_t>().postOp(fn, x.l2.y);
+    x.l2.x = applyPostOp(fn, x.l2.x);
+    x.l2.y = applyPostOp(fn, x.l2.y);
     x.i4 = __ppu_swizzle_bulk_b32x4(x.i4);
    }
 };
@@ -763,21 +500,21 @@ struct BULK_MULTI128<FUNC, uint64_t> {
   __device__ void operator()(FUNC fn, Pack128& x, Pack128& y) const {
     x.i4 = __ppu_swizzle_bulk_b32x4(x.i4);
     y.i4 = __ppu_swizzle_bulk_b32x4(y.i4);
-    x.l2.x = MULTI<FUNC, uint64_t>()(fn, x.l2.x, y.l2.x);
-    x.l2.y = MULTI<FUNC, uint64_t>()(fn, x.l2.y, y.l2.y);
+    x.l2.x = applyReduce(fn, x.l2.x, y.l2.x);
+    x.l2.y = applyReduce(fn, x.l2.y, y.l2.y);
     x.i4 = __ppu_swizzle_bulk_b32x4(x.i4);
     y.i4 = __ppu_swizzle_bulk_b32x4(y.i4);
   }
   __device__ void preOp(FUNC fn, Pack128 &x) const {
     x.i4 = __ppu_swizzle_bulk_b32x4(x.i4);
-    x.l2.x = MULTI<FUNC, uint64_t>().preOp(fn, x.l2.x);
-    x.l2.y = MULTI<FUNC, uint64_t>().preOp(fn, x.l2.y);
+    x.l2.x = applyPreOp(fn, x.l2.x);
+    x.l2.y = applyPreOp(fn, x.l2.y);
     x.i4 = __ppu_swizzle_bulk_b32x4(x.i4);
   }
   __device__ void postOp(FUNC fn, Pack128 &x) const {
     x.i4 = __ppu_swizzle_bulk_b32x4(x.i4);
-    x.l2.x = MULTI<FUNC, uint64_t>().postOp(fn, x.l2.x);
-    x.l2.y = MULTI<FUNC, uint64_t>().postOp(fn, x.l2.y);
+    x.l2.x = applyPostOp(fn, x.l2.x);
+    x.l2.y = applyPostOp(fn, x.l2.y);
     x.i4 = __ppu_swizzle_bulk_b32x4(x.i4);
    }
 };
@@ -787,21 +524,21 @@ struct BULK_MULTI128<FUNC, double> {
   __device__ void operator()(FUNC fn, Pack128& x, Pack128& y) const {
     x.i4 = __ppu_swizzle_bulk_b32x4(x.i4);
     y.i4 = __ppu_swizzle_bulk_b32x4(y.i4);
-    x.l2.x = MULTI<FUNC, double>()(fn, x.l2.x, y.l2.x);
-    x.l2.y = MULTI<FUNC, double>()(fn, x.l2.y, y.l2.y);
+    x.l2.x = applyReduce(fn, x.l2.x, y.l2.x);
+    x.l2.y = applyReduce(fn, x.l2.y, y.l2.y);
     x.i4 = __ppu_swizzle_bulk_b32x4(x.i4);
     y.i4 = __ppu_swizzle_bulk_b32x4(y.i4);
   }
   __device__ void preOp(FUNC fn, Pack128 &x) const {
     x.i4 = __ppu_swizzle_bulk_b32x4(x.i4);
-    x.l2.x = MULTI<FUNC, double>().preOp(fn, x.l2.x);
-    x.l2.y = MULTI<FUNC, double>().preOp(fn, x.l2.y);
+    x.l2.x = applyPreOp(fn, x.l2.x);
+    x.l2.y = applyPreOp(fn, x.l2.y);
     x.i4 = __ppu_swizzle_bulk_b32x4(x.i4);
   }
   __device__ void postOp(FUNC fn, Pack128 &x) const {
     x.i4 = __ppu_swizzle_bulk_b32x4(x.i4);
-    x.l2.x = MULTI<FUNC, double>().postOp(fn, x.l2.x);
-    x.l2.y = MULTI<FUNC, double>().postOp(fn, x.l2.y);
+    x.l2.x = applyPostOp(fn, x.l2.x);
+    x.l2.y = applyPostOp(fn, x.l2.y);
     x.i4 = __ppu_swizzle_bulk_b32x4(x.i4);
    }
 };
@@ -836,27 +573,27 @@ __device__ __forceinline__ void ReduceCopyMulti(const int w, const int nw, const
     // Load and reduce
     for (int u = 0; u < UNROLL; ++u) vals[u] = vFetch(srcs[0]+u*WARP_SIZE);
     if (preOpSrc0) {
-      for (int u = 0; u < UNROLL; ++u) vals[u] = FuncTraits<FUNC>().preOp(fn, vals[u]);
+      for (int u = 0; u < UNROLL; ++u) vals[u] = applyPreOp(fn, vals[u]);
     }
 
     #pragma unroll
     for (int i=1; i<MINSRCS; i++) {
       T vals2[UNROLL];
       for (int u = 0; u < UNROLL; ++u) vals2[u] = vFetch(srcs[i]+u*WARP_SIZE);
-      for (int u = 0; u < UNROLL; ++u) vals[u] = fn(vals[u], vals2[u]);
+      for (int u = 0; u < UNROLL; ++u) vals[u] = applyReduce(fn, vals[u], vals2[u]);
     }
     #pragma unroll
     for (int i=MINSRCS; i<MAXSRCS; i++) {
       if (i<nsrcs) {
         T vals2[UNROLL];
         for (int u = 0; u < UNROLL; ++u) vals2[u] = vFetch(srcs[i]+u*WARP_SIZE);
-        for (int u = 0; u < UNROLL; ++u) vals[u] = fn(vals[u], vals2[u]);
+        for (int u = 0; u < UNROLL; ++u) vals[u] = applyReduce(fn, vals[u], vals2[u]);
       }
     }
 
     if (postOp) {
       #pragma unroll
-      for (int u = 0; u < UNROLL; ++u) vals[u] = FuncTraits<FUNC>().postOp(fn, vals[u]);
+      for (int u = 0; u < UNROLL; ++u) vals[u] = applyPostOp(fn, vals[u]);
     }
 
     // Store
@@ -876,123 +613,8 @@ __device__ __forceinline__ void ReduceCopyMulti(const int w, const int nw, const
   }
 }
 
-template<class FUNC, typename T, int UNROLL, int MINSRCS, int MAXSRCS, int MINDSTS, int MAXDSTS>
-__device__ __forceinline__ void ReduceCopy128bMulti(const int w, const int nw, const int t,
-    FUNC fn, bool preOpSrc0, bool postOp, int nsrcs, const T** s, int ndsts, T** d, const int elemOffset, const int Npack) {
-  const int inc = nw * UNROLL * WARP_SIZE;
-  int offset = w * UNROLL * WARP_SIZE + t;
-
-  const Pack128* srcs[MAXSRCS];
-  for (int i=0; i<MAXSRCS; i++) srcs[i] = ((const Pack128*)(s[i]+elemOffset))+offset;
-  Pack128* dsts[MAXDSTS];
-  for (int i=0; i<MAXDSTS; i++) dsts[i] = ((Pack128*)(d[i]+elemOffset))+offset;
-
-  while (offset < Npack) {
-    Pack128 vals[UNROLL];
-    // Load and reduce
-    for (int u = 0; u < UNROLL; ++u) Fetch128(vals[u], srcs[0]+u*WARP_SIZE);
-    if (preOpSrc0) {
-      for (int u = 0; u < UNROLL; ++u) MULTI128<FUNC, T>().preOp(fn, vals[u]);
-    }
-
-    #pragma unroll
-    for (int i=1; i<MINSRCS; i++) {
-      Pack128 vals2[UNROLL];
-      for (int u = 0; u < UNROLL; ++u) Fetch128(vals2[u], srcs[i]+u*WARP_SIZE);
-      for (int u = 0; u < UNROLL; ++u) MULTI128<FUNC, T>()(fn, vals[u], vals2[u]);
-    }
-    #pragma unroll
-    for (int i=MINSRCS; i<MAXSRCS; i++) {
-      if (i<nsrcs) {
-        Pack128 vals2[UNROLL];
-        for (int u = 0; u < UNROLL; ++u) Fetch128(vals2[u], srcs[i]+u*WARP_SIZE);
-        for (int u = 0; u < UNROLL; ++u) MULTI128<FUNC, T>()(fn, vals[u], vals2[u]);
-      }
-    }
-
-    if (postOp) {
-      #pragma unroll
-      for (int u = 0; u < UNROLL; ++u) MULTI128<FUNC, T>().postOp(fn, vals[u]);
-    }
-
-    // Store
-    #pragma unroll
-    for (int i = 0; i < MINDSTS; i++) {
-      for (int u = 0; u < UNROLL; ++u) Store128(dsts[i]+u*WARP_SIZE, vals[u]);
-    }
-    #pragma unroll
-    for (int i=MINDSTS; i<MAXDSTS; i++) {
-      if (i<ndsts) {
-        for (int u = 0; u < UNROLL; ++u) Store128(dsts[i]+u*WARP_SIZE, vals[u]);
-      }
-    }
-    for (int i=0; i<MAXSRCS; i++) srcs[i] += inc;
-    for (int i=0; i<MAXDSTS; i++) dsts[i] += inc;
-    offset += inc;
-  }
-}
-
 template <typename T>
 __device__ int ptrAlign128(T* ptr) { return (uint64_t)ptr % alignof(Pack128); }
-
-template<int UNROLL, class FUNC, typename T, int MINSRCS, int MAXSRCS, int MINDSTS, int MAXDSTS>
-__device__ __forceinline__ void ReduceOrCopyMulti(const int tid, const int nthreads,
-    FUNC fn, bool preOpSrc0, bool postOp, int nsrcs, const T** srcs, int ndsts, T** dsts,
-    int N) {
-  int Nrem = N;
-  if (Nrem <= 0) return;
-
-  int w = tid / WARP_SIZE;       // Warp number
-  int nw = nthreads / WARP_SIZE; // Number of warps
-  int t = tid % WARP_SIZE;       // Thread (inside the warp)
-
-  // Check that all is 16B aligned. If not don't use 16B load/stores.
-  int align = 0;
-  #pragma unroll
-  for (int i=0; i<MINSRCS; i++) align |= ptrAlign128(srcs[i]);
-  for (int i=MINSRCS; i<MAXSRCS && i<nsrcs; i++) align |= ptrAlign128(srcs[i]);
-  #pragma unroll
-  for (int i=0; i<MINDSTS; i++) align |= ptrAlign128(dsts[i]);
-  for (int i=MINDSTS; i<MAXDSTS && i<ndsts; i++) align |= ptrAlign128(dsts[i]);
-
-  int offset = 0;
-  if (align == 0) {
-    // fast path: use 128b loads/stores to do the bulk of the work,
-    // assuming the pointers we have are all 128-bit aligned.
-
-    // main loop
-    int Npack = (Nrem / (PACKELEMS*UNROLL*WARP_SIZE)) * (UNROLL*WARP_SIZE); // round down
-    int Nelem = Npack * PACKELEMS;
-
-    ReduceCopy128bMulti<FUNC, T, UNROLL, MINSRCS, MAXSRCS, MINDSTS, MAXDSTS>(w, nw, t, fn, preOpSrc0, postOp, nsrcs, srcs, ndsts, dsts, offset, Npack);
-
-    Nrem -= Nelem;
-    if (Nrem == 0) return;
-    offset += Nelem;
-
-    // slightly less optimized for section when we don't have full unrolling
-    Npack = Nrem / PACKELEMS;
-    Nelem = Npack * PACKELEMS;
-
-    ReduceCopy128bMulti<FUNC, T, 1, MINSRCS, MAXSRCS, MINDSTS, MAXDSTS>(w, nw, t, fn, preOpSrc0, postOp, nsrcs, srcs, ndsts, dsts, offset, Npack);
-
-    Nrem -= Nelem;
-    if (Nrem == 0) return;
-    offset += Nelem;
-  }
-
-  // unrolled, by-type (mostly for unaligned buffers)
-  int Nelem = (Nrem / (UNROLL*PACKELEMS/2*WARP_SIZE)) * (UNROLL*PACKELEMS/2*WARP_SIZE); // round down
-
-  ReduceCopyMulti<FUNC, T, UNROLL*PACKELEMS/2, MINSRCS, MAXSRCS, MINDSTS, MAXDSTS>(w, nw, t, fn, preOpSrc0, postOp, nsrcs, srcs, ndsts, dsts, offset, Nelem);
-
-  Nrem -= Nelem;
-  if (Nrem == 0) return;
-  offset += Nelem;
-
-  // no unroll, by type. Should finish what's remaining.
-  ReduceCopyMulti<FUNC, T, 1, MINSRCS, MAXSRCS, MINDSTS, MAXDSTS>(w, nw, t, fn, preOpSrc0, postOp, nsrcs, srcs, ndsts, dsts, offset, Nrem);
-}
 
 #define BULK_LOAD_CP_VOLATILE 0
 #define BULK_LOAD_CP_CA 1
@@ -1375,7 +997,7 @@ __device__ __forceinline__ void OneToOneCopyMulti(const int w, const int nw, con
       for (int u = 0; u < UNROLL; ++u) {
         if (i < npeers) {
           vals[i][u] = vFetch(srcs[i]+u*WARP_SIZE);
-          if (SRC) vals[i][u] = FuncTraits<FUNC>().preOp(fn, vals[i][u]);
+          if (SRC) vals[i][u] = applyPreOp(fn, vals[i][u]);
           vStore(dsts[i]+u*WARP_SIZE, vals[i][u]);
         }
       }
@@ -1514,7 +1136,10 @@ __device__ __forceinline__ void OneToOneCopy128bMulti(const int w, const int nw,
       for (int u = 0; u < UNROLL; ++u) {
         if (i < npeers) {
           Fetch128(vals[i][u], srcs[i]+u*WARP_SIZE);
-          if (SRC) MULTI128<FUNC, T>().preOp(fn, vals[i][u]);
+          if (SRC) {
+                      vals[i][u].l2.x = applyPreOp(fn, vals[i][u].l2.x);
+                      vals[i][u].l2.y = applyPreOp(fn, vals[i][u].l2.y);
+                    }
           Store128(dsts[i]+u*WARP_SIZE, vals[i][u]);
         }
       }
