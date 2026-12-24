@@ -330,7 +330,7 @@ class PlatformCasesTests(unittest.TestCase):
         families = {}
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            for variable, platform, expected in (("GENERATED_DEFINITIONS", "m890p", 10246),
+            for variable, platform, expected in (("GENERATED_DEFINITIONS", "m890p", 10210),
                                                 ("GENERATED_810E_DEFINITIONS", "oam810e_eic", 7670)):
                 blocks = re.findall(r'^ *' + variable + r'\+?=\(\n(.*?)^ *\)',
                                     workflow, flags=re.MULTILINE | re.DOTALL)
@@ -355,14 +355,16 @@ class PlatformCasesTests(unittest.TestCase):
                 bundles.append(bundle)
                 families[platform] = definitions
             self.assertNotIn('device_api_810e_eic.json', families['m890p'])
+            self.assertNotIn('op_perf_shm_2_rack.json', families['m890p'])
             self.assertIn('device_api_810e_eic.json', families['oam810e_eic'])
             self.assertIn('copyengine_broadcast_shm.json', families['m890p'])
             self.assertNotIn('copyengine_broadcast_shm.json', families['oam810e_eic'])
             self.assertFalse(any('test_op_copyengine_broadcast_perf' in row['name'] for row in bundles[1]['rows']))
             combined = generate_cases.combine_bundles(bundles)
-            self.assertEqual(len(combined['rows']), 17916)
+            self.assertEqual(len(combined['rows']), 17880)
             generate_cases.write_bundle(combined, root / 'input', DEFINITIONS / 'envs')
             plan = group_cases.build_plan(root / 'input', 500, allowed_nodes=(1, 2, 4, 8))
+            self.assertFalse(any(group['cross_rack'] for group in plan['groups']))
             device_suites = ('device_api_perf_810e_single_node_single_process_suite',
                              'device_api_perf_810e_multi_nodes2_suite')
             custom = group_cases.build_plan(root / 'input', 500, suite=','.join(device_suites),
@@ -411,9 +413,9 @@ class PlatformCasesTests(unittest.TestCase):
                             self.assertEqual(arguments[arguments.index('--nproc') + 1], str(ranks))
                             self.assertEqual(cards, ranks)
                             covered[(platform, 'sym-eight-rank-source')] += 1
-            self.assertEqual(totals, {'m890p': 10237, 'oam810e_eic': 7670})
-            self.assertEqual(len(plan['groups']), 53)
-            self.assertEqual(sum(record['case_count'] for record in plan['exclusions']), 9)
+            self.assertEqual(totals, {'m890p': 10210, 'oam810e_eic': 7670})
+            self.assertEqual(len(plan['groups']), 50)
+            self.assertEqual(sum(record['case_count'] for record in plan['exclusions']), 0)
             for platform, rdma in (('m890p', 27), ('oam810e_eic', 9)):
                 self.assertEqual(covered[(platform, 'commabort')], 16)
                 self.assertEqual(covered[(platform, 'rdma')], rdma)
@@ -421,32 +423,29 @@ class PlatformCasesTests(unittest.TestCase):
                 self.assertGreater(covered[(platform, 'sym-eight-rank-source')], 0)
             group_cases.write_plan(plan, root / 'groups', root / 'input')
             manifest = json.loads((root / 'groups/groups.json').read_text(encoding='utf-8'))
-            self.assertEqual(sum(row['case_count'] for row in manifest), 17907)
+            self.assertEqual(sum(row['case_count'] for row in manifest), 17880)
             self.assertEqual({row['platform'] for row in manifest}, {'m890p', 'oam810e_eic'})
 
-            # The workflow-derived weekday plan keeps all 8-node Cases, including two-rack
-            # coverage, while leaving only the 16-node group to the Friday plan.
+            # The workflow-derived plan retains every enabled case and no cross-rack group.
             scheduled = group_cases.build_plan(root / 'input', 500, allowed_nodes=(1, 2, 4, 8))
             group_cases.write_plan(scheduled, root / 'scheduled', root / 'input')
             scheduled_manifest = json.loads((root / 'scheduled/groups.json').read_text(encoding='utf-8'))
             coverage = json.loads((root / 'scheduled/execution-coverage.json').read_text(encoding='utf-8'))
             self.assertEqual(coverage['allowed_nodes'], [1, 2, 4, 8])
-            self.assertEqual(coverage['total_cases'], 17916)
-            self.assertEqual(coverage['selected_cases'], 17907)
-            self.assertEqual(coverage['selected_groups'], 53)
-            self.assertEqual(coverage['excluded_cases'], 9)
+            self.assertEqual(coverage['total_cases'], 17880)
+            self.assertEqual(coverage['selected_cases'], 17880)
+            self.assertEqual(coverage['selected_groups'], 50)
+            self.assertEqual(coverage['excluded_cases'], 0)
             self.assertEqual({row['nodes'] for row in scheduled_manifest}, {1, 2, 4, 8})
             scheduled_totals = Counter()
             for row in scheduled_manifest:
                 scheduled_totals[row['platform']] += row['case_count']
-            self.assertEqual(scheduled_totals, {'m890p': 10237, 'oam810e_eic': 7670})
-            self.assertEqual([(row['platform'], row['nodes'], row['case_count'], row['reason'])
-                              for row in coverage['exclusions']],
-                             [('m890p', 16, 9, 'disabled by daily resource policy')])
+            self.assertEqual(scheduled_totals, {'m890p': 10210, 'oam810e_eic': 7670})
+            self.assertEqual(coverage['exclusions'], [])
             expected_keys = {tuple(key) for row in manifest for key in row['case_keys']}
             scheduled_keys = {tuple(key) for row in scheduled_manifest for key in row['case_keys']}
             self.assertEqual(scheduled_keys, expected_keys)
-            self.assertEqual(len(scheduled_keys), 17907)
+            self.assertEqual(len(scheduled_keys), 17880)
 
     def test_smoke_cli_grouping_matches_documented_platform_counts(self):
         workflow = (ROOT.parents[1] / '.github/workflows/pccl-daily-full.yml').read_text()

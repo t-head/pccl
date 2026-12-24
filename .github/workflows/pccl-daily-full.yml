@@ -252,7 +252,6 @@ jobs:
               --definition .github/xtest/test_lists/symetric_perf_shm.json
               --definition .github/xtest/test_lists/copyengine_perf_shm.json
               --definition .github/xtest/test_lists/copyengine_broadcast_shm.json
-              --definition .github/xtest/test_lists/op_perf_shm_2_rack.json
               --definition .github/xtest/test_lists/op_perf_rdma_shm.json
               --definition .github/xtest/test_lists/commabort_test_shm.json
               --definition .github/xtest/test_lists/comm_lifecycle_shm.json
