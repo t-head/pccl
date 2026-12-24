@@ -14,13 +14,16 @@
 #include "alloc.h"
 #include "checks.h"
 #include "comm.h"
+#include "diagnostics_log.h"
+#include "diagnostics.h"
 #include "utils.h"
 #include "ras_internal.h"
 
 // Type of a notification from a local NCCL thread.
 typedef enum {
   RAS_ADD_RANKS = 0,
-  RAS_TERMINATE = 1
+  RAS_TERMINATE = 1,
+  RAS_RUN_DIAG = 2
 } rasNotificationType;
 
 // Used for communication from local NCCL threads to the RAS thread.
@@ -31,6 +34,9 @@ struct rasNotification {
       struct rasRankInit* ranks;
       int nranks;
     } addRanks;
+    struct {
+      struct rasDiagnosticsContext ctx;
+    } runDiag;
   };
 };
 static_assert(sizeof(struct rasNotification) <= PIPE_BUF, "The rasNotification structure is too large");
@@ -76,6 +82,8 @@ static void* rasThreadMain(void*);
 static void rasTerminate();
 
 NCCL_PARAM(RasTimeoutFactor, "RAS_TIMEOUT_FACTOR", 1);
+NCCL_PARAM(RasDiagnostics, "RUN_RAS_DIAGNOSTICS", 0);
+NCCL_PARAM(RasEnable, "RAS_ENABLE", 1);
 
 //////////////////////////////////////////////////
 // Functions invoked from regular NCCL threads. //
@@ -187,6 +195,33 @@ ncclResult_t ncclRasAddRanks(struct rasRankInit* ranks, int nranks) {
   return ncclSuccess;
 }
 
+// Requests the RAS thread to run RAS diagnostics for this communicator.
+ncclResult_t ncclRunRasDiagnostics(ncclComm_t comm) {
+  struct rasNotification msg;
+  ncclResult_t ret = ncclSuccess;
+
+  if (ncclParamRasEnable() != 1) {
+    DIAG_PRINT("PCCL DIAG INFO RAS diagnostics skipped: PCCL_RAS_ENABLE=0");
+    return ncclSuccess;
+  }
+
+  memset(&msg, '\0', sizeof(msg));
+  msg.type = RAS_RUN_DIAG;
+  ret = rasDiagnosticsContextInit(&msg.runDiag.ctx, comm);
+  if (ret == ncclSuccess) {
+    if (comm != nullptr && comm->rank == 0) DIAG_PRINT("PCCL DIAG === RAS Diagnostics ===");
+    ret = rasLocalNotify(&msg);
+  }
+  if (ret != ncclSuccess) {
+    if (comm != nullptr) {
+      INFO(NCCL_RAS, "RAS diagnostics trigger returned %d for comm 0x%lx", ret, comm->commHash);
+    } else {
+      INFO(NCCL_RAS, "RAS diagnostics trigger returned %d", ret);
+    }
+  }
+  return ret;
+}
+
 // Internal function running on regular NCCL threads -- asynchronously notifies the RAS thread.
 static ncclResult_t rasLocalNotify(const struct rasNotification* msg) {
   if (!rasInitialized)
@@ -225,6 +260,9 @@ static ncclResult_t rasLocalHandle(bool* terminate) {
   if (msg.type == RAS_ADD_RANKS) {
     (void)rasLocalHandleAddRanks(msg.addRanks.ranks, msg.addRanks.nranks);
     // Not great if the above fails, but it shouldn't be critical; better to keep going.
+  } else if (msg.type == RAS_RUN_DIAG) {
+    ncclResult_t ret = rasLocalHandleRunDiag(&msg.runDiag.ctx);
+    if (ret != ncclSuccess) INFO(NCCL_RAS, "RAS diagnostics returned %d", ret);
   } else if (msg.type == RAS_TERMINATE) {
     INFO(NCCL_RAS, "RAS handling local termination request");
     *terminate = true;

@@ -102,6 +102,9 @@ ncclResult_t rasDiagnosticsPathsCollectLocal(const struct rasDiagnosticsContext*
     return ncclInternalError;
   }
 
+  // Init diagnostics follow the topology AllGather. Monitor requests also filter by comm but request a dump.
+  const bool requireCommInitialized = !ctx->hasCommFilter || ctx->triggerLocalDump;
+
   // topo is read below, so the whole probe runs under ncclCommsMutex (see comment above).
   {
     std::lock_guard<std::recursive_mutex> lock(ncclCommsMutex);
@@ -127,7 +130,6 @@ ncclResult_t rasDiagnosticsPathsCollectLocal(const struct rasDiagnosticsContext*
       if (!__atomic_load_n(&comm->peerInfoValid, __ATOMIC_ACQUIRE)) continue;
       if (!rasDiagnosticsCommMatchesContext(ctx, comm)) continue;
 
-      // Even filtered requests can arrive before topology construction completes.
       ncclResult_t initState = __atomic_load_n(&comm->initState, __ATOMIC_ACQUIRE);
       if (initState != ncclSuccess && initState != ncclInProgress) continue;
 
@@ -139,7 +141,7 @@ ncclResult_t rasDiagnosticsPathsCollectLocal(const struct rasDiagnosticsContext*
       memcpy(record, &snapshot.rank, sizeof(snapshot.rank));
 
       paths = (struct rasDiagnosticsPathsData*)(record + sizeof(struct rasDiagnosticsRankHeader));
-      if (initState == ncclInProgress) {
+      if (initState == ncclInProgress && (requireCommInitialized || comm->topo == nullptr)) {
         memset(paths, 0, sizeof(*paths));
         paths->state = RAS_DIAG_PATHS_TOPOLOGY_NOT_READY;
       } else {
