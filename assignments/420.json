@@ -1,0 +1,23 @@
+{
+  "classification": {
+    "base_ref": "main",
+    "head_sha": "288bb78993b9760ecf338c553476bec6b777582a",
+    "input_fingerprint": "bd17a0770915f8bbba15fa775f27f26cb69ebff7ac0f063ea5d647cddf20fece",
+    "omitted_patches": [],
+    "pr_number": 420,
+    "proposal": {
+      "additional_modules": [],
+      "modules": [
+        "ras",
+        "kernel-plugin"
+      ],
+      "reason": "- ras: `src/ras/monitor.cc`, `src/ras/comm_state.cc`, and `src/misc/comm_dumper.cc` add `readExtKernelProgress` into StateMonitor/completion sampling, changing hang-detection and diagnostic completion semantics for external kernels.\n- kernel-plugin: `src/include/ext_kernel_plugin.h` and `plugins/kernel/pccl/ext_kernel.h` introduce `pcclExtKernelMonitor`/`pcclExtKernelProgress` plus optional `pcclExtKernelExecuteMonitored_v1`; `src/misc/ext_kernel.cc`, `src/enqueue.cc`, and `src/init.cc` wire symbol loading, monitored execution, and progress-buffer lifecycle, making this an independent plugin ABI/lifecycle change."
+    },
+    "run_number": 934
+  },
+  "pending_run_id": 51504222970,
+  "reviewers": {
+    "kernel-plugin": 335730053,
+    "ras": 262349997
+  }
+}
