@@ -480,6 +480,7 @@ ncclResult_t ncclIbRtrQp(ibv_qp* qp, uint32_t qpn, struct ncclIbConnectionMetada
       qpAttr.ah_attr.grh.dgid = remoteGid;
       qpAttr.ah_attr.grh.sgid_index = gidIndex;
       qpAttr.ah_attr.grh.hop_limit = 255;
+      qpAttr.ah_attr.grh.traffic_class = tc;
     }
   }
   qpAttr.ah_attr.sl = sl;

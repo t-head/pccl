@@ -17,6 +17,9 @@
 #include "param.h"
 
 #include <assert.h>
+#include <ctype.h>
+#include <errno.h>
+#include <limits.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -103,6 +106,58 @@ extern const char* ncclIbReqTypeStr[];
 
 // Maximal number of QPs a communicator can have for data transfers
 #define NCCL_IB_MAX_QPS 128
+
+static inline bool pcclIbParseGlobalTrafficClass(const char* line, uint8_t* trafficClass) {
+  static constexpr char prefix[] = "Global tclass=";
+  if (line == nullptr || trafficClass == nullptr ||
+      strncmp(line, prefix, sizeof(prefix) - 1) != 0) {
+    return false;
+  }
+  const char* valueBegin = line + sizeof(prefix) - 1;
+  char* valueEnd = nullptr;
+  errno = 0;
+  long parsedValue = strtol(valueBegin, &valueEnd, 10);
+  if (valueEnd == valueBegin || errno == ERANGE) return false;
+  while (*valueEnd != '\0' && isspace(static_cast<unsigned char>(*valueEnd))) ++valueEnd;
+  if (*valueEnd != '\0' || parsedValue < 0 || parsedValue > UINT8_MAX) return false;
+  *trafficClass = static_cast<uint8_t>(parsedValue);
+  return true;
+}
+
+static inline bool pcclIbQueryGlobalTrafficClass(const char* devName, uint8_t portNum,
+                                                 uint8_t* globalTc) {
+  if (devName == nullptr || devName[0] == '\0' || portNum == 0 || globalTc == nullptr) {
+    return false;
+  }
+  char path[PATH_MAX];
+  int len = snprintf(path, sizeof(path), "/sys/class/infiniband/%s/tc/%u/traffic_class",
+                     devName, static_cast<unsigned>(portNum));
+  if (len < 0 || static_cast<size_t>(len) >= sizeof(path)) return false;
+
+  FILE* file = fopen(path, "r");
+  if (file == nullptr) {
+    if (errno != ENOENT) {
+      WARN("NET/IB: Failed to open %s: %s", path, strerror(errno));
+    }
+    return false;
+  }
+
+  bool found = false;
+  uint8_t parsed = 0;
+  char line[256];
+  while (fgets(line, sizeof(line), file) != nullptr) {
+    if (pcclIbParseGlobalTrafficClass(line, &parsed)) {
+      found = true;
+      break;
+    }
+  }
+  if (!found && ferror(file)) {
+    WARN("NET/IB: Failed to read %s", path);
+  }
+  fclose(file);
+  if (found) *globalTc = parsed;
+  return found;
+}
 
 struct ncclIbRequest {
   struct ncclIbNetCommBase* base;
