@@ -1030,13 +1030,16 @@ ncclResult_t ncclTopoCompute(ncclTopoSystem* system, struct ncclTopoGraph* graph
   const char* str = pcclGetEnvWithDualPrefix("PCCL_GRAPH_FILE");
   if (str) {
     INFO(NCCL_ENV, "PCCL_GRAPH_FILE set by environment to %s", str);
+    ncclResult_t ret = ncclSuccess;
     struct ncclXml* xml;
-    NCCLCHECK(ncclCalloc(&xml, 1));
-    NCCLCHECK(ncclTopoGetXmlGraphFromFile(str, xml));
-    int nChannels;
-    NCCLCHECK(ncclTopoGetGraphFromXml(xml->nodes, system, graph, &nChannels));
+    int nChannels = 0;
+    NCCLCHECK(xmlAlloc(&xml, NCCL_GRAPH_XML_MAX_NODES));
+    NCCLCHECKGOTO(ncclTopoGetXmlGraphFromFile(str, xml), ret, end);
+    NCCLCHECKGOTO(ncclTopoGetGraphFromXml(xml->nodes, system, graph, &nChannels), ret, end);
     INFO(NCCL_GRAPH, "Search %d : %d channels loaded from XML graph", graph->id, nChannels);
+end:
     NCCLCHECK(ncclFree(xml));
+    NCCLCHECK(ret);
     if (graph->nChannels > 0) return ncclSuccess;
   }
 
@@ -1254,30 +1257,30 @@ end:
 }
 
 ncclResult_t ncclTopoDumpRings(int *rings, int nrings, int nranks) {
-  ncclResult_t res = ncclSuccess;
   const char *xmlRingFile = pcclGetEnvWithDualPrefix("PCCL_RING_DUMP_FILE");
-  struct ncclXml* xml = NULL;
   if (xmlRingFile) {
     INFO(NCCL_ENV, "PCCL_RING_DUMP_FILE set by environment to %s", xmlRingFile);
-    NCCLCHECK(ncclCalloc(&xml, 1));
-    struct ncclXmlNode* xmlRings = NULL;
-    NCCLCHECKGOTO(xmlAddNode(xml, NULL, "rings", &xmlRings), res, fail);
-    for (int i=0; i<nrings; i++) {
-      struct ncclXmlNode* xmlRing = NULL;
-      NCCLCHECKGOTO(xmlAddNode(xml, xmlRings, "channel", &xmlRing), res, fail);
-      NCCLCHECKGOTO(xmlSetAttrInt(xmlRing, "id", i), res, fail);
-      for (int j=0; j<nranks; j++) {
-        char key[255];
-        sprintf(key, "%d", j);
-        NCCLCHECKGOTO(xmlSetAttrInt(xmlRing, key, rings[i*nranks+j]), res, fail);
-      }
+    FILE* file = fopen(xmlRingFile, "w");
+    if (file == NULL) {
+      INFO(NCCL_GRAPH, "Could not open XML ring file %s", xmlRingFile);
+      return ncclSuccess;
     }
-    NCCLCHECKGOTO(ncclTopoDumpXmlToFile(xmlRingFile, xml), res, fail);
+    if (nrings == 0) {
+      fprintf(file, "<rings/>\n");
+    } else {
+      fprintf(file, "<rings>\n");
+      for (int i=0; i<nrings; i++) {
+        fprintf(file, "  <channel id=\"%d\"", i);
+        for (int j=0; j<nranks; j++) fprintf(file, " %d=\"%d\"", j, rings[i*nranks+j]);
+        fprintf(file, "/>\n");
+      }
+      fprintf(file, "</rings>\n");
+    }
+    int error = ferror(file);
+    if (fclose(file) != 0) error = 1;
+    if (error) INFO(NCCL_GRAPH, "Could not write XML ring file %s", xmlRingFile);
   }
-
-fail:
-  NCCLCHECK(ncclFree(xml));
-  return res;
+  return ncclSuccess;
 }
 
 // 0: don't use PXN for P2P, 1: use PXN if needed, 2: use PXN as much as possible to maximize aggregation
