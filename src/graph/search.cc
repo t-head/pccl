@@ -44,6 +44,8 @@ static float getTotalWidth(struct ncclTopoSystem* system, struct ncclTopoNode* g
     if (link->type == LINK_NVL) nvlinkWidth += link->width;
     if (link->type == LINK_PCI) pciWidth = link->width;
   }
+  gpu->gpu.icnWidth = nvlinkWidth;
+  gpu->gpu.pciWidth = pciWidth;
   return std::max(pciWidth, nvlinkWidth);
 }
 
@@ -786,6 +788,28 @@ static ncclResult_t ncclTopoGraphMaxGpuLoad(struct ncclTopoSystem* system, const
   return ncclSuccess;
 }
 
+static bool hasGpuCapacity(const struct ncclTopoSystem* system, int channels, int maxGpuLoad, float speed) {
+  if (maxGpuLoad == 0) return true;
+  if (system->localIcnFullyConnected) return speed*maxGpuLoad <= system->totalWidth;
+
+  // Use the precision of SUB_ROUND. Round custom speeds down so the
+  // capacity estimate stays conservative at fractional channel boundaries.
+  const float sendWidth = floorf(speed*1000);
+  if (!(sendWidth > 0)) return true;
+
+  // Each Tree or NET Ring channel needs ngpus-1 GPU-to-GPU sends.
+  // A GPU sends at most once per channel and each send uses one fabric.
+  const int ngpus = system->nodes[GPU].count;
+  const int required = (ngpus-1)*channels;
+  int capacity = 0;
+  for (int g=0; g<ngpus; g++) {
+    const auto& gpu = system->nodes[GPU].nodes[g].gpu;
+    const int sends = (int)(gpu.icnWidth*1000/sendWidth) + (int)(gpu.pciWidth*1000/sendWidth);
+    capacity += std::min(channels, sends);
+  }
+  return capacity >= required;
+}
+
 ncclResult_t ncclTopoSearchRec(struct ncclTopoSystem* system, struct ncclTopoGraph* graph, struct ncclTopoGraph* saveGraph, int* time) {
   int backToNet, backToFirstRank;
   NCCLCHECK(ncclTopoSearchParams(system, graph->pattern, &backToNet, &backToFirstRank));
@@ -1167,7 +1191,7 @@ ncclResult_t ncclTopoCompute(ncclTopoSystem* system, struct ncclTopoGraph* graph
   int maxGpuLoad;
   NCCLCHECK(ncclTopoGraphMaxGpuLoad(system, graph, &maxGpuLoad));
   while ((speedArray[speedIndex] > system->maxWidth ||
-          speedArray[speedIndex]*maxGpuLoad > system->totalWidth) && speedIndex < nSpeeds-1) speedIndex++;
+          !hasGpuCapacity(system, graph->minChannels, maxGpuLoad, speedArray[speedIndex])) && speedIndex < nSpeeds-1) speedIndex++;
   tmpGraph.speedIntra = tmpGraph.speedInter = speedArray[speedIndex];
   int64_t globalTimeout = NCCL_SEARCH_GLOBAL_TIMEOUT;
 
@@ -1269,7 +1293,7 @@ done:
         speedIndex > 0) {
       // Pass 2 must sustain the channel count found in Pass 1.
       NCCLCHECK(ncclTopoGraphMaxGpuLoad(system, &tmpGraph, &maxGpuLoad));
-      if (ngpus <= 1 || speedArray[speedIndex-1]*maxGpuLoad <= system->totalWidth) {
+      if (ngpus <= 1 || hasGpuCapacity(system, tmpGraph.minChannels, maxGpuLoad, speedArray[speedIndex-1])) {
         tmpGraph.speedIntra = speedArray[--speedIndex];
         goto search;
       }

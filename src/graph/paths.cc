@@ -756,10 +756,10 @@ ncclResult_t ncclTopoTrimSystem(struct ncclTopoSystem* system, ncclComm_t comm) 
     if (gpu->gpu.rank == comm->rank) myDomain = domains[g];
   }
 
-  system->icnFullyConnected = pathLevel <= PATH_NVB ? 1 : 0;
+  system->localIcnFullyConnected = pathLevel <= PATH_NVB;
   for (int i=0; i<ngpus; i++) {
-    system->icnFullyConnected = (system->icnFullyConnected == 1 && domains[i] == myDomain) ? 1 : 0;
     if (domains[i] == myDomain) continue;
+    system->localIcnFullyConnected = false;
     struct ncclTopoNode* gpu = NULL;
     int g;
     for (g=0; g<system->nodes[GPU].count /* This one varies over the loops */; g++) {
@@ -776,7 +776,7 @@ ncclResult_t ncclTopoTrimSystem(struct ncclTopoSystem* system, ncclComm_t comm) 
   }
 
   // A local ICN domain is globally fully connected only if it covers the whole communicator.
-  system->icnFullyConnected &= (system->nodes[GPU].count == comm->nRanks);
+  system->icnFullyConnected = system->localIcnFullyConnected && system->nodes[GPU].count == comm->nRanks;
   comm->localRanks = system->nodes[GPU].count;
 
 end:
