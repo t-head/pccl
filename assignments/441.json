@@ -1,0 +1,21 @@
+{
+  "classification": {
+    "base_ref": "release/v2.3.1",
+    "head_sha": "ac788affe910746db80e62ffa7ba4ec29af1644b",
+    "input_fingerprint": "ea0f5c64bec37c6851a71615cb1bc4390aeb24f848d616fec72c3ea84a1e8c3d",
+    "omitted_patches": [],
+    "pr_number": 441,
+    "proposal": {
+      "additional_modules": [],
+      "modules": [
+        "build"
+      ],
+      "reason": "tests/unit_test/src/Makefile changes unit-test build rules by adding `${BUILDDIR}/kernelLaunchConfigTest` to default `BIN_FILES` and deleting `check-oneshot-host`/`check-oneshot-guard` phony targets and their guard-validation recipe, so the substantive change is test target composition/build behavior rather than a library module contract."
+    },
+    "run_number": 948
+  },
+  "pending_run_id": 51574804865,
+  "reviewers": {
+    "build": 341349555
+  }
+}
