@@ -169,8 +169,8 @@ ncclResult_t dumpP2pWork(char* lineBuff, struct ncclDevWorkP2p* work, uint16_t i
   const char* indentStr = " ";
   int offset = strlen(lineBuff);
   offset += sprintf(lineBuff + offset, "%s%d: ", indentStr, index);
-  offset += sprintf(lineBuff + offset, "sendRegUsed:%d, recvRegUsed:%d sendbuff %p recvbuff %p ",
-    work->sendRegUsed, work->recvRegUsed, work->sendbuff, work->recvbuff);
+  offset += sprintf(lineBuff + offset, "sendIpcReg:%d, recvIpcReg:%d sendbuff %p recvbuff %p ",
+    work->sendIpcReg, work->recvIpcReg, work->sendbuff, work->recvbuff);
   offset += sprintf(lineBuff + offset, "p2p, ");
   offset += sprintf(lineBuff + offset, "sendRank:%d, recvRank:%d, sendCount:%ld, recvCount:%ld, sendChunkSize:%d, recvChunkSize:%d, ",
     work->sendRank, work->recvRank, work->sendCount, work->recvCount, work->sendChunkSize, work->recvChunkSize);
@@ -183,8 +183,8 @@ ncclResult_t dumpCollWork(char* lineBuff, struct ncclDevWorkColl* work, uint16_t
   int offset = strlen(lineBuff);
   offset += sprintf(lineBuff + offset, "%s%d: ", indentStr, index);
   offset += sprintf(lineBuff + offset, "work nWarps:%d ", work->nWarps);
-  offset += sprintf(lineBuff + offset, "sendRegUsed:%d, recvRegUsed:%d sendbuff %p recvbuff %p ",
-    work->sendRegUsed, work->recvRegUsed, work->sendbuff, work->recvbuff);
+  offset += sprintf(lineBuff + offset, "regUsed:%d sendbuff %p recvbuff %p ",
+    work->regUsed, work->sendbuff, work->recvbuff);
   offset += sprintf(lineBuff + offset, "coll, count:%ld, lastChunkSize:%ld, root:%d, startChannelId:%d, nChannels:%d, commNChannels:%d, ",
     work->count, work->lastChunkSize, work->root, work->startChannelId, work->nChannels, work->commNChannels);
   offset += sprintf(lineBuff + offset, "\n");
@@ -315,13 +315,11 @@ ncclResult_t ncclTasksRegAndEnqueue(ncclComm_t comm) {
     struct ncclDevWorkColl devWork = {};
 
     NCCLCHECK(ncclRegisterCollBuffers(comm, task, regBufSend, regBufRecv, &comm->planner.collCleanupQueue));
+    devWork.netRegUsed = (task->regBufType & NCCL_NET_REG_BUFFER) != 0;
     if (task->regBufType & NCCL_IPC_REG_BUFFER) {
       // External kernels consume registration state through pcclExtTaskColl.
       task->regUsed = 1;
-      if (!task->isExtKernel) {
-        devWork.sendRegUsed = 1;
-        devWork.recvRegUsed = 1;
-      }
+      if (!task->isExtKernel) devWork.regUsed = 1;
     }
 
     // Common standard-kernel metadata is independent of plan channel assignment.
@@ -416,13 +414,19 @@ ncclResult_t ncclLaunchKernel(ncclComm_t comm, struct ncclKernelPlan* plan) {
   return ncclSuccess;
 }
 
-ncclResult_t ncclAddProxyOpIfNeeded(ncclComm_t comm, struct ncclProxyOp* op) {
+ncclResult_t ncclAddProxyOpIfNeeded(ncclComm_t comm, struct ncclProxyOp* op, const RingAlgorithm* ringAlgo) {
   bool needed = true;
   NCCLCHECK(ncclProxySaveOp(comm, op, &needed));
   if (needed) {
+    // Only queued NET operations need a plan reference, including on graph replay.
+    if (ringAlgo) {
+      NCCLCHECK(ncclCalloc(&op->ringAlgo, 1));
+      *op->ringAlgo = *ringAlgo;
+    }
     struct ncclProxyOp* q = ncclMemoryPoolAlloc<struct ncclProxyOp>(
             &comm->memPool_ncclProxyOp, &comm->memPermanent);
     *q = *op; // C++ struct assignment
+    op->ringAlgo = nullptr;
     ncclIntruQueueEnqueue(&comm->planner.wipPlan.channels[op->channelId].proxyOpQueue, q);
   }
   return ncclSuccess;
@@ -1162,6 +1166,13 @@ ncclResult_t ncclLaunchKernelBefore_NoUncapturedHggc(ncclComm_t comm, struct ncc
   return ncclSuccess;
 }
 
+void ncclReclaimProxyOps(ncclComm_t comm, struct ncclIntruQueue<ncclProxyOp, &ncclProxyOp::enqNext>* queue) {
+  while (auto* op = ncclIntruQueueTryDequeue(queue)) {
+    RingAlgorithm::decRefCount(op->ringAlgo);
+    ncclMemoryPoolFree(&comm->memPool_ncclProxyOp, op);
+  }
+}
+
 static ncclResult_t reclaimPlan(ncclComm_t comm, struct ncclCommCallback* me) {
   struct ncclKernelPlan* plan = (struct ncclKernelPlan*)me; // cast from first member `reclaim`
   if (plan->persistent) {
@@ -1192,14 +1203,7 @@ static ncclResult_t reclaimPlan(ncclComm_t comm, struct ncclCommCallback* me) {
   while (!ncclIntruQueueEmpty(&plan->rmaTaskQueueCe)) {
     ncclMemoryPoolFree(&comm->memPool_ncclTaskRma, ncclIntruQueueDequeue(&plan->rmaTaskQueueCe));
   }
-  // Free proxy ops
-
-  struct ncclProxyOp* q = ncclIntruQueueHead(&plan->proxyOpQueue);
-  while (q != nullptr) {
-    struct ncclProxyOp* q1 = q->enqNext;
-    ncclMemoryPoolFree(&comm->memPool_ncclProxyOp, q);
-    q = q1;
-  }
+  ncclReclaimProxyOps(comm, &plan->proxyOpQueue);
 
   // Run other free callbacks
   ncclResult_t result = ncclSuccess;
@@ -1294,22 +1298,29 @@ static ncclResult_t addP2pToPlan(
     chunkDataSize[dir] = chunkSize[dir];
     if (protocol[dir] == NCCL_PROTO_LL) chunkDataSize[dir] /= 2;
 
-    if (bytes[dir] > 0 && addrs[dir] && PROTO_IS_SIMPLE_CLASS(protocol[dir]) && !selfSend) {
+    if (p2pTasks[dir] && p2pTasks[dir]->allowUB && bytes[dir] > 0 && addrs[dir] &&
+        PROTO_IS_SIMPLE_CLASS(protocol[dir]) && !selfSend) {
       int peerRank = dir ? sendRank : recvRank;
       int regFlag = 0;
       struct ncclChannelPeer** channelPeers = comm->channels[channelId].peers;
       struct ncclConnector* conn = dir ? &channelPeers[peerRank]->send[connIndex]
         : &channelPeers[peerRank]->recv[connIndex];
-      void* regAddr = NULL;
-      if (conn->conn.direct & NCCL_DIRECT_GPU) {
-        // We require users registering buffers on both sides
-        // as we do not use direct_read for now, send side only need set regUsed flag.
-        NCCLCHECK(ncclRegisterP2pIpcBuffer(comm, addrs[dir], bytes[dir], peerRank, &regFlag, &regAddr, &plan->cleanupQueue));
-        if (regFlag) {
-          if (dir == 0) recvAddr = regAddr;
+      if (network[dir]) {
+        if (protocol[dir] == NCCL_PROTO_SIMPLE && (conn->conn.direct & NCCL_DIRECT_NIC) &&
+            conn->proxyConn.sameProcess && conn->proxyConn.tpRank == comm->topParentRanks[comm->rank]) {
+          NCCLCHECK(ncclRegisterP2pNetBuffer(comm, addrs[dir], bytes[dir], conn, &regFlag,
+            dir ? &proxyOps[dir].sendMhandle : &proxyOps[dir].recvMhandle, &plan->cleanupQueue));
+          proxyOps[dir].reg = regFlag;
+          if (regFlag) (dir ? proxyOps[dir].sendbuff : proxyOps[dir].recvbuff) = (uint8_t*)addrs[dir];
         }
+      } else if (conn->conn.direct & NCCL_DIRECT_GPU) {
+        // IPC requires registration on both sides. Only the receiver exchanges the mapped address.
+        void* regAddr = NULL;
+        NCCLCHECK(ncclRegisterP2pIpcBuffer(comm, addrs[dir], bytes[dir], peerRank, &regFlag,
+          &regAddr, &plan->cleanupQueue));
+        ipcRegistered[dir] = regFlag;
+        if (regFlag && dir == 0) recvAddr = regAddr;
       }
-      ipcRegistered[dir] = regFlag ? true : false;
     }
   }
 
@@ -1330,14 +1341,16 @@ static ncclResult_t addP2pToPlan(
   work->sendbuff = sendAddr;
   work->sendChunkSize = chunkSize[1];
   work->sendCount = sendBytes;
-  work->sendRegUsed = ipcRegistered[1];
+  work->sendIpcReg = ipcRegistered[1];
+  work->sendNetReg = proxyOps[1].reg;
   work->sendProtoLL = protoLL[1];
   work->sendRank = sendRank;
   work->recvbuff = recvAddr;
   work->recvChunkSize = chunkSize[0];
   work->recvCount = recvBytes;
   work->recvRank = recvRank;
-  work->recvRegUsed = ipcRegistered[0];
+  work->recvIpcReg = ipcRegistered[0];
+  work->recvNetReg = proxyOps[0].reg;
   work->recvProtoLL = protoLL[0];
   work->profilerEnabled = ncclProfilerPluginLoaded() && ((p2pTasks[0] ? p2pTasks[0] : p2pTasks[1])->eActivationMask & ncclProfileKernelCh);
 
@@ -1735,6 +1748,20 @@ static ncclResult_t scheduleCollTasksToPlan(ncclComm_t comm, struct ncclKernelPl
         ERROR("nChannels(%d) is greater than comm->nChannels(%d)", nChannels, comm->nChannels);
         return ncclInternalError;
       }
+      bool forward = head->func == ncclFuncBroadcast && comm->rank != head->root;
+      RingAlgorithm ringAlgo = {};
+      if (devWork->netRegUsed) {
+        int elemSize = ncclTypeSize(head->datatype);
+        int nthreads = head->nThreads - WARP_SIZE;
+#ifdef NO_EXTRA_WARP
+        if (head->func != ncclFuncBroadcast) nthreads = head->nThreads;
+#endif
+        int alignment = nthreads * sizeof(uint64_t);
+        proxyOp.reg = true;
+        proxyOp.sendbuff = (uint8_t*)(forward ? head->recvbuff : head->sendbuff);
+        proxyOp.recvbuff = (uint8_t*)head->recvbuff;
+        ringAlgo = {nullptr, head->count, comm->nRanks, nChannels, 0, elemSize, alignment / elemSize, 1, nullptr};
+      }
       for (int bid=0; bid<nChannels; bid++) {
         int channelId = comm->lastChannel % comm->nChannels;
         // Proxy
@@ -1744,9 +1771,17 @@ static ncclResult_t scheduleCollTasksToPlan(ncclComm_t comm, struct ncclKernelPl
         proxyOp.eActivationMask = head->eActivationMask;
         proxyOp.incWorkCounter = true;
         proxyOp.channelId = channelId;
+        if (proxyOp.reg) {
+          proxyOp.sendMhandle = forward ? head->srecvNetHandles[channelId] : head->sendNetHandles[channelId];
+          proxyOp.recvMhandle = head->recvNetHandles[channelId];
+          ringAlgo.userRanks = comm->channels[channelId].ring.userRanks;
+          ringAlgo.bid = bid;
+          ringAlgo.srecvMhandle = head->srecvNetHandles[channelId];
+        }
         if (proxyOp.nsteps) {
           proxyOp.opCount = opCount;
-          NCCLCHECK(ncclAddProxyOpIfNeeded(comm, &proxyOp));
+          NCCLCHECK(ncclAddProxyOpIfNeeded(comm, &proxyOp,
+            (proxyOp.sendMhandle || proxyOp.recvMhandle) ? &ringAlgo : nullptr));
           NCCLCHECK(addProfilerProxyOpIfNeeded(comm, &proxyOp));
         }
 
@@ -1917,6 +1952,7 @@ ncclResult_t ncclLaunchPrepare(ncclComm_t comm) {
   int nPlans = 0;
   hggcStream_t launchStream = planner->streams->stream;
   struct ncclKernelPlan* planHead = nullptr;
+  struct ncclKernelPlan* pendingPlan = nullptr;
 
   if (planner->nTasksColl + planner->nTasksP2p != 0 ||
       !ncclIntruQueueEmpty(&planner->collSymTaskQueue) ||
@@ -1945,6 +1981,7 @@ ncclResult_t ncclLaunchPrepare(ncclComm_t comm) {
     do {
       struct ncclKernelPlan* plan = ncclMemoryPoolAlloc<struct ncclKernelPlan>(&comm->memPool_ncclKernelPlan, &comm->memPermanent);
       plan->comm = comm;
+      pendingPlan = plan;
       plan->reclaimer.fn = reclaimPlan;
       plan->persistent = persistent;
       // finishPlan() promotes ncclDevWorkStorageType[Fifo|Persistent]->Args if the work can fit.
@@ -2025,6 +2062,7 @@ ncclResult_t ncclLaunchPrepare(ncclComm_t comm) {
           nPlans += 1;
         }
       }
+      pendingPlan = nullptr;
     } while ((planner->nTasksColl + planner->nTasksP2p != 0) ||
              !ncclIntruQueueEmpty(&planner->collSymTaskQueue) ||
              !ncclIntruQueueEmpty(&planner->collCeTaskQueue) ||
@@ -2079,12 +2117,20 @@ ncclResult_t ncclLaunchPrepare(ncclComm_t comm) {
   }
 
   if (persistent) {
+    NCCLCHECKGOTO(ncclCudaGraphAddDestructor(planner->capturingGraph, persistentDestructor, (void*)planHead), result, failure);
     comm->sharedRes->persistentRefs += nPlans;
     comm->localPersistentRefs += nPlans;
-    NCCLCHECKGOTO(ncclCudaGraphAddDestructor(planner->capturingGraph, persistentDestructor, (void*)planHead), result, failure);
   }
 
 failure:
+  if (result != ncclSuccess && persistent) {
+    // No graph destructor owns these registrations yet. Return them to groupCleanup.
+    if (pendingPlan) ncclIntruQueueTransfer(&planner->collCleanupQueue, &pendingPlan->cleanupQueue);
+    for (auto* plan = ncclIntruQueueHead(&planner->planQueue); plan; plan = plan->next) {
+      ncclReclaimProxyOps(comm, &plan->proxyOpQueue);
+      ncclIntruQueueTransfer(&planner->collCleanupQueue, &plan->cleanupQueue);
+    }
+  }
   return result;
 }
 
@@ -2146,7 +2192,7 @@ static ncclResult_t p2pTaskAppend(
     void* buff,
     size_t count,
     ncclDataType_t datatype,
-    int peer) {
+    int peer, bool allowUB) {
   struct ncclKernelPlanner *planner = &comm->planner;
 
   // Determine peer and basic parameters.
@@ -2171,6 +2217,7 @@ static ncclResult_t p2pTaskAppend(
   p2p->datatype = datatype;
   p2p->root = peer;
   p2p->bytes = nBytes;
+  p2p->allowUB = allowUB;
   p2p->eActivationMask = ncclProfilerApiState.eActivationMask;
   p2p->groupApiEventHandle = ncclProfilerApiState.groupApiEventHandle;
   p2p->p2pApiEventHandle = ncclProfilerApiState.p2pApiEventHandle;
@@ -2586,7 +2633,8 @@ static ncclResult_t taskAppend(ncclComm_t comm, struct ncclInfo* info) {
   ncclFunc_t collAPI = info->coll;
 
   if (info->coll == ncclFuncSend || info->coll == ncclFuncRecv) { //p2p stored separately
-    NCCLCHECK(p2pTaskAppend(comm, info, info->coll, collAPI, (void*)info->recvbuff, info->count, info->datatype, info->root));
+    NCCLCHECK(p2pTaskAppend(comm, info, info->coll, collAPI, (void*)info->recvbuff, info->count,
+      info->datatype, info->root, true));
   } else if (info->coll == ncclFuncPutSignal || info->coll == ncclFuncSignal || info->coll == ncclFuncWaitSignal) {
     NCCLCHECK(rmaTaskAppend(comm, info));
   } else {
@@ -2636,18 +2684,32 @@ static ncclResult_t taskAppend(ncclComm_t comm, struct ncclInfo* info) {
     if (pcclCeShouldUseCollective(comm, info->coll, info->count, ceAvailable, hasSysmemSegment, inPlace)) {
       NCCLCHECK(ceCollTaskAppend(comm, info, sendWin, recvWin, opDev));
     } else {
+      // Decide once for the entire collective, before splitting it into peer and channel ranges.
+      bool allowUB = ncclCudaGraphValid(comm->planner.capturingGraph);
       if (info->coll == ncclFuncAlltoAll) {
+        if (info->count > SIZE_MAX / comm->nRanks / ncclTypeSize(info->datatype) ||
+            comm->nRanks * info->nBytes > UINTPTR_MAX - (uintptr_t)info->sendbuff ||
+            comm->nRanks * info->nBytes > UINTPTR_MAX - (uintptr_t)info->recvbuff) return ncclInvalidArgument;
+        if (!allowUB && ncclParamLocalRegister()) {
+          struct ncclReg *sendReg = nullptr, *recvReg = nullptr;
+          NCCLCHECK(ncclRegFind(comm, info->sendbuff, comm->nRanks * info->nBytes, &sendReg));
+          NCCLCHECK(ncclRegFind(comm, info->recvbuff, comm->nRanks * info->nBytes, &recvReg));
+          allowUB = sendReg && recvReg && sendReg->localRefs && recvReg->localRefs;
+        }
         for (int r=0; r<comm->nRanks; r++) {
-          NCCLCHECK(p2pTaskAppend(comm, info, ncclFuncSend, collAPI, (void*)((char*)info->sendbuff+r*info->count*ncclTypeSize(info->datatype)), info->count, info->datatype, r));
-          NCCLCHECK(p2pTaskAppend(comm, info, ncclFuncRecv, collAPI, (void*)((char*)info->recvbuff+r*info->count*ncclTypeSize(info->datatype)), info->count, info->datatype, r));
+          NCCLCHECK(p2pTaskAppend(comm, info, ncclFuncSend, collAPI, (char*)info->sendbuff + r * info->nBytes,
+            info->count, info->datatype, r, allowUB));
+          NCCLCHECK(p2pTaskAppend(comm, info, ncclFuncRecv, collAPI, (char*)info->recvbuff + r * info->nBytes,
+            info->count, info->datatype, r, allowUB));
         }
       } else if (info->coll == ncclFuncGather){
         size_t offset = 0;
-        NCCLCHECK(p2pTaskAppend(comm, info, ncclFuncSend, collAPI, (void*)info->sendbuff, info->count, info->datatype, info->root));
+        NCCLCHECK(p2pTaskAppend(comm, info, ncclFuncSend, collAPI, (void*)info->sendbuff,
+          info->count, info->datatype, info->root, allowUB));
         if (comm->rank == info->root) {
           for (int r=0; r<comm->nRanks; r++) {
             void* buff = (void*)((char*)info->recvbuff + offset);
-            NCCLCHECK(p2pTaskAppend(comm, info, ncclFuncRecv, collAPI, buff, info->count, info->datatype, r));
+            NCCLCHECK(p2pTaskAppend(comm, info, ncclFuncRecv, collAPI, buff, info->count, info->datatype, r, allowUB));
             offset += info->count * ncclTypeSize(info->datatype);
           }
         }
@@ -2656,11 +2718,12 @@ static ncclResult_t taskAppend(ncclComm_t comm, struct ncclInfo* info) {
         if (comm->rank == info->root) {
           for (int r = 0; r < comm->nRanks; r++) {
             void* buff = (void*)((char*)info->sendbuff + offset);
-            NCCLCHECK(p2pTaskAppend(comm, info, ncclFuncSend, collAPI, buff, info->count, info->datatype, r));
+            NCCLCHECK(p2pTaskAppend(comm, info, ncclFuncSend, collAPI, buff, info->count, info->datatype, r, allowUB));
             offset += info->count * ncclTypeSize(info->datatype);
           }
         }
-        NCCLCHECK(p2pTaskAppend(comm, info, ncclFuncRecv, collAPI, (void*)info->recvbuff, info->count, info->datatype, info->root));
+        NCCLCHECK(p2pTaskAppend(comm, info, ncclFuncRecv, collAPI, info->recvbuff,
+          info->count, info->datatype, info->root, allowUB));
       } else {
         NCCLCHECK(collTaskAppend(comm, info, opDev));
       }

@@ -24,6 +24,22 @@ enum ncclProxyOpState { ncclProxyOpNone, ncclProxyOpReady, ncclProxyOpProgress }
 #define NCCL_PROXY_MAX_SUBS MAXCHANNELS
 static_assert(NCCL_MAX_DEV_WORK_P2P_PER_BATCH <= MAXCHANNELS, "Not enough sub space for max work elements");
 
+// The plan and each posted NET send/recv share immutable per-channel metadata.
+struct RingAlgorithm {
+  const int* userRanks;
+  size_t count;
+  int nRanks, nChannels, bid;
+  int elemSize, alignment;
+  int refCount;
+  void* srecvMhandle;
+
+  static void decRefCount(RingAlgorithm*& algo) {
+    if (algo == nullptr) return;
+    if (ncclAtomicRefCountDecrement(&algo->refCount) == 0) ncclFree(algo);
+    algo = nullptr;
+  }
+};
+
 struct ncclProxyOp {
   struct ncclProxyConnection* connection;
   int channelId;
@@ -49,6 +65,10 @@ struct ncclProxyOp {
   ncclComm_t perfComm;
   uint8_t* sendbuff;
   uint8_t* recvbuff;
+  bool reg;
+  void* sendMhandle;
+  void* recvMhandle;
+  RingAlgorithm* ringAlgo;
 
   // Profiler plugin
   union {
@@ -85,6 +105,10 @@ struct ncclProxySubArgs {
   struct ncclProxyConnection* connection;
   uint8_t* sendbuff;
   uint8_t* recvbuff;
+  bool reg;
+  void* sendMhandle;
+  void* recvMhandle;
+  RingAlgorithm* ringAlgo;
   int channelId;
   int nsteps;
   ssize_t nbytes;
@@ -102,6 +126,8 @@ struct ncclProxySubArgs {
   void* requests[NCCL_STEPS];
   // Only the group leader retains the original irecv while requests[] is reused for flush.
   void* recvRequestsCache[NCCL_STEPS];
+  bool regBufferReady;
+  int chunkSize;
   uint64_t asyncFlushTicket[NCCL_STEPS]; // async CPU flush: per-step request ticket
   void* profilingEvents[NCCL_STEPS];
 

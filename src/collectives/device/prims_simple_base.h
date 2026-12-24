@@ -53,6 +53,7 @@ class PrimitivesSimpleBase {
 
   int group;
   T* direct = NULL;
+  static constexpr int NetRegMode = 0x80;
   struct ncclKernelComm* comm;
 
   T** dsts;
@@ -92,7 +93,8 @@ class PrimitivesSimpleBase {
       connSizesFifoPtr[step%ncclSteps] = nbytes;
     }
 
-    if (connOffsFifoPtr) dsts[DST+index] = buff + loadInt(connOffsFifoPtr + (step%NCCL_STEPS))/sizeof(T);
+    if (role & NetRegMode) dsts[DST+index] = nullptr;
+    else if (connOffsFifoPtr) dsts[DST+index] = buff + loadInt(connOffsFifoPtr + (step%NCCL_STEPS))/sizeof(T);
     else dsts[DST+index] = directPtr<DIRECTSEND>(directOffset);
     step += SLICESTEPS;
   }
@@ -104,8 +106,10 @@ class PrimitivesSimpleBase {
       connTailCache = volatileLoadU64(connTailPtr);
       if (checkAbort(comm, spins, abort, hangSpins)) break;
     }
-    if (connOffsFifoPtr) srcs[SRC+index] = buff + loadInt(connOffsFifoPtr + (step%NCCL_STEPS))/sizeof(T);
-    else srcs[SRC+index] = directPtr<DIRECTRECV>(directOffset);
+    if (!(role & NetRegMode)) {
+      if (connOffsFifoPtr) srcs[SRC+index] = buff + loadInt(connOffsFifoPtr + (step%NCCL_STEPS))/sizeof(T);
+      else srcs[SRC+index] = directPtr<DIRECTRECV>(directOffset);
+    }
     step += SLICESTEPS;
   }
 
@@ -121,7 +125,7 @@ class PrimitivesSimpleBase {
 
   template<int SEND>
   __device__ __forceinline__ void memoryFence(int size) {
-    if (SEND && (role & ROLE_POST_SEND) && size > 0 && index == 0) {
+    if (SEND && (role & ROLE_POST_SEND) && index == 0 && (size > 0 || conn->sizesFifo != nullptr)) {
       __ppu_threadfence_system_uncache();
     }
   }
@@ -162,15 +166,25 @@ class PrimitivesSimpleBase {
       int realSize = max(0, min(dataSize, nelem-offset));
       if (tid < nworkers) {
         if (SRC && (role & ROLE_SRC)) srcs[0] = srcPtr+offset;
-        if (RECV && (role & ROLE_WAIT_RECV)) static_cast<RealPrimitives*>(this)->template waitRecv<SRC, DIRECTRECV>(directOffset+offset);
+        if (RECV && (role & ROLE_WAIT_RECV)) {
+          static_cast<RealPrimitives*>(this)->template waitRecv<SRC, DIRECTRECV>(directOffset+offset);
+          if (role & NetRegMode) srcs[SRC+index] = (P2P || abort) ? nullptr : dstPtr+offset;
+        }
         if (DST && (role & ROLE_DST)) dsts[0] = dstPtr+offset;
         if (SEND && (role & ROLE_WAIT_SEND)) waitSend<DST, DIRECTSEND>(directOffset+offset, realSize*sizeof(T));
         if (realSize > 0) {
           subBarrier();
-          if (DIRECTRECV && srcs[0] == dsts[0]) {
-            // We can only have one direct receive. Since srcs[0] == dstPtr+offset, skip one copy
-            if (SEND) {
+          if (Proto::Id == NCCL_PROTO_SIMPLE && RECV && NRECV == 1 && nrecv == 1 && srcs[SRC] == nullptr) {
+            // The NIC completed a P2P receive directly into the user buffer, or the wait was aborted.
+          } else if (!SRC && (DIRECTRECV || (Proto::Id == NCCL_PROTO_SIMPLE && RECV && DST && NRECV == 1)) &&
+                     srcs[0] == dsts[0]) {
+            if (SEND && (Proto::Id != NCCL_PROTO_SIMPLE || dsts[DST] != nullptr)) {
               static_cast<RealPrimitives*>(this)->template DirectReduceOrCopyMulti<DIRECTRECV, DIRECTSEND, RECV, SEND, SRC, DST>(postOp, realSize);
+            }
+          } else if (Proto::Id == NCCL_PROTO_SIMPLE && SEND && NSEND == 1 && nsend == 1 && dsts[DST] == nullptr) {
+            // The NIC reads the user buffer. Only the local copy or reduction remains.
+            if (DST) {
+              static_cast<RealPrimitives*>(this)->template IndirectReduceOrCopyMulti<DIRECTRECV, DIRECTSEND, RECV, 0, SRC, 1>(postOp, realSize);
             }
           } else {
             static_cast<RealPrimitives*>(this)->template IndirectReduceOrCopyMulti<DIRECTRECV, DIRECTSEND, RECV, SEND, SRC, DST>(postOp, realSize);
@@ -269,7 +283,14 @@ class PrimitivesSimpleBase {
     }
     if (role & ROLE_WAIT_RECV) {
       buff = (T*)conn->buffs[NCCL_PROTO_SIMPLE];
-      if (DIRECT && ((P2P ? ((p2pWork != nullptr && p2pWork->recvRegUsed)) : (collWork != nullptr && collWork->recvRegUsed)) && (conn->direct & NCCL_DIRECT_GPU))) {
+      if (Proto::Id == NCCL_PROTO_SIMPLE && (conn->direct & NCCL_DIRECT_NIC) &&
+          (P2P ? (p2pWork && p2pWork->recvNetReg) : (collWork && collWork->netRegUsed))) {
+        // The proxy can post receives into the user buffer once this work starts.
+        role |= NetRegMode;
+        connSizesFifoPtr = conn->sizesFifo;
+        connSizesFifoPtr[step%NCCL_STEPS] = 0;
+      }
+      if (DIRECT && conn->ptrExchange && ((P2P ? ((p2pWork != nullptr && p2pWork->recvIpcReg)) : (collWork != nullptr && collWork->regUsed)) && (conn->direct & NCCL_DIRECT_GPU))) {
         hangSpins = spins = 0;
         void **slot = conn->ptrExchange;
         void *ptr;
@@ -285,8 +306,7 @@ class PrimitivesSimpleBase {
         uintptr_t exchange = reinterpret_cast<uintptr_t>(directBuff);
         if (!P2P) {
           int localPeer = comm->rankToLocalRank[peer];
-          int regUsed = collWork != nullptr ? collWork->recvRegUsed : 0;
-          if (regUsed) exchange = collWork->recvbuffOffset + collWork->recvbuffRmtAddrs[localPeer];
+          exchange = collWork->recvbuffOffset + collWork->recvbuffRmtAddrs[localPeer];
         }
         storePtr(slot, reinterpret_cast<T*>(reinterpret_cast<uintptr_t>(exchange) ^ ptrExchangeMagicNum));
       }
@@ -307,7 +327,11 @@ class PrimitivesSimpleBase {
     }
     if (role & ROLE_WAIT_SEND) {
       buff = (T*)conn->buffs[NCCL_PROTO_SIMPLE];
-      if (DIRECT && ((P2P ? ((p2pWork != nullptr && p2pWork->sendRegUsed)) : (collWork != nullptr && collWork->sendRegUsed)) && (conn->direct & NCCL_DIRECT_GPU))) {
+      if (Proto::Id == NCCL_PROTO_SIMPLE && (conn->direct & NCCL_DIRECT_NIC) &&
+          (P2P ? (p2pWork && p2pWork->sendNetReg) : (collWork && collWork->netRegUsed))) {
+        role |= NetRegMode;
+      }
+      if (DIRECT && conn->ptrExchange && ((P2P ? ((p2pWork != nullptr && p2pWork->sendIpcReg)) : (collWork != nullptr && collWork->regUsed)) && (conn->direct & NCCL_DIRECT_GPU))) {
         hangSpins = spins = 0;
         void **slot = conn->ptrExchange;
         void *ptr = NULL;
@@ -464,6 +488,14 @@ class PrimitivesSimpleBase {
     // Save steps for the next operation
     if (role & (ROLE_POST_SEND|ROLE_POST_RECV))
       volatileStoreU64(reinterpret_cast<volatile uint64_t*>(&conn->step), step);
+    if ((role & NetRegMode) && (role & ROLE_WAIT_SEND)) {
+      // The user may overwrite the send buffer as soon as this kernel returns.
+      uint64_t prevStep = step - SLICESTEPS;
+      hangSpins = spins = 0;
+      while (loadInt(&conn->sizesFifo[prevStep%NCCL_STEPS]) != -1) {
+        if (checkAbort(comm, spins, abort, hangSpins)) break;
+      }
+    }
     barrier();
   }
 };

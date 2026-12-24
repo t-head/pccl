@@ -53,8 +53,11 @@ namespace {
     const T * __restrict__ thisInput = (const T*)work->sendbuff;
     T * __restrict__ thisOutput = (T*)work->recvbuff;
 
+    // An unused NET edge must neither signal receive readiness nor wait for a send.
+    int prev = work->netRegUsed && rank == root ? -1 : ring->prev;
+    int next = work->netRegUsed && nextRank == root ? -1 : ring->next;
     Primitives<T, FUNC, Proto, 1, 1, 0, 0>
-      prims(tid, nthreads, &ring->prev, &ring->next, NULL, comm, work->redOpArg, getShmemPtr(comm)->groups, 0, 0, 0, work);
+      prims(tid, nthreads, &prev, &next, NULL, comm, work->redOpArg, getShmemPtr(comm)->groups, 0, 0, 0, work);
 
     for (ssize_t gridOffset = 0; gridOffset < size; gridOffset += loopSize) {
       int realChunkSize;

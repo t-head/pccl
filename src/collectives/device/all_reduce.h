@@ -102,7 +102,10 @@ namespace {
           nelem = min(realChunkSize, size-offset);
         }
 
-        prims.recvReduceSend(thisInput+offset, nelem);
+        if (Proto::Id == NCCL_PROTO_SIMPLE && work->netRegUsed)
+          prims.recvReduceCopySend(thisInput+offset, thisOutput+offset, nelem);
+        else
+          prims.recvReduceSend(thisInput+offset, nelem);
       }
 
       // step k-1: reduce this buffer and data, which will produce the final

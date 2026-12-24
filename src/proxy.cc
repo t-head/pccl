@@ -405,6 +405,12 @@ static ncclResult_t ncclProxyOpToArgs(struct ncclProxyOp* op, struct ncclProxyAr
   args->nsubs = subIndex+1;
   sub->sendbuff = op->sendbuff;
   sub->recvbuff = op->recvbuff;
+  sub->reg = op->reg;
+  if (sub->reg) {
+    sub->chunkSize = op->chunkSize;
+    sub->sendMhandle = op->sendMhandle;
+    sub->recvMhandle = op->recvMhandle;
+  }
   sub->eActivationMask = op->eActivationMask;
   sub->taskEventHandle = op->taskEventHandle;
   sub->rank = op->rank;
@@ -447,6 +453,9 @@ static ncclResult_t ncclProxyOpToArgs(struct ncclProxyOp* op, struct ncclProxyAr
   args->progress = op->connection->tcomm->proxyProgress;
   args->proxyAppendPtr = op->connection->proxyAppendPtr;
 exit:
+  // Transfer the posted reference before the shared slot is recycled.
+  sub->ringAlgo = op->ringAlgo;
+  op->ringAlgo = nullptr;
   if (args->pattern != ncclPatternProfiler) ncclProfilerStartProxyOpEvent(subIndex, args);
   return ncclSuccess;
 }
@@ -526,6 +535,13 @@ ncclResult_t ncclLocalOpAppend(ncclComm_t comm, struct ncclProxyConnector* proxy
   memcpy(op, proxyOp, sizeof(struct ncclProxyOp));
   op->next = -1;
   op->connection = proxyConn->connection;
+  if (op->ringAlgo) {
+    // A mixed ring can also post work to a non-NET proxy on the other edge.
+    if (proxyConn->sameProcess && op->connection->transport == TRANSPORT_NET)
+      ncclAtomicRefCountIncrement(&op->ringAlgo->refCount);
+    else
+      op->ringAlgo = nullptr;
+  }
   if (proxyOps->nextOps == -1) {
     proxyOps->nextOps = proxyOps->nextOpsEnd = opIndex;
   } else {
@@ -1168,6 +1184,17 @@ ncclResult_t ncclProxyProgressDestroy(struct ncclProxyState* proxyState) {
     pthread_cond_signal(&state->opsPool->cond);
     pthread_mutex_unlock(&state->opsPool->mutex);
     pthread_join(state->thread, NULL);
+
+    // An abort can leave local NET work in shared slots or in the progress queue.
+    for (int i = 0; i < MAX_OPS_PER_PEER; i++) {
+      auto& op = state->opsPool->ops[proxyState->localRank * MAX_OPS_PER_PEER + i];
+      RingAlgorithm::decRefCount(op.ringAlgo);
+    }
+    for (auto* op = state->active; op; op = op->next) {
+      for (auto* args = op; args; args = args->nextPeer) {
+        for (int s = 0; s < args->nsubs; s++) RingAlgorithm::decRefCount(args->subs[s].ringAlgo);
+      }
+    }
   }
 
   if (state->flushThreadStarted) {

@@ -198,7 +198,7 @@ struct ncclTaskColl {
   uintptr_t sendbuffOffset;
   uintptr_t* recvbuffRmtAddrs;
   uintptr_t* sendbuffRmtAddrs;
-  // number of elements in planner->ipcMemQueue associated with this collective
+  // Number of IPC and NET callbacks in planner->collCleanupQueue for this collective.
   int nCleanupQueueElts;
 
   // Profiler plugin
@@ -231,6 +231,7 @@ struct ncclTaskP2p {
   ncclDataType_t datatype;
   int root;
   size_t bytes;
+  bool allowUB;
 
   // Profiler plugin
   int eActivationMask;
@@ -554,6 +555,8 @@ struct pcclComm {
   struct ncclProxyState* proxyState;
   int proxyRefCountOld; /* store proxy post-atomic-sub refcount */
 
+  bool useNetPXN;
+  bool useGdr;
   bool localP2pSupport;       // direct p2p capability, for local ranks only
   bool globalP2pSupport;      // direct p2p capability, for all ranks
   bool globalIcnP2pSupport;   // direct p2p through icnlink capalibity, for all ranks
