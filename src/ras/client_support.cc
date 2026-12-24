@@ -356,7 +356,7 @@ ncclResult_t rasLocalHandleRunDiag(const struct rasDiagnosticsContext* ctx) {
 
   NCCLCHECKGOTO(getNewClientEntry(&client), ret, fail);
   client->internal = true;
-  NCCLCHECKGOTO(rasDiagnosticsClientInit(client, ctx, &reporter), ret, fail);
+  NCCLCHECKGOTO(rasDiagnosticsClientInit(client, ctx, ctx->triggerLocalDump ? &reporter : nullptr), ret, fail);
   client->status = RAS_CLIENT_DIAG_INIT;
   NCCLCHECKGOTO(rasClientRun(client, &closed), ret, fail);
   return ncclSuccess;

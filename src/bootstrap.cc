@@ -663,7 +663,8 @@ fail:
 
 NCCL_PARAM(StaggerRate, "UID_STAGGER_RATE", 7000);
 NCCL_PARAM(StaggerThreshold, "UID_STAGGER_THRESHOLD", 256);
-NCCL_PARAM(RasEnable, "RAS_ENABLE", 1);
+extern int64_t ncclParamRasEnable();
+
 ncclResult_t bootstrapInit(int nHandles, void* handles, ncclComm_t comm, ncclComm_t parent) {
   ncclResult_t res = ncclSuccess;
   int rank = comm->rank;
