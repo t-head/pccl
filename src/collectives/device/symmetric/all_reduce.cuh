@@ -302,9 +302,9 @@ __device__ __forceinline__ void pccl_symRun_AllReduce_RSxLD_AGxST(pcclSymkDevWor
   rendezvous.barrierWait(ncclCoopCta(), /*acquire=*/false);
 }
 
-template<template<typename> class Red, typename T, typename Args>
-__device__ __forceinline__ void pccl_symRun_AllReduce_AGxLL_R_impl(Args const* args) {
-  ncclSymkArgsHandler handler(args);
+template<template<typename> class Red, typename T>
+__device__ __forceinline__ void pccl_symRun_AllReduce_AGxLL_R_impl(pcclSymkDevWorkArgs const* args) {
+  ncclSymkArgsHandler handler(args, /*tableFree=*/true);
   ncclLLA2ASession<ncclCoopCta> ll(ncclCoopCta(), handler.comm, ncclTeamLsa(handler.comm), handler.lsaLLA2A,
                                  blockIdx.x, ncclSymkMaxThreads);
   uint64_t redOpArg = handler.devWork[0].redOpArg;
@@ -370,8 +370,8 @@ __device__ __forceinline__ void pccl_symRun_AllReduce_AGxLL_R_impl(Args const* a
   });
 }
 
-template<template<typename> class Red, typename T, typename Args>
-__device__ __forceinline__ void pccl_symRun_AllReduce_AGxLL_R(Args const* args) {
+template<template<typename> class Red, typename T>
+__device__ __forceinline__ void pccl_symRun_AllReduce_AGxLL_R(pcclSymkDevWorkArgs const* args) {
   pccl_symRun_AllReduce_AGxLL_R_impl<Red, T>(args);
 }
 

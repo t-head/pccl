@@ -334,9 +334,8 @@ static __device__ void allgather_LL_body(
   }
 }
 
-template<typename Args>
-static __device__ void pccl_symRun_AllGather_LL_impl(Args const* args) {
-  ncclSymkArgsHandler handler(args);
+static __device__ void pccl_symRun_AllGather_LL_impl(pcclSymkDevWorkArgs const* args) {
+  ncclSymkArgsHandler handler(args, /*tableFree=*/true);
   ncclLLA2ASession<ncclCoopCta> ll(ncclCoopCta(), handler.comm, ncclTeamLsa(handler.comm), handler.lsaLLA2A,
                                  blockIdx.x, ncclSymkMaxThreads);
   handler.singleWork<char>([&](size_t nSliceElts, size_t nAllElts,
@@ -549,7 +548,6 @@ __device__ __forceinline__ void pccl_symRun_AllGather_ST_2D(pcclSymkDevWorkArgs 
   pccl_symRun_AllGather_ST_2D_impl(args);
 }
 
-template<typename Args>
-__device__ __forceinline__ void pccl_symRun_AllGather_LL(Args const* args) {
+__device__ __forceinline__ void pccl_symRun_AllGather_LL(pcclSymkDevWorkArgs const* args) {
   pccl_symRun_AllGather_LL_impl(args);
 }

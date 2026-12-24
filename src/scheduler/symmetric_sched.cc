@@ -85,13 +85,15 @@ ncclResult_t ncclMakeSymmetricTaskList(
   struct ncclTaskColl* remainTasksTail = nullptr;
   bool foundSymm = false;
   // Fixed-size drivers select and submit one task per launch.
-  const bool singleOnly = !ncclSupportsVariableKernelArgs();
+  const bool singleOnly = !supportsVariableKernelArgs();
 
   memset(tasksSymByFnOpTy, 0, sizeof(tasksSymByFnOpTy));
   *remainTasksHead = nullptr;
 
-  // Keep the ordinary queue intact if the budget cannot fit one Symk work.
-  if (comm->workArgsBytes < pcclSymkDevWorkArgs::calcArgsSize(MAXCHANNELS, 1)) return ncclSuccess;
+  // LL always uses the fixed entry, even on a batching-capable driver.
+  if (comm->workArgsBytes < sizeof(pcclSymkFixedArgs)) return ncclSuccess;
+  const bool llOnlyBudget = !singleOnly &&
+      comm->workArgsBytes < pcclSymkDevWorkArgs::calcArgsSize(MAXCHANNELS, 1);
 
   if (!ncclIntruQueueEmpty(collTaskQueue)) {
     NCCLCHECK(ncclDevrInitOnce(comm));
@@ -153,7 +155,8 @@ ncclResult_t ncclMakeSymmetricTaskList(
         if (count > countMax) countMax = count;
         bool overflow = pcclSymkDevWorkArgs::calcArgsSize(MAXCHANNELS, nWorks + 1) > comm->workArgsBytes;
         // Empty tasks have no cells to share with a multi-work channel range.
-        if (singleOnly || overflow || task->count == 0 || task->next == nullptr || task->next->count == 0) {
+        if (singleOnly || overflow || task->count == 0 || task->next == nullptr ||
+            task->next->count == 0 || task->isSymLast) {
           task->isSymLast = 1;
           break;
         }
@@ -184,7 +187,13 @@ ncclResult_t ncclMakeSymmetricTaskList(
         }
       }
 
-      if (kernelId == ncclSymkKernelId_Count || needFallback) {
+      if (kernelId == ncclSymkKernelId_Count || needFallback || (llOnlyBudget && !isLLKernel)) {
+        // A batch can lose its last candidate when LL is excluded. Let the
+        // normal single-work picker apply all restrictions before fallback.
+        if (nWorks > 1 && kernelId == ncclSymkKernelId_Count) {
+          for (auto* t = headTask; !t->isSymLast; t = t->next) t->isSymLast = 1;
+          continue;
+        }
         // Cannot find appropriate symmetric kernel; fallback to legacy
         while (task != nullptr) {
           struct ncclTaskColl* next = task->next;
@@ -259,7 +268,8 @@ ncclResult_t ncclSymmetricTaskScheduler(
   ncclSymkKernelId kernelId = (ncclSymkKernelId)headTask->devFuncId;
   plan->symFuncIndex = (uint16_t)kernelId;
   int kernelIndex = ncclSymkGetKernelIndex(kernelId, headTask->opDev.op, headTask->datatype);
-  const bool fixed = !ncclSupportsVariableKernelArgs();
+  const bool isLL = (ncclSymkLLKernelMask() >> kernelId) & 1;
+  const bool fixed = isLL || !supportsVariableKernelArgs();
   plan->kernelFn = (fixed ? ncclSymkFixedKernelList : ncclSymkKernelList)[kernelIndex];
 
   task = headTask;
@@ -294,6 +304,7 @@ ncclResult_t ncclSymmetricTaskScheduler(
   workBufPtr = argsBuf->getWorks(nMaxChannels);
   argsBuf->nMaxChannels = nMaxChannels;
   argsBuf->maxDynamicSmem = 0;
+  argsBuf->channelStep = 0;
 
   while (!ncclIntruQueueEmpty(symTaskQueue)) {
     struct pcclSymkDevWork devWork = {};
@@ -384,7 +395,7 @@ ncclResult_t ncclSymmetricTaskScheduler(
     }
   }
   // A 1 KiB cell can require several RS_LL send passes on Zhenwu 810E. Use at most
-  // the tuned CTA budget, and keep the regular table when one pass suffices.
+  // the tuned CTA budget and keep the cell partition when one pass suffices.
   if (comm->compCap == 80 && kernelId == ncclSymkKernelId_ReduceScatter_LL &&
       workIndex == 1 && curChannel > 0 && curChannel < nMaxChannels &&
       size_t(totalCount) == size_t(curChannel)*cellCount) {
@@ -394,41 +405,19 @@ ncclResult_t ncclSymmetricTaskScheduler(
       const int blocks = int(DIVUP(packs*comm->nRanks, size_t(plan->threadPerBlock)));
       launchChannels = std::max(launchChannels, std::min(blocks, nMaxChannels));
     }
-    // A zero end boundary would wrap to 0xffff in the inclusive encoding.
+    // An expanded grid still needs at least one pack per CTA.
     launchChannels = std::min(launchChannels, int(packs));
-    if (launchChannels > curChannel) {
-      // Rewrite every launched channel, including any fabric expansion above.
-      // At most 64 cells (8192 packs) fit here, so 16-bit fractions decode exactly.
-      for (int c=0; c < launchChannels; ++c) {
-        const size_t end = (c+1)*packs/launchChannels;
-        workRangePtr[c].workHi = 0;
-        workRangePtr[c].fracHi = uint16_t(DIVUP(end*65536, packs)-1);
-      }
-      workBufPtr[0].nChannels = launchChannels;
-    }
   }
   plan->channelMask = launchChannels == 0 ? 0 : uint64_t(-1) >> (64 - launchChannels);
   if (fixed) {
     pcclSymkFixedArgs single = {};
+    single.args.kcomm = comm->symkState.kcomm;
+    // getWorks(0) points immediately after the header. The work covers the entire grid.
+    single.args.nMaxChannels = 0;
+    single.args.wholeWork = 1;
+    if (isLL) single.args.channelStep = uint32_t(cellPerChannel);
     single.work = workBufPtr[0];
-    if ((ncclSymkLLKernelMask() >> kernelId) & 1) {
-      // Normal LL partitions use integral 1 KiB cells. One LL pack is 8 bytes.
-      single.ll.packsPerCtaQ16 = (uint64_t(cellPerChannel) * (NCCL_SYM_KERNEL_CELL_SIZE / 8)) << 16;
-      single.ll.kcomm = comm->symkState.kcomm;
-      if (comm->compCap == 80 && launchChannels > curChannel) {
-        // floor(c*packs/launchChannels) is exact with the rounded-up Q16
-        // stride: both c and launchChannels are at most 64.
-        const size_t packs = DIVUP(size_t(logCount)*ncclTypeSize(datatype), size_t(8));
-        single.ll.packsPerCtaQ16 = DIVUP(packs << 16, launchChannels);
-      }
-    } else {
-      single.args.kcomm = comm->symkState.kcomm;
-      // getWorks(0) points immediately after the header. All CTAs run the
-      // one bulk callback, so no channel table is read.
-      single.args.nMaxChannels = 0;
-      single.args.wholeWork = 1;
-      single.work.nChannels = launchChannels;
-    }
+    single.work.nChannels = launchChannels;
     memcpy(argsBuf, &single, sizeof(single));
   } else {
     memcpy(&argsBuf->kcomm, &comm->symkState.kcomm, sizeof(comm->symkState.kcomm));

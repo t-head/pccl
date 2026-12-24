@@ -84,6 +84,8 @@ struct alignas(16) pcclSymkDevWorkArgs {
   int maxDynamicSmem; // ABI-reserved.
   // Complete single-work coverage, stored in existing header padding.
   uint32_t wholeWork;
+  // LL quota in whole cells. Expanded grids partition packs directly.
+  uint32_t channelStep;
 
   __host__ static constexpr size_t calcArgsSize(int nChannels, int nWorks) {
     return alignUp(sizeof(struct pcclSymkDevWorkArgs), 16)
@@ -99,22 +101,15 @@ struct alignas(16) pcclSymkDevWorkArgs {
 };
 
 static_assert(sizeof(pcclSymkDevWorkArgs) == alignUp(sizeof(ncclSymkDevComm)+2*sizeof(int),16),
-              "wholeWork must fit in the aligned Symk argument header");
+              "single-work metadata must fit in the aligned Symk argument header");
 
-// One by-value work on drivers without short argument buffers. Bulk uses
-// the ordinary wholeWork handler with an empty range table. LL only needs
-// the uniform pack stride, including expanded grids on Zhenwu 810E.
+// LL always carries one work. Fixed-size bulk uses the same layout with no range table.
 struct pcclSymkFixedArgs {
-  union {
-    pcclSymkDevWorkArgs args;
-    struct {
-      ncclSymkDevComm kcomm;
-      uint64_t packsPerCtaQ16;
-    } ll;
-  };
+  pcclSymkDevWorkArgs args;
   pcclSymkDevWork work;
 };
 static_assert(offsetof(pcclSymkFixedArgs, work) == sizeof(pcclSymkDevWorkArgs), "single-work layout");
+static_assert(sizeof(pcclSymkFixedArgs) == 368, "fixed Symk launch size");
 
 union pcclSymkDevWorkArgs4K {
   struct pcclSymkDevWorkArgs args;
@@ -159,7 +154,7 @@ ncclResult_t ncclSymkMakeDevWork(struct pcclComm* comm, struct ncclTaskColl* tas
 extern int const ncclSymkKernelCount;
 extern void* ncclSymkKernelList[];
 extern void* ncclSymkFixedKernelList[];
-bool ncclSupportsVariableKernelArgs();
+bool supportsVariableKernelArgs();
 extern int ncclSymkKernelRequirements[];
 
 // Kernel index lookup

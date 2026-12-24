@@ -45,14 +45,23 @@ mpirun -np 4 ./build/pcclSymkGroupTest
 ```
 
 The test selects the bulk AllGather, AllReduce and ReduceScatter kernels,
-requests four CTAs and sets a 1 KiB work budget. Rank zero verifies the
+requests four CTAs by default (override with `PCCL_SYM_CTAS`) and sets a 1 KiB work budget. Rank zero verifies the
 selected kernel and work counts for each eager and captured submission.
-HGGC driver 7.1 or later must batch three works and split nine into seven
-and two. Earlier or unknown versions must schedule one work per launch.
+Run with the same driver capability on all ranks. Rank zero expects HGGC
+driver 7.1 or later to batch three works and split nine into seven and two.
+Earlier or unknown versions must schedule one work per launch.
 Every rank checks the results and guards for independent in-place and
 out-of-place buffers, an empty call and two replays with different inputs.
 A missing or unexpected launch or a numerical mismatch returns a nonzero
 exit status. No manual log check is needed.
+
+On four ranks with switched ICN, leave kernel overrides unset and run the
+automatic selection case. Each of two independent 32 KiB FP32 Sum AllReduces
+must produce its own LL plan, including when batching is available.
+
+```sh
+mpirun -np 4 ./build/pcclSymkGroupTest --auto-ll
+```
 
 Run the mixed-alignment hierarchical AllGather case with 8 or 16 ranks.
 Sixteen ranks also exercise forwarding between groups. The existing

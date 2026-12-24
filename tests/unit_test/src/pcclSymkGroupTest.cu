@@ -90,7 +90,8 @@ static float value(int w, int rank, int replay, int i) {
 }
 
 static void checkGroup(pcclComm_t comm, hggcStream_t stream, int rank, int ranks,
-                       Op op, bool inPlace, const std::vector<int>& counts, FILE* log, int limit) {
+                       Op op, bool inPlace, const std::vector<int>& counts, FILE* log, int limit,
+                       const char* kernel = nullptr) {
   std::vector<int> offsets;
   const int works = std::count_if(counts.begin(), counts.end(), [](int n) { return n != 0; });
   int capacity = 0;
@@ -152,7 +153,7 @@ static void checkGroup(pcclComm_t comm, hggcStream_t stream, int rank, int ranks
     }
     HGGCCHECK(hggcStreamSynchronize(stream));
     // Eager and capture each schedule once. Replay reuses the captured plans.
-    checkPlans(log, kernels[op], pass < 2 ? works : 0, limit);
+    checkPlans(log, kernel ? kernel : kernels[op], pass < 2 ? works : 0, limit);
     HGGCCHECK(hggcMemcpy(got.data(), buffer, bytes, hggcMemcpyDeviceToHost));
     for (int w = 0; w < (int)counts.size(); ++w) {
       for (int i = 0; i < counts[w]; ++i) {
@@ -221,13 +222,18 @@ int main(int argc, char** argv) {
   MPICHECK(MPI_Comm_size(MPI_COMM_WORLD, &ranks));
   const bool help = argc == 2 && (!strcmp(argv[1], "--help") || !strcmp(argv[1], "-h"));
   const char* kernel = std::getenv("PCCL_SYM_KERNEL");
+  const bool autoLL = argc == 2 && !strcmp(argv[1], "--auto-ll");
   const bool test2D = (argc == 2 && !strcmp(argv[1], "--st-2d")) ||
                       (argc == 1 && kernel && !strcmp(kernel, "AllGather_ST_2D"));
-  if (help || (argc != 1 && !test2D)) {
-    if (rank == 0) printf("Usage: mpirun -np 4 ./build/pcclSymkGroupTest\n"
+  if (help || (argc != 1 && !test2D && !autoLL)) {
+    if (rank == 0) printf("Usage: mpirun -np 4 ./build/pcclSymkGroupTest [--auto-ll]\n"
                           "       mpirun -np 8 ./build/pcclSymkGroupTest --st-2d\n");
     MPICHECK(MPI_Finalize());
     return help ? 0 : 1;
+  }
+  if (autoLL && ranks != 4) {
+    if (rank == 0) fprintf(stderr, "Use four ranks on a switched ICN for --auto-ll.\n");
+    MPI_Abort(MPI_COMM_WORLD, 1);
   }
   if (test2D ? (ranks != 8 && ranks != 16) : (ranks < 2 || ranks > 8)) {
     if (rank == 0) fprintf(stderr, "Use 8 or 16 local ranks for ST_2D and 2 to 8 for grouped tests.\n");
@@ -235,9 +241,11 @@ int main(int argc, char** argv) {
   }
   // Pin this fixture to bulk ST, LD/ST and LD (bits 3, 1 and 7), or ST_2D (bit 5).
   configure("PCCL_ENABLE_EXT_KERNEL", "0");
-  configure("PCCL_SYM_KERNEL_ID", test2D ? "32" : "138");
-  configure("PCCL_SYM_CTAS", "4");
-  configure("PCCL_WORK_ARGS_BYTES", "1024");
+  if (!autoLL) {
+    configure("PCCL_SYM_KERNEL_ID", test2D ? "32" : "138");
+    if (!std::getenv("PCCL_SYM_CTAS")) configure("PCCL_SYM_CTAS", "4");
+    configure("PCCL_WORK_ARGS_BYTES", "1024");
+  }
   FILE* log = rank == 0 ? capturePlans() : nullptr;
   HGGCCHECK(hggcSetDevice(rank));
   pcclUniqueId id;
@@ -247,7 +255,10 @@ int main(int argc, char** argv) {
   hggcStream_t stream;
   PCCLCHECK(pcclCommInitRank(&comm, ranks, id, rank));
   HGGCCHECK(hggcStreamCreate(&stream));
-  if (test2D) {
+  if (autoLL) {
+    // Two independent 32 KiB FP32 sums must each keep the automatic LL choice.
+    checkGroup(comm, stream, rank, ranks, Reduce, false, {8192, 8192}, log, 1, "AllReduce_AGxLL_R");
+  } else if (test2D) {
     checkGather2D(comm, stream, rank, ranks);
     checkPlans(log, "AllGather_ST_2D", 1, 1);
   } else {
@@ -269,7 +280,8 @@ int main(int argc, char** argv) {
   PCCLCHECK(pcclCommDestroy(comm));
   HGGCCHECK(hggcStreamDestroy(stream));
   if (rank == 0) printf("%s passed on %d ranks\n",
-                        test2D ? "ST_2D mixed input alignment" : "Grouped symmetric collectives", ranks);
+                        test2D ? "ST_2D mixed input alignment" :
+                        autoLL ? "Automatic LL dispatch" : "Grouped symmetric collectives", ranks);
   if (log) fclose(log);
   MPICHECK(MPI_Finalize());
   return testSuccess;

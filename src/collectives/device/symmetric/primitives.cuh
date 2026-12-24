@@ -86,9 +86,9 @@ struct ncclSymkArgsHandler {
   pcclSymkDevWork const* __restrict__ devWork;
   struct pcclSymkDevWork const* currentWork;
   bool wholeWork;
-  uint64_t packsPerCtaQ16 = 0;
+  uint32_t channelStep;
 
-  __device__ ncclSymkArgsHandler(pcclSymkDevWorkArgs const* args):
+  __device__ ncclSymkArgsHandler(pcclSymkDevWorkArgs const* args, bool tableFree = false):
     comm(args->kcomm.devComm),
     lsaLLA2A(args->kcomm.lsaLLA2A),
     ginOutbox(args->kcomm.ginOutbox),
@@ -96,18 +96,10 @@ struct ncclSymkArgsHandler {
     ginCounterPerBlock(args->kcomm.ginCounterPerBlock),
     ginSyncHandle(args->kcomm.ginSyncHandle) {
     channelWorkRange = args->getWorkRange();
-    devWork = args->getWorks(args->nMaxChannels);
+    devWork = args->getWorks(tableFree ? 0 : args->nMaxChannels);
     currentWork = nullptr;
     wholeWork = args->wholeWork == 1;
-  }
-
-  // Only the fixed LL entry has no range table. Bulk keeps the normal handler.
-  __device__ ncclSymkArgsHandler(pcclSymkFixedArgs const* args):
-    comm(args->ll.kcomm.devComm), lsaLLA2A(args->ll.kcomm.lsaLLA2A),
-    ginOutbox(args->ll.kcomm.ginOutbox), ginInboxRail(args->ll.kcomm.ginInboxRail),
-    ginCounterPerBlock(args->ll.kcomm.ginCounterPerBlock), ginSyncHandle(args->ll.kcomm.ginSyncHandle),
-    channelWorkRange(nullptr), devWork(&args->work), currentWork(nullptr),
-    wholeWork(true), packsPerCtaQ16(args->ll.packsPerCtaQ16) {
+    channelStep = tableFree ? args->channelStep : 0;
   }
 
   __device__ uint64_t redOpArg() const { return currentWork->redOpArg; }
@@ -186,34 +178,28 @@ struct ncclSymkArgsHandler {
     }
   }
 
-  template<typename T, bool splitPacks=false, typename Fn>
-  __device__ void singleWork(Fn const& fn, unsigned channel = blockIdx.x) {
-    constexpr int EltPerCell = NCCL_SYM_KERNEL_CELL_SIZE / sizeof(T);
-    // LL always receives one work with both local addresses resolved by the host.
-    struct pcclSymkDevWork const& dw = devWork[0];
-    if (channelWorkRange == nullptr) {
-      constexpr int EltPerPack = 8/sizeof(T);
-      size_t lo = ((channel*packsPerCtaQ16) >> 16) * EltPerPack;
-      size_t hi = min((((channel+1)*packsPerCtaQ16) >> 16) * EltPerPack, dw.nElts);
-      currentWork = &dw;
-      fn(hi - lo, dw.nElts, ncclSymPtr<T>(nullptr, dw.inputOff) + lo,
-         ncclSymPtr<T>(nullptr, dw.outputOff) + lo);
-      return;
+  template<typename T, typename Fn>
+  __device__ void singleWork(Fn const& fn) {
+    constexpr uint32_t EltPerCell = NCCL_SYM_KERNEL_CELL_SIZE/sizeof(T);
+    constexpr uint32_t EltPerPack = 8/sizeof(T);
+    auto const& dw = devWork[0];
+    const uint32_t count = uint32_t(dw.nElts);
+    const uint32_t block = blockIdx.x;
+    uint32_t lo, hi;
+    if (dw.nChannels > divUp(count, EltPerCell)) {
+      // Fewer than 64 cells and at most 64 CTAs, so both products fit in 32 bits.
+      const uint32_t packs = divUp(count, EltPerPack);
+      const uint32_t blocks = dw.nChannels;
+      lo = (block*packs/blocks)*EltPerPack;
+      hi = min(((block+1)*packs/blocks)*EltPerPack, count);
+    } else {
+      const uint32_t stride = channelStep*EltPerCell;
+      lo = block*stride;
+      hi = min(lo + stride, count);
     }
-    size_t nCells = divUp(dw.nElts, EltPerCell);
-    // Use the upstream range encoding for both cell and pack boundaries.
-    // Zhenwu 810E expands only single-work RS_LL grids beyond the cell count.
-    const bool packUnits = symkPpu10 && splitPacks && gridDim.x > nCells;
-    const size_t units = packUnits ? divUp(dw.nElts, size_t(8/sizeof(T))) : nCells;
-    const int elements = packUnits ? 8/sizeof(T) : EltPerCell;
-    uint32_t fracLo = channel == 0 ? 0 : channelWorkRange[channel-1].fracHi + 1;
-    uint32_t fracHi = channelWorkRange[channel].fracHi + 1;
-    size_t indexLo = ((fracLo * units) >> 16) * elements;
-    size_t indexHi = min(((fracHi * units) >> 16) * elements, dw.nElts);
     currentWork = &dw;
-    fn(indexHi - indexLo, dw.nElts,
-       ncclSymPtr<T>(symkPpu10 ? nullptr : dw.inputWin, dw.inputOff) + indexLo,
-       ncclSymPtr<T>(symkPpu10 ? nullptr : dw.outputWin, dw.outputOff) + indexLo);
+    fn(hi - lo, dw.nElts, ncclSymPtr<T>(nullptr, dw.inputOff) + lo,
+       ncclSymPtr<T>(nullptr, dw.outputOff) + lo);
   }
 
 };

@@ -245,6 +245,8 @@ __device__ __forceinline__ void pccl_symRun_ReduceScatter_LD(pcclSymkDevWorkArgs
                             ncclSymPtr<T> input, ncclSymPtr<T> output) {
     bool incPrecision = handler.incPrecision();
     uint64_t redOpArg = handler.redOpArg();
+    // Keep rank references local to this callback for HGCC register reuse.
+    // The barrier session still belongs to the physical CTA.
     ncclDevComm const workComm = handler.comm;
     ncclSymkPrims prim(workComm, workBlock, workNBlocks, handler.comm.resourceWindow_inlined.stride4G, bar);
 
@@ -322,31 +324,19 @@ __device__ __forceinline__ void pccl_symRun_ReduceScatter_LL_body(
     nPacks -= tn;
   }
 }
-template<template<typename> class Red, typename T, typename Args>
-__device__ __forceinline__ void pccl_symRun_ReduceScatter_LL(Args const* args) {
-  ncclSymkArgsHandler handler(args);
+template<template<typename> class Red, typename T>
+__device__ __forceinline__ void pccl_symRun_ReduceScatter_LL(pcclSymkDevWorkArgs const* args) {
+  ncclSymkArgsHandler handler(args, /*tableFree=*/true);
   ncclLLA2ASession<ncclCoopCta> ll(ncclCoopCta(), handler.comm, ncclTeamLsa(handler.comm), handler.lsaLLA2A,
                                  blockIdx.x, ncclSymkMaxThreads);
   uint64_t redOpArg = handler.devWork[0].redOpArg;
   Red<typename ncclSymAccumType<Red, T>::Type> red(redOpArg);
-  const bool splitCell = !symkPpu10 && gridDim.x > 1 &&
-                         handler.devWork[0].nElts*sizeof(T) == NCCL_SYM_KERNEL_CELL_SIZE;
-  handler.singleWork<T, /*splitPacks=*/true>([&](size_t nSliceElts, size_t nAllElts,
+  handler.singleWork<T>([&](size_t nSliceElts, size_t nAllElts,
                            ncclSymPtr<T> inputPtr, ncclSymPtr<T> outputPtr) {
     ncclSymkPrims prim(handler.comm, 0, 1, handler.comm.resourceWindow_inlined.stride4G, ll);
 
     using Pack = BytePack<8>;
     constexpr int EltPerPack = 8/sizeof(T);
-    if (splitCell) {
-      // All physical CTAs decode logical channel zero, then take disjoint
-      // pack ranges within its single cell. Each CTA keeps its own LL row.
-      constexpr int PacksPerCell = NCCL_SYM_KERNEL_CELL_SIZE / sizeof(Pack);
-      const int begin = (blockIdx.x*PacksPerCell) / gridDim.x;
-      const int end = ((blockIdx.x+1)*PacksPerCell) / gridDim.x;
-      inputPtr = inputPtr + begin*EltPerPack;
-      outputPtr = outputPtr + begin*EltPerPack;
-      nSliceElts = (end-begin)*EltPerPack;
-    }
     int nElts = nSliceElts;
     int nPacks = divUp(nElts, EltPerPack);
     T* input = inputPtr.localPtr();
@@ -360,5 +350,5 @@ __device__ __forceinline__ void pccl_symRun_ReduceScatter_LL(Args const* args) {
     } else {
       pccl_symRun_ReduceScatter_LL_body<T>(prim, red, input, output, nElts, nPacks, nAllElts);
     }
-  }, splitCell ? 0 : blockIdx.x);
+  });
 }

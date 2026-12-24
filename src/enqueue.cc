@@ -124,7 +124,7 @@ ncclResult_t ncclInitKernelsForDevice(size_t* maxStackSize) {
   // Keep track if we already visited a function pointer.
   void* lru[2] = {nullptr, nullptr};
   NCCLCHECK(ncclScanKernelMaxStackSize(ncclKerns, KernelCount, lru, maxStackSize));
-  auto* symKernels = ncclSupportsVariableKernelArgs() ? ncclSymkKernelList : ncclSymkFixedKernelList;
+  auto* symKernels = supportsVariableKernelArgs() ? ncclSymkKernelList : ncclSymkFixedKernelList;
   NCCLCHECK(ncclScanKernelMaxStackSize(symKernels, ncclSymkKernelCount, lru, maxStackSize));
   return ncclSuccess;
 }
@@ -589,6 +589,9 @@ static void HGGCRT_CB hostStreamPlanCallback(void *plan_) {
   ncclResult_t result = hostStreamPlanTask(plan->comm, plan);
   if (result != ncclSuccess) {
     ERROR("hostStreamPlanCallback() failed : %s", pcclGetErrorString(result));
+    // Group cleanup skips submitted callbacks. The task queued nothing on failure.
+    (void)ncclCommSetAsyncError(plan->comm, result);
+    if (!plan->persistent) ncclIntruQueueMpscEnqueue(&plan->comm->callbackQueue, &plan->reclaimer);
   }
 }
 
@@ -1805,7 +1808,7 @@ static ncclResult_t scheduleCollTasksToPlan(ncclComm_t comm, struct ncclKernelPl
   return ncclSuccess;
 }
 
-bool ncclSupportsVariableKernelArgs() {
+bool supportsVariableKernelArgs() {
   // Variable-length kernel arguments require HGGC driver 7.1 or later.
   static const bool supported = [] {
     uint version = PCCL_UNDEF_DRIVER_VERSION;
@@ -1853,7 +1856,7 @@ static ncclResult_t finishPlan(ncclComm_t comm, struct ncclKernelPlan* plan) {
   plan->kernelArgsSize = sizeof(struct ncclDevKernelArgs) + batchBytes;
   plan->kernelArgsSize += (plan->workStorageType == ncclDevWorkStorageTypeArgs) ? workBytes : 0;
   plan->kernelArgsSize = alignUp(plan->kernelArgsSize, 16);
-  if (!ncclSupportsVariableKernelArgs()) plan->kernelArgsSize = kMaxKernelArgsBytes;
+  if (!supportsVariableKernelArgs()) plan->kernelArgsSize = kMaxKernelArgsBytes;
   plan->kernelArgs = (struct ncclDevKernelArgs*)ncclMemoryStackAlloc(&comm->memScoped, plan->kernelArgsSize, /*align=*/16);
   plan->kernelArgs->comm = comm->devComm;
   plan->kernelArgs->channelMask = plan->channelMask;
@@ -2083,9 +2086,20 @@ ncclResult_t ncclLaunchPrepare(ncclComm_t comm) {
   // A captured host node retains a plan pointer. Give the graph the entire
   // list before adding any such node, including for mixed Symk/proxy groups.
   if (persistent) {
-    NCCLCHECKGOTO(ncclCudaGraphAddDestructor(planner->capturingGraph, persistentDestructor, (void*)planHead), result, failure);
+    // Creation transfers the list to the user object, even if moving it to the graph fails.
+    hggcUserObject_t object;
+    HGGCCHECKGOTO(hggcUserObjectCreate(&object, planHead, persistentDestructor, 1,
+                                       hggcUserObjectNoDestructorSync), result, failure);
     comm->sharedRes->persistentRefs += nPlans;
     comm->localPersistentRefs += nPlans;
+    hggcError_t retained = hggcGraphRetainUserObject(planner->capturingGraph.graph, object, 1,
+                                                     hggcGraphUserObjectMove);
+    if (retained != hggcSuccess) {
+      // Releasing the initial reference runs persistentDestructor. Never reclaim the list twice.
+      planner->unlaunchedPlansHead = nullptr;
+      HGGCCHECKIGNORE(hggcUserObjectRelease(object, 1));
+      HGGCCHECK(retained);
+    }
   }
 
   if (persistent || ncclCudaLaunchBlocking || comm->sharedRes->persistentRefs != 0) {

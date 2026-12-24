@@ -119,6 +119,12 @@ def kernel_conds(k):
   if arch == 0: return None
   return "(defined __HGGC_ARCH__) && (__HGGC_ARCH__ >= %d)"%arch
 
+def is_ll(k):
+  return k.algo in ("LL", "AGxLL_R")
+
+def entry_modes(k):
+  return (True,) if is_ll(k) else (False, True)
+
 def entry_name(k, fixed):
   return kernel_cname(k) + ("_fixed" if fixed else "")
 
@@ -129,9 +135,7 @@ def instantiate(k, fixed):
   run = "pccl_symRun_" + k.coll + '_' + k.algo
   if k.coll in reductions:
     run += "<{}, {}>".format(red_to_Func[k.red], ty_to_cxxtype[k.ty])
-  # Only fixed LL uses the packed stride. Both bulk entries take the normal header.
-  arg = "&params" if fixed and k.algo in ("LL", "AGxLL_R") else "&params.args"
-  call = "  {}({});".format(run, arg)
+  call = "  {}(&params.args);".format(run)
   cond = kernel_conds(k)
   if cond:
     call = "  #if {}\n{}\n  #endif".format(cond, call)
@@ -171,7 +175,7 @@ for (fname, coll), ks in kernels_by_file.items():
     emitln(f, '#include "symmetric/kernel.cuh"')
     emitln(f, '#include "symmetric/{coll}.cuh"'.format(coll=coll_to_lower[coll]))
     for k in ks:
-      for fixed in (False, True):
+      for fixed in entry_modes(k):
         emitln(f, instantiate(k, fixed))
 
 # Generate <gensrc>/symmetric_kernels.cc
@@ -184,12 +188,14 @@ with open(os.path.join(gensrc, "symmetric_kernels.cc"), "w") as f:
   emitln(f, '')
 
   emitln(f, 'extern int const ncclSymkKernelCount = %d;' % len(kernel_list))
-  for fixed, table in ((False, "ncclSymkKernelList"), (True, "ncclSymkFixedKernelList")):
-    for k in kernel_list:
+  # LL has one by-value entry on both driver paths, including during kernel attribute setup.
+  for k in kernel_list:
+    for fixed in entry_modes(k):
       emitln(f, '__global__ void {}({} const);'.format(entry_name(k, fixed), entry_type(fixed)))
+  for fixed, table in ((False, "ncclSymkKernelList"), (True, "ncclSymkFixedKernelList")):
     emitln(f, 'void* ' + table + '[] = {')
     for k in kernel_list:
-      emitln(f, '  (void*){},'.format(entry_name(k, fixed)))
+      emitln(f, '  (void*){},'.format(entry_name(k, fixed or is_ll(k))))
     emitln(f, '  nullptr};')
     emitln(f, '')
 
