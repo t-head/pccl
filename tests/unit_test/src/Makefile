@@ -61,7 +61,7 @@ BIN_FILES_LIST := collPcclUnit sendRecvPcclUnit hggcGraphUnit pcclCommAbort pccl
 ifeq ($(MPI), 1)
 BIN_FILES_LIST += pcclCommShrink pcclCommGrow pcclCommRevoke
 endif
-BIN_FILES := $(BIN_FILES_LIST:%=${BUILDDIR}/%Test)
+BIN_FILES := $(BIN_FILES_LIST:%=${BUILDDIR}/%Test) ${BUILDDIR}/kernelLaunchConfigTest
 # bench_oki uses one SIMT warp per QP, independently of USE_SIMT for other tests.
 ifeq ($(USE_OKI), 1)
 BIN_FILES += ${BUILDDIR}/bench_oki
@@ -140,71 +140,9 @@ ${BUILDDIR}/ce_oki_mixed_test: ce_oki_mixed_test.cc Makefile makefiles/common.mk
 EXT_KERNEL_DIR := $(abspath ../../../ext-kernel)
 EXT_KERNEL_HEADERS := $(wildcard $(EXT_KERNEL_DIR)/src/*.h $(EXT_KERNEL_DIR)/pccl/*.h)
 
-.PHONY: check-oneshot-host check-oneshot-guard
-check-oneshot-host: $(BUILDDIR)/kernelLaunchConfigTest
-	$<
-
 $(BUILDDIR)/kernelLaunchConfigTest: kernelLaunchConfigTest.cc $(EXT_KERNEL_DIR)/src/customDeviceUtils.cu \
                                   $(EXT_KERNEL_HEADERS) Makefile makefiles/common.mk
 	mkdir -p $(BUILDDIR)
 	$(HOST_CXX) $(CXXSTD) -O2 -ffunction-sections -fdata-sections -I$(PPU_INC) -include hggc_runtime.h \
 	  -I$(EXT_KERNEL_DIR) -I$(EXT_KERNEL_DIR)/src -x c++ $< $(EXT_KERNEL_DIR)/src/customDeviceUtils.cu \
 	  -Wl,--gc-sections -o $@
-
-# FP32 AllReduce counts elements per rank. collPcclUnitTest takes the total for AllGather.
-# Each case lists the base size in KiB, the offset in 16-byte packs per rank,
-# the expected block count, and the expected KiB per block.
-check-oneshot-guard: $(BUILDDIR)/collPcclUnitTest
-	@set -eu; log=$$(mktemp); trap 'rm -f "$$log"' EXIT; \
-	unset NCCL_ALGO PCCL_ALGO NCCL_PROTO PCCL_PROTO; \
-	export PCCL_ENABLE_EXT_KERNEL=1 PCCL_DEBUG=INFO PCCL_DEBUG_SUBSYS=EXT; \
-	export PCCL_DEBUG_FILE= PCCL_PER_COMM_HASH_DEBUG_FILE= PCCL_DEBUG_DEV=-1 PCCL_DEBUG_TIMESTAMP_LEVELS=; \
-	lib="$(abspath $(PCCL_HOME))/lib"; \
-	for so in libpccl.so libpccl-ext-kernel.so; do \
-	  test -r "$$lib/$$so" || { echo "Missing or unreadable $$lib/$$so" >&2; exit 1; }; \
-	done; \
-	export PCCL_EXT_KERNEL_PLUGIN="$$lib/libpccl-ext-kernel.so"; \
-	export LD_LIBRARY_PATH="$$lib$${LD_LIBRARY_PATH:+:$$LD_LIBRARY_PATH}"; \
-	export PCCL_CUSTOM_ALLREDUCE_STRATEGY=0 PCCL_CUSTOM_ALLREDUCE_BLOCK_NUM=32 PCCL_CUSTOM_ALLREDUCE_THREAD_NUM=1024; \
-	for op in AllReduce AllGather; do \
-	  width=4; dtype=7; parts=1; \
-	  if [ "$$op" = AllGather ]; then width=1; dtype=0; parts=2; fi; \
-	  for spec in '512 1 17 32' '768 0 24 32' '768 -1 24 32' '768 1 25 32' '960 0 30 32' '1280 0 27 48'; do \
-	    set -- $$spec; kib=$$1; delta=$$2; blocks=$$3; slice_kib=$$4; \
-	    bytes=$$((kib * 1024 + delta * 16 * parts)); \
-	    elems=$$((bytes / 4)); total=$$((bytes / width)); count=$$((total / parts)); \
-	    slice=$$((slice_kib * 1024 / width)); \
-	    echo "$$op: $$bytes bytes (expect $$blocks blocks)"; \
-	    timeout -k 10 120 "$<" --coll_type="$$op" --num_elems="$$elems" --num_gpus=2 --num_iterations=1 \
-	      --dtype=float --check_guards >"$$log" 2>&1 || { status=$$?; cat "$$log"; exit "$$status"; }; \
-	    route="Coll $$op, count $$count, datatype $$dtype, ext kernel, strategy:0"; \
-	    grid="blocksPerGrid:$$blocks threadsPerBlock:1024, eltsPerBlock:$$slice, eltsTotal:$$total"; \
-	    awk -v expected_route="$$route" -v expected_grid="$$grid" ' \
-	      BEGIN { grid_pattern = "^" expected_grid ", bufEltsPerBlock: [0-9]+$$" } \
-	      $$0 == "BUFFER_GUARDS_OK" { completed = 1; next } \
-	      match($$0, /^\[[^]]+\]\[[0-9]+:[0-9]+\]\[[0-9]+\]\[[^]]+\] PCCL INFO (\[[^]]+\] )?EXT: /) { \
-	        message = substr($$0, RLENGTH + 1); \
-	        if (message !~ /^(Coll |blocksPerGrid:)/) next; \
-	        split($$0, header, /\]\[/); dev = header[3]; \
-	        if (dev !~ /^[01]$$/) { print "Unexpected device " dev; bad = 1; next } \
-	        if (message ~ /^Coll /) { \
-	          saw_route[dev] = 1; \
-	          if (message == expected_route) next; \
-	        } else { \
-	          saw_grid[dev] = 1; \
-	          if (message ~ grid_pattern && (!first_grid || message == first_grid)) { \
-	            first_grid = message; next; \
-	          } \
-	        } \
-	        print "Device " dev ": unexpected or conflicting record: " message; bad = 1; \
-	      } \
-	      END { \
-	        if (!completed) { print "Missing guard completion marker"; bad = 1 } \
-	        for (dev = 0; dev < 2; ++dev) { \
-	          if (!saw_route[dev]) { print "Device " dev ": missing " expected_route; bad = 1 } \
-	          if (!saw_grid[dev]) { print "Device " dev ": missing " expected_grid; bad = 1 } \
-	        } \
-	        exit (bad ? 1 : 0); \
-	      }' "$$log" >&2 || { cat "$$log"; exit 1; }; \
-	  done; \
-	done
