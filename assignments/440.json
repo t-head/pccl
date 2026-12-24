@@ -1,0 +1,21 @@
+{
+  "classification": {
+    "base_ref": "main",
+    "head_sha": "9e600c529898b4aa6b79800f5d80252897f35da9",
+    "input_fingerprint": "63f170672c626c4c164c122684c1b587c4c0f6f59bf5f93bd29471abc2957f9a",
+    "omitted_patches": [],
+    "pr_number": 440,
+    "proposal": {
+      "additional_modules": [],
+      "modules": [
+        "ras"
+      ],
+      "reason": "src/ras/ras.cc adds the RUN_RAS_DIAGNOSTICS control plus ncclRunRasDiagnostics and a new RAS_RUN_DIAG notification path so the RAS thread executes communicator-scoped diagnostics during startup; related edits in src/ras/diagnostics_comm_state.cc, diagnostics_paths.cc, diagnostics.cc, and monitor.cc change RAS collection/report timing and gate monitor reads on successful init. src/init.cc only hooks this RAS-owned behavior into initialization, so the substantive ownership stays with ras rather than communicator."
+    },
+    "run_number": 940
+  },
+  "pending_run_id": 51551291498,
+  "reviewers": {
+    "ras": 341751581
+  }
+}
