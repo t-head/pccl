@@ -1582,106 +1582,117 @@ static ncclResult_t scheduleP2pTasksToPlan(ncclComm_t comm, int* p2pEpoch, int* 
       ssize_t totSendBytes = -1, totRecvBytes = -1;
       if (send != NULL) totSendBytes = send->bytes;
       if (recv != NULL) totRecvBytes = recv->bytes;
-      int nChannelsSend = comm->p2pnChannelsPerPeer, nChannelsRecv = comm->p2pnChannelsPerPeer;
-      // Gate switch channel/alignment tuning per task so mixed groups keep matching send/recv partitioning.
-      const bool isSendGatherScatter = send != NULL &&
-          (send->collAPI == ncclFuncGather || send->collAPI == ncclFuncScatter);
-      const bool isRecvGatherScatter = recv != NULL &&
-          (recv->collAPI == ncclFuncGather || recv->collAPI == ncclFuncScatter);
-      ssize_t sendChunkSize = getP2pChunkSize(comm, totSendBytes, nChannelsMin, nChannelsMax, stepSize, SENDRECV_SLICEFACTOR*stepSize, &nChannelsSend, isSendGatherScatter);
-      ssize_t recvChunkSize = getP2pChunkSize(comm, totRecvBytes, nChannelsMin, nChannelsMax, stepSize, SENDRECV_SLICEFACTOR*stepSize, &nChannelsRecv, isRecvGatherScatter);
-      int nChannels[2] = {recv ? nChannelsRecv : 0, send ? nChannelsSend : 0};
-      int concurrentTasks[2] = {0, 0};
-      if (comm->ncclNet->setNetAttr) {
-        int maxConcurrent = comm->p2pnChannels / std::max(nChannels[0], nChannels[1]) * NCCL_MAX_DEV_WORK_P2P_PER_BATCH;
-        concurrentTasks[0] = std::min(planTotalTasks[0], maxConcurrent);
-        concurrentTasks[1] = std::min(planTotalTasks[1], maxConcurrent);
-      }
-      // Ensure room for worst case of one new batch per channel.
-      int maxNBatches = 0;
-      if (send && (nChannelsSend > maxNBatches)) {
-        maxNBatches = nChannelsSend;
-      }
-      if (recv && (nChannelsRecv > maxNBatches)) {
-        maxNBatches = nChannelsRecv;
-      }
-      if (!testBudget(budget, plan->nWorkBatches+maxNBatches, plan->workBytes + maxNBatches * sizeof(struct ncclDevWorkP2p))) {
-        if (plan->nWorkBatches == 0 && plan->workBytes == 0) {
-          ERROR("P2P operation with %d channels cannot fit in an empty plan: %zu batch bytes and %zu work bytes, "
-                "with %zd bytes available in args and %zd bytes outside args",
-                maxNBatches, maxNBatches * sizeof(struct ncclDevWorkBatch),
-                maxNBatches * sizeof(struct ncclDevWorkP2p), budget->inArgsBytes, budget->outArgsBytes);
-          for (int r = 0; r < nRanks; r++) {
-            while (!ncclIntruQueueEmpty(&peers[r].sendQueue)) {
-              struct ncclTaskP2p* task = ncclIntruQueueDequeue(&peers[r].sendQueue);
-              ncclMemoryPoolFree(&comm->memPool_ncclTaskP2p, task);
-            }
-            while (!ncclIntruQueueEmpty(&peers[r].recvQueue)) {
-              struct ncclTaskP2p* task = ncclIntruQueueDequeue(&peers[r].recvQueue);
-              ncclMemoryPoolFree(&comm->memPool_ncclTaskP2p, task);
-            }
-          }
-          planner->nTasksP2p = 0;
-          planner->nTasksP2pSend = 0;
-          planner->nTasksP2pRecv = 0;
-          planner->nTasksP2pAlltoall = 0;
-          ncclMemoryPoolFree(&comm->memPool_ncclKernelPlan, plan);
-          return ncclInvalidUsage;
-        }
-        return ncclSuccess;
-      }
-      ssize_t sendOffset = 0;
-      ssize_t recvOffset = 0;
-      int sendRemaining = 1, recvRemaining = 1;
-      int chunk = 0;
-      do {
-        int channelId = pcclP2pChannelId(comm, *p2pRound, chunk);
-        ssize_t sendBytes = totSendBytes - sendOffset;
-        ssize_t recvBytes = totRecvBytes - recvOffset;
-        if (sendBytes > sendChunkSize) { sendBytes = sendChunkSize; } else { sendRemaining = 0; }
-        if (recvBytes > recvChunkSize) { recvBytes = recvChunkSize; } else { recvRemaining = 0; }
-        // 0-bytes send/recv are considered as syncs. Make sure we only add syncs when requested
-        // (total size == 0), otherwise set size to -1 so that the kernel skips the operation.
-        if (sendBytes == 0 && totSendBytes != 0) sendBytes = -1;
-        if (recvBytes == 0 && totRecvBytes != 0) recvBytes = -1;
-        if (sendBytes >= 0 || recvBytes >= 0) {
-          struct ncclTaskP2p* p2pTasks[2] = { recv, send };
-          int maxP2pWorkPerBatch = NCCL_MAX_DEV_WORK_P2P_PER_BATCH;
-          if (pcclEnableGlobalIcnP2pThroughSwitchOpt(comm) &&
-              (nChannelsRecv == comm->p2pnChannelsPerPeer || nChannelsSend == comm->p2pnChannelsPerPeer)) {
-            if (pureAlltoallGroup) {
-              // Only native AllToAll has communicator-wide symmetric peer sizes.
-              maxP2pWorkPerBatch = getP2pSwitchMaxWorkPerBatch(comm, std::max(totSendBytes, totRecvBytes));
-            } else if (bidirectionalGroup) {
-              // Cap bidirectional non-AllToAll groups to 1 work/batch; unidirectional Gather/Scatter keeps the default batch limit.
-              maxP2pWorkPerBatch = 1;
-            }
-          }
-          NCCLCHECK(addP2pToPlan(comm, plan, protocol, funcIndex, *p2pRound, *p2pEpoch, channelId,
-                sendRank, send ? ((char*)(send->buff)) + sendOffset : NULL, sendBytes,
-                recvRank, recv ? ((char*)(recv->buff)) + recvOffset : NULL, recvBytes,
-                totSendBytes, totRecvBytes,
-                p2pTasks, maxP2pWorkPerBatch, nChannels, concurrentTasks));
-        }
-        sendOffset += sendChunkSize;
-        recvOffset += recvChunkSize;
-        chunk++;
-      } while (sendRemaining || recvRemaining);
-      if (send) {
-        // Profiler - We can overwrite groupAPI event handles here since all operations here belong to the same group
-        plan->groupApiEventHandle = send->groupApiEventHandle;
+      if (sendRank == comm->rank && send->buff == recv->buff) {
+        // Skip send to self in-place (we don't need to support this).
         ncclIntruQueueDequeue(&peers[sendRank].sendQueue);
-        ncclIntruQueueEnqueue(&plan->p2pTaskQueue, send);
-        planner->nTasksP2p -= 1;
-        planner->nTasksP2pSend -= 1;
-      }
-      if (recv) {
-        // Profiler - We can overwrite groupAPI event handles here since all operations here belong to the same group
-        plan->groupApiEventHandle = recv->groupApiEventHandle;
         ncclIntruQueueDequeue(&peers[recvRank].recvQueue);
-        ncclIntruQueueEnqueue(&plan->p2pTaskQueue, recv);
-        planner->nTasksP2p -= 1;
+        ncclMemoryPoolFree(&comm->memPool_ncclTaskP2p, send);
+        ncclMemoryPoolFree(&comm->memPool_ncclTaskP2p, recv);
+        planner->nTasksP2p -= 2;
+        planner->nTasksP2pSend -= 1;
         planner->nTasksP2pRecv -= 1;
+      } else {
+        int nChannelsSend = comm->p2pnChannelsPerPeer, nChannelsRecv = comm->p2pnChannelsPerPeer;
+        // Gate switch channel/alignment tuning per task so mixed groups keep matching send/recv partitioning.
+        const bool isSendGatherScatter = send != NULL &&
+            (send->collAPI == ncclFuncGather || send->collAPI == ncclFuncScatter);
+        const bool isRecvGatherScatter = recv != NULL &&
+            (recv->collAPI == ncclFuncGather || recv->collAPI == ncclFuncScatter);
+        ssize_t sendChunkSize = getP2pChunkSize(comm, totSendBytes, nChannelsMin, nChannelsMax, stepSize, SENDRECV_SLICEFACTOR*stepSize, &nChannelsSend, isSendGatherScatter);
+        ssize_t recvChunkSize = getP2pChunkSize(comm, totRecvBytes, nChannelsMin, nChannelsMax, stepSize, SENDRECV_SLICEFACTOR*stepSize, &nChannelsRecv, isRecvGatherScatter);
+        int nChannels[2] = {recv ? nChannelsRecv : 0, send ? nChannelsSend : 0};
+        int concurrentTasks[2] = {0, 0};
+        if (comm->ncclNet->setNetAttr) {
+          int maxConcurrent = comm->p2pnChannels / std::max(nChannels[0], nChannels[1]) * NCCL_MAX_DEV_WORK_P2P_PER_BATCH;
+          concurrentTasks[0] = std::min(planTotalTasks[0], maxConcurrent);
+          concurrentTasks[1] = std::min(planTotalTasks[1], maxConcurrent);
+        }
+        // Ensure room for worst case of one new batch per channel.
+        int maxNBatches = 0;
+        if (send && (nChannelsSend > maxNBatches)) {
+          maxNBatches = nChannelsSend;
+        }
+        if (recv && (nChannelsRecv > maxNBatches)) {
+          maxNBatches = nChannelsRecv;
+        }
+        if (!testBudget(budget, plan->nWorkBatches+maxNBatches, plan->workBytes + maxNBatches * sizeof(struct ncclDevWorkP2p))) {
+          if (plan->nWorkBatches == 0 && plan->workBytes == 0) {
+            ERROR("P2P operation with %d channels cannot fit in an empty plan: %zu batch bytes and %zu work bytes, "
+                  "with %zd bytes available in args and %zd bytes outside args",
+                  maxNBatches, maxNBatches * sizeof(struct ncclDevWorkBatch),
+                  maxNBatches * sizeof(struct ncclDevWorkP2p), budget->inArgsBytes, budget->outArgsBytes);
+            for (int r = 0; r < nRanks; r++) {
+              while (!ncclIntruQueueEmpty(&peers[r].sendQueue)) {
+                struct ncclTaskP2p* task = ncclIntruQueueDequeue(&peers[r].sendQueue);
+                ncclMemoryPoolFree(&comm->memPool_ncclTaskP2p, task);
+              }
+              while (!ncclIntruQueueEmpty(&peers[r].recvQueue)) {
+                struct ncclTaskP2p* task = ncclIntruQueueDequeue(&peers[r].recvQueue);
+                ncclMemoryPoolFree(&comm->memPool_ncclTaskP2p, task);
+              }
+            }
+            planner->nTasksP2p = 0;
+            planner->nTasksP2pSend = 0;
+            planner->nTasksP2pRecv = 0;
+            planner->nTasksP2pAlltoall = 0;
+            ncclMemoryPoolFree(&comm->memPool_ncclKernelPlan, plan);
+            return ncclInvalidUsage;
+          }
+          return ncclSuccess;
+        }
+        ssize_t sendOffset = 0;
+        ssize_t recvOffset = 0;
+        int sendRemaining = 1, recvRemaining = 1;
+        int chunk = 0;
+        do {
+          int channelId = pcclP2pChannelId(comm, *p2pRound, chunk);
+          ssize_t sendBytes = totSendBytes - sendOffset;
+          ssize_t recvBytes = totRecvBytes - recvOffset;
+          if (sendBytes > sendChunkSize) { sendBytes = sendChunkSize; } else { sendRemaining = 0; }
+          if (recvBytes > recvChunkSize) { recvBytes = recvChunkSize; } else { recvRemaining = 0; }
+          // 0-bytes send/recv are considered as syncs. Make sure we only add syncs when requested
+          // (total size == 0), otherwise set size to -1 so that the kernel skips the operation.
+          if (sendBytes == 0 && totSendBytes != 0) sendBytes = -1;
+          if (recvBytes == 0 && totRecvBytes != 0) recvBytes = -1;
+          if (sendBytes >= 0 || recvBytes >= 0) {
+            struct ncclTaskP2p* p2pTasks[2] = { recv, send };
+            int maxP2pWorkPerBatch = NCCL_MAX_DEV_WORK_P2P_PER_BATCH;
+            if (pcclEnableGlobalIcnP2pThroughSwitchOpt(comm) &&
+                (nChannelsRecv == comm->p2pnChannelsPerPeer || nChannelsSend == comm->p2pnChannelsPerPeer)) {
+              if (pureAlltoallGroup) {
+                // Only native AllToAll has communicator-wide symmetric peer sizes.
+                maxP2pWorkPerBatch = getP2pSwitchMaxWorkPerBatch(comm, std::max(totSendBytes, totRecvBytes));
+              } else if (bidirectionalGroup) {
+                // Cap bidirectional non-AllToAll groups to 1 work/batch; unidirectional Gather/Scatter keeps the default batch limit.
+                maxP2pWorkPerBatch = 1;
+              }
+            }
+            NCCLCHECK(addP2pToPlan(comm, plan, protocol, funcIndex, *p2pRound, *p2pEpoch, channelId,
+                  sendRank, send ? ((char*)(send->buff)) + sendOffset : NULL, sendBytes,
+                  recvRank, recv ? ((char*)(recv->buff)) + recvOffset : NULL, recvBytes,
+                  totSendBytes, totRecvBytes,
+                  p2pTasks, maxP2pWorkPerBatch, nChannels, concurrentTasks));
+          }
+          sendOffset += sendChunkSize;
+          recvOffset += recvChunkSize;
+          chunk++;
+        } while (sendRemaining || recvRemaining);
+        if (send) {
+          // Profiler - We can overwrite groupAPI event handles here since all operations here belong to the same group
+          plan->groupApiEventHandle = send->groupApiEventHandle;
+          ncclIntruQueueDequeue(&peers[sendRank].sendQueue);
+          ncclIntruQueueEnqueue(&plan->p2pTaskQueue, send);
+          planner->nTasksP2p -= 1;
+          planner->nTasksP2pSend -= 1;
+        }
+        if (recv) {
+          // Profiler - We can overwrite groupAPI event handles here since all operations here belong to the same group
+          plan->groupApiEventHandle = recv->groupApiEventHandle;
+          ncclIntruQueueDequeue(&peers[recvRank].recvQueue);
+          ncclIntruQueueEnqueue(&plan->p2pTaskQueue, recv);
+          planner->nTasksP2p -= 1;
+          planner->nTasksP2pRecv -= 1;
+        }
       }
     }
     *p2pRound = 0;

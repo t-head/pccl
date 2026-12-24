@@ -888,7 +888,7 @@ ncclResult_t ncclTopoComputeP2pChannels(ncclComm_t comm) {
     comm->p2pnChannelsPerPeer = std::min(comm->p2pnChannelsPerPeer, comm->p2pnChannels);
   }
   if (pcclParamP2pNChannelsPerPeer() > 0) {
-    comm->p2pnChannelsPerPeer = pcclParamP2pNChannelsPerPeer();
+    comm->p2pnChannelsPerPeer = std::min((int)pcclParamP2pNChannelsPerPeer(), comm->p2pnChannels);
   }
   const int maxChannelsForArgs = ncclDevMaxChannelsForArgsBytes(workArgsBytes);
   if (comm->p2pnChannelsPerPeer > maxChannelsForArgs) {
