@@ -2811,7 +2811,8 @@ ncclResult_t ncclPrepareTasks(ncclComm_t comm, bool* algoNeedConnect, bool* need
   task = ncclIntruQueueHead(&planner->collTaskQueue);
 
   if (planner->nTasksColl == 1 && planner->nTasksP2p == 0) {
-    if (comm->extKernel != NULL && !simInfo) {
+    if (comm->extKernel != NULL && !simInfo &&
+        task->func >= 0 && task->func < NCCL_NUM_FUNCTIONS_WITH_P2P && !comm->tuningContext.forced[task->func]) {
       struct pcclExtTaskColl extTask;
       pcclTaskCollToExtTaskColl(task, &extTask);
       NCCLCHECK(comm->extKernel->kernelPluginAvailCheck(&extTask, comm->extKernelPluginWorkspace.extKernelPluginParams, &task->isExtKernel));

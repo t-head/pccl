@@ -39,6 +39,9 @@ static int getNthreads(const char* name, int env, int min, int max, int def) {
   return nt;
 }
 
+static bool isAlgoSupportedForFunc(int func, int algo);
+static bool isProtoSupportedForFunc(int func, int proto);
+
 // Parse a map of prefixes to a list of elements. The first prefix is
 // optional and, if not present, the list of elements will be applied
 // to all prefixes. Only the first list of elements can lack a
@@ -57,15 +60,20 @@ static int getNthreads(const char* name, int env, int min, int max, int def) {
 //
 //     NCCL_PROTO="^LL128;allreduce:LL128"
 // Enable everything but LL128, but only LL128 for allreduce.
-ncclResult_t ncclParseList(const char* str, const char* prefixElems[], int nprefixes, const char* elems[], int nelems, int* list) {
+ncclResult_t ncclParseList(const char* str, const char* prefixElems[], int nprefixes, const char* elems[],
+    int nelems, int* list, int* forced) {
   ncclResult_t ret = ncclSuccess;
   int* defaultList = nullptr;
+  int* prefixPositiveSelect = nullptr;
   char* fullStr = nullptr;
   char* tmpFullStr = nullptr;
   char* fullToken = nullptr;
   char* subToken = nullptr;
   size_t listCount = (size_t)nprefixes * nelems;
   NCCLCHECKGOTO(ncclCalloc(&defaultList, listCount), ret, exit);
+  if (forced != nullptr && nprefixes > 0) {
+    NCCLCHECKGOTO(ncclCalloc(&prefixPositiveSelect, nprefixes), ret, exit);
+  }
   memcpy(defaultList, list, listCount * sizeof(int));
   fullStr = strdup(str);
   fullToken = strtok_r(fullStr, ";", &tmpFullStr);
@@ -98,6 +106,9 @@ ncclResult_t ncclParseList(const char* str, const char* prefixElems[], int npref
     for (int p=0; p<nprefixes; p++) {
       if (prefix && strcasecmp(prefix, prefixElems[p]) != 0) continue;
       foundPrefix = true;
+      if (prefixPositiveSelect != nullptr) {
+        prefixPositiveSelect[p] = set;
+      }
       for (int e=0; e<nelems; e++) {
         list[p*nelems+e] = unset ? defaultList[p*nelems+e] : 0;
       }
@@ -135,9 +146,28 @@ ncclResult_t ncclParseList(const char* str, const char* prefixElems[], int npref
     fullToken = strtok_r(NULL, ";", &tmpFullStr);
   }
 
+  if (forced != nullptr && nprefixes > 0) {
+    const bool checkAlgoSupport = (prefixElems == ncclFuncStr && elems == ncclAlgoStr);
+    const bool checkProtoSupport = (prefixElems == ncclFuncStr && elems == ncclProtoStr);
+    for (int p = 0; p < nprefixes; p++) {
+      bool changed = false;
+      for (int e = 0; e < nelems; e++) {
+        if (list[p*nelems+e] == defaultList[p*nelems+e]) continue;
+        if (checkAlgoSupport && !isAlgoSupportedForFunc(p, e)) continue;
+        if (checkProtoSupport && !isProtoSupportedForFunc(p, e)) continue;
+        changed = true;
+        break;
+      }
+      if (prefixPositiveSelect[p] || changed) {
+        forced[p] |= 1;
+      }
+    }
+  }
+
 exit:
   ncclFree(subToken);
   ncclFree(fullStr);
+  ncclFree(prefixPositiveSelect);
   ncclFree(defaultList);
   return ret;
 }
@@ -182,6 +212,28 @@ static const int kernelEnabled[NCCL_NUM_FUNCTIONS][NCCL_NUM_ALGORITHMS][NCCL_NUM
 
 /* LL/LL128/Simple/Signal/SimpleBulk/SignalBulk/SimpleBulkAR */
 static const int p2pKernelEnabled[NCCL_NUM_PROTOCOLS] = {0, 0, 80, 80, 80, 80, 89};
+
+static bool isAlgoSupportedForFunc(int func, int algo) {
+  if (func < 0 || func >= NCCL_NUM_FUNCTIONS || algo < 0 || algo >= NCCL_NUM_ALGORITHMS) {
+    return false;
+  }
+  for (int p = 0; p < NCCL_NUM_PROTOCOLS; p++) {
+    if (kernelEnabled[func][algo][p] != 0) return true;
+  }
+  return false;
+}
+
+static bool isProtoSupportedForFunc(int func, int proto) {
+  if (proto < 0 || proto >= NCCL_NUM_PROTOCOLS) return false;
+  if (func == ncclFuncSendRecv) {
+    return p2pKernelEnabled[proto] != 0;
+  }
+  if (func < 0 || func >= NCCL_NUM_FUNCTIONS) return false;
+  for (int a = 0; a < NCCL_NUM_ALGORITHMS; a++) {
+    if (kernelEnabled[func][a][proto] != 0) return true;
+  }
+  return false;
+}
 
 // Latencies in us, Bandwidths in GB/s
 // Tree { LL, LL128, Simple, Signal, SimpleBulk, simpleBulkAR } , Ring { LL, LL128, Simple, Signal, SimpleBulk, simpleBulkAR }
@@ -410,7 +462,8 @@ ncclResult_t ncclTopoTuneModel(ncclComm_t comm, int minCompCap, int maxCompCap, 
   const char *protoStr = pcclGetEnvWithDualPrefix("PCCL_PROTO");
   if (protoStr) {
     INFO(NCCL_ENV, "PCCL_PROTO set by environment to %s", protoStr);
-    NCCLCHECK(ncclParseList(protoStr, ncclFuncStr, NCCL_NUM_FUNCTIONS_WITH_P2P, ncclProtoStr, NCCL_NUM_PROTOCOLS, protoEnable));
+    NCCLCHECK(ncclParseList(protoStr, ncclFuncStr, NCCL_NUM_FUNCTIONS_WITH_P2P, ncclProtoStr, NCCL_NUM_PROTOCOLS,
+        protoEnable, comm->tuningContext.forced));
   }
 
   const char *algoStr = pcclGetEnvWithDualPrefix("PCCL_ALGO");
