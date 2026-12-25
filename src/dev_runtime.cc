@@ -18,6 +18,7 @@
 #include "utils.h"
 #include "argcheck.h"
 #include "gin/gin_host.h"
+#include "rma/rma.h"
 #include <mutex>
 
 NCCL_PARAM(WinStride, "WIN_STRIDE", -1);
@@ -40,6 +41,7 @@ struct multiSegmentGinInfo {
 // Complete types from src/include/dev_runtime.h
 struct ncclDevrMemory {
   int refCount;
+  uint64_t registryId; // Identifies the same backing registration across ranks.
   struct ncclDevrMemory* next;
   HGmemGenericAllocationHandle* memHandles;
   void* primaryAddr; // What we hope is the VA of this memory's first mapping.
@@ -47,6 +49,9 @@ struct ncclDevrMemory {
   size_t bigOffset; // offset in big VA space
   void* ginHostWins[NCCL_GIN_MAX_CONNECTIONS];
   ncclGinWindow_t ginDevWins[NCCL_GIN_MAX_CONNECTIONS];
+  // RMA proxy registration of the same buffer on the proxy's own GIN communicators.
+  void* rmaHostWins[NCCL_GIN_MAX_CONNECTIONS];
+  ncclGinWindow_t rmaDevWins[NCCL_GIN_MAX_CONNECTIONS];
   int winFlags;
   // Per-rank info derived from this rank's own allocation
   int numSegments;         // number of physical segments backing this rank's buffer
@@ -341,6 +346,20 @@ fail:
   goto leave;
 }
 
+static void symMemoryUnmapLsaTeam(struct ncclDevrState* devr, struct ncclDevrMemory* mem) {
+  for (int r = 0; r < devr->lsaSize; r++) {
+    HGdeviceptr addr = reinterpret_cast<uintptr_t>((char*)devr->lsaFlatBase + r*devr->bigSize + mem->bigOffset);
+    for (int idx = 0; idx < mem->lsaNumSegments[r]; idx++) {
+      HGdeviceptr tmpBase;
+      size_t tmpBaseSize = 0;
+      HGCHECKIGNORE(hgMemGetAddressRange(&tmpBase, &tmpBaseSize, addr));
+      if (tmpBaseSize == 0) break;
+      HGCHECKIGNORE(hgMemUnmap(addr, tmpBaseSize));
+      addr = addr + tmpBaseSize;
+    }
+  }
+}
+
 // Caller must barrier the team afterward.
 static ncclResult_t symTeamObtain(
     struct pcclComm* comm, struct ncclTeam team,
@@ -480,6 +499,27 @@ fail:
   goto exit;
 }
 
+static void symMemoryDeregisterGin(struct pcclComm* comm, struct ncclDevrMemory* mem) {
+  if (mem->numGinSegments > 1) {
+    for (int i = 0; i < mem->numGinSegments; i++) {
+      ncclGinDeregister(comm, mem->ginSegmentInfos[i].ginHostWins);
+    }
+  } else {
+    ncclGinDeregister(comm, mem->ginHostWins);
+  }
+}
+
+// Register the buffer on the RMA proxy's own GIN communicators.
+static ncclResult_t symMemoryRegisterRma(struct pcclComm* comm, struct ncclDevrMemory* mem) {
+  // Idempotent: gives the proxy the GIN communicators its MRs are registered on.
+  NCCLCHECK(ncclRmaProxyConnectOnce(comm));
+  if (mem->maxGlobalNumSegments == 1) {
+    NCCLCHECK(ncclRmaProxyRegister(comm, mem->primaryAddr, mem->size,
+                                 mem->rmaHostWins, mem->rmaDevWins, mem->winFlags));
+  }
+  return ncclSuccess;
+}
+
 // On success we take caller's reference on memHandle.
 // Due to multicast binds for each pre-exiting team, this function requires
 // caller do a world barrier before returning to user.
@@ -496,7 +536,8 @@ static ncclResult_t symMemoryObtain(
 
   struct ncclDevrMemory* mem = devr->memHead;
   while (mem != nullptr) {
-    if (mem->primaryAddr == memAddr && mem->size == size && mem->numSegments == numSegments) {
+    if (mem->primaryAddr == memAddr && mem->size == size &&
+        mem->numSegments == numSegments && mem->winFlags == winFlags) {
       // Check if all memHandles that [memAddr, memAddr + size] spans also match
       bool allMatch = true;
       for (int segment = 0; segment < mem->numSegments; segment++) {
@@ -505,18 +546,41 @@ static ncclResult_t symMemoryObtain(
           break;
         }
       }
-      if (allMatch) {
-        for (int segment = 0; segment < mem->numSegments; segment++) {
-          HGCHECKIGNORE(hgMemRelease(memHandles[segment]));
-        }
-        goto leave;
-      }
+      if (allMatch) break;
     }
     mem = mem->next;
   }
 
+  // Reuse only if every rank selected the same registration. A miss vetoes reuse.
+  uint64_t* candidateIds = nullptr;
+  uint64_t registryId;
+  NCCLCHECK(ncclCalloc(&candidateIds, comm->nRanks));
+  candidateIds[comm->rank] = mem != nullptr ? mem->registryId : UINT64_MAX;
+  ret = bootstrapAllGather(comm->bootstrap, candidateIds, sizeof(*candidateIds));
+  if (ret == ncclSuccess && mem != nullptr) {
+    for (int r = 0; r < comm->nRanks; r++) {
+      if (candidateIds[r] != mem->registryId) {
+        mem = nullptr;
+        break;
+      }
+    }
+  }
+  NCCLCHECKIGNORE(ncclFree(candidateIds), ret);
+  if (ret != ncclSuccess) return ret;
+  if (mem != nullptr) {
+    for (int segment = 0; segment < mem->numSegments; segment++) {
+      HGCHECKIGNORE(hgMemRelease(memHandles[segment]));
+    }
+    goto leave;
+  }
+
+  // Consume the ID before any rank can fail during creation.
+  if (devr->nextRegistryId == UINT64_MAX) return ncclInternalError;
+  registryId = devr->nextRegistryId++;
+
   // New memory.
   NCCLCHECKGOTO(ncclCalloc(&mem, 1), ret, fail_mem);
+  mem->registryId = registryId;
   NCCLCHECKGOTO(ncclCalloc(&mem->memHandles, numSegments), ret, fail_mem);
   memcpy(mem->memHandles, memHandles, sizeof(*mem->memHandles) * numSegments);
   mem->primaryAddr = memAddr;
@@ -573,11 +637,18 @@ static ncclResult_t symMemoryObtain(
   }
 
   if (devr->ginEnabled) {
-    NCCLCHECKGOTO(symMemoryRegisterGin(comm, mem), ret, fail_mem_space);
+    NCCLCHECKGOTO(symMemoryRegisterGin(comm, mem), ret, fail_lsa);
   } else {
     // Default to single segment when GIN is not yet enabled.
     // This will be recomputed in ncclDevrCommCreateInternal when GIN is activated.
     mem->numGinSegments = 1;
+  }
+
+  // ginEnabled is set in ncclDevrCommCreateInternal, which might not be called for RMA proxy
+  // so we introduce rmaProxyEnabled to track if RMA proxy is enabled
+  devr->rmaProxyEnabled = ncclRmaProxyEnabled(comm);
+  if (devr->rmaProxyEnabled) {
+    NCCLCHECKGOTO(symMemoryRegisterRma(comm, mem), ret, fail_mem_space_rma);
   }
 
   // Add to list of mems.
@@ -590,6 +661,11 @@ leave:
   free(globalSegmentInfo);
   return ret;
 
+fail_mem_space_rma:
+  if (devr->ginEnabled) symMemoryDeregisterGin(comm, mem);
+  free(mem->ginSegmentInfos);
+fail_lsa:
+  symMemoryUnmapLsaTeam(devr, mem);
 fail_mem_space:
   ncclSpaceFree(&devr->bigSpace, bigOffset, size);
 fail_mem:
@@ -609,25 +685,12 @@ static void symMemoryDropRef(
   ) {
   if (mem != nullptr && 0 == --mem->refCount) {
     struct ncclDevrState* devr = &comm->devrState;
-    if (devr->ginEnabled) {
-      if (mem->numGinSegments > 1) {
-        for (int i = 0; i < mem->numGinSegments; i++) {
-          ncclGinDeregister(comm, mem->ginSegmentInfos[i].ginHostWins);
-        }
-      } else {
-        ncclGinDeregister(comm, mem->ginHostWins);
-      }
+    ncclResult_t ignore = ncclSuccess;
+    if (devr->ginEnabled) symMemoryDeregisterGin(comm, mem);
+    if (devr->rmaProxyEnabled && mem->maxGlobalNumSegments == 1) {
+      NCCLCHECKIGNORE(ncclRmaProxyDeregister(comm, mem->rmaHostWins), ignore);
     }
-    for (int r = 0; r < devr->lsaSize; r++) {
-      HGdeviceptr addr = reinterpret_cast<uintptr_t>((char*)devr->lsaFlatBase + r*devr->bigSize + mem->bigOffset);
-      for (int idx = 0; idx < mem->lsaNumSegments[r]; idx++) {
-        HGdeviceptr tmpBase;
-        size_t tmpBaseSize;
-        HGCHECKIGNORE(hgMemGetAddressRange(&tmpBase, &tmpBaseSize, addr));
-        HGCHECKIGNORE(hgMemUnmap(addr, tmpBaseSize));
-        addr = addr + tmpBaseSize;
-      }
-    }
+    symMemoryUnmapLsaTeam(devr, mem);
 
     ncclSpaceFree(&devr->bigSpace, mem->bigOffset, mem->size);
     for (int segment = 0; segment < mem->numSegments; segment++) {
@@ -813,14 +876,22 @@ static ncclResult_t symWindowDestroy(struct pcclComm* comm, struct ncclWindow_vi
   NCCLCHECKGOTO(ncclCommDeregister(comm, winHost->localRegHandle), ret, remove_winSorted);
 
 remove_winSorted:
-  { int i = listFindSortedLub(&ncclDevrWindowSorted::userAddr, devr->winSorted, devr->winSortedCount, reinterpret_cast<uintptr_t>(winHost->userPtr));
-    i -= 1; // least upper bound is just after ours.
-    listRemove(devr->winSorted, &devr->winSortedCount, i);
+  { uintptr_t userAddr = reinterpret_cast<uintptr_t>(winHost->userPtr);
+    int i = listFindSortedLub(&ncclDevrWindowSorted::userAddr, devr->winSorted, devr->winSortedCount, userAddr);
+    // Several windows can share the same start address.
+    i -= 1;
+    while (i >= 0 && devr->winSorted[i].userAddr == userAddr && devr->winSorted[i].win != winHost) i--;
+    if (i >= 0 && devr->winSorted[i].win == winHost) {
+      listRemove(devr->winSorted, &devr->winSortedCount, i);
+    } else {
+      WARN("Window %p not found in sorted window list.", winHost);
+      if (ret == ncclSuccess) ret = ncclInternalError;
+    }
   }
   // Remove the just deallocated window from the table storing the communicator pointer
   {
     std::lock_guard<std::mutex> lock(ncclWindowMapMutex);
-    NCCLCHECKGOTO(ncclIntruAddressMapRemove(&ncclWindowMap, winDev), ret, fail);
+    NCCLCHECKIGNORE(ncclIntruAddressMapRemove(&ncclWindowMap, winDev), ret);
   }
 
   free(winHost);
@@ -1422,6 +1493,25 @@ bool ncclDevrWindowHasSysmemSegment(struct ncclDevrWindow* win) {
 
 bool pcclDevrWindowHasSameLsaOffset(struct ncclDevrWindow* win) {
   return win != nullptr && win->memory != nullptr && win->memory->globalSameBigOffset;
+}
+
+// Get the RMA device window handle for a specific context
+ncclGinWindow_t ncclDevrGetRmaDevWin(struct ncclDevrWindow* winHost, int ctx) {
+  if (winHost == nullptr || winHost->memory == nullptr) {
+    return nullptr;
+  }
+  if (ctx < 0 || ctx >= NCCL_GIN_MAX_CONNECTIONS) {
+    return nullptr;
+  }
+  return winHost->memory->rmaDevWins[ctx];
+}
+
+// Get the byte offset of a window within its backing memory allocation.
+size_t ncclDevrGetWinOffset(struct ncclDevrWindow* winHost) {
+  if (winHost == nullptr || winHost->memory == nullptr) {
+    return 0;
+  }
+  return winHost->bigOffset - winHost->memory->bigOffset;
 }
 
 void ncclDevCommCopyLsaData(void* dstRankPtr, void const* srcRankPtr) {
