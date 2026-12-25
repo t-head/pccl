@@ -64,15 +64,15 @@ PCCLCHECK(pcclDevCommCreate(comm, &reqs, &devComm));
 ```
 
 ### Memory Window Registration (Host-side)
-The device API requires symmetric memory windows registered using `PCCL_WIN_COLL_SYMMETRIC`. These windows enable GPU kernels to access remote memory through GIN operations. Unlike LSA which provides direct memory access, GIN windows are accessed through network put/get operations.
+Register both buffers with `PCCL_WIN_GIN_ONLY` on every rank. The kernel uses GIN put/get operations to access peers, so registration only maps the local allocation and skips peer LSA mappings. Use a default window when the same window also needs LSA access.
 
 ```cpp
 pcclWindow_t send_win;
 pcclWindow_t recv_win;
 
 // Register symmetric windows for GIN network access
-PCCLCHECK(pcclCommWindowRegister(comm, d_sendbuff, size_bytes, &send_win, PCCL_WIN_COLL_SYMMETRIC));
-PCCLCHECK(pcclCommWindowRegister(comm, d_recvbuff, size_bytes, &recv_win, PCCL_WIN_COLL_SYMMETRIC));
+PCCLCHECK(pcclCommWindowRegister(comm, d_sendbuff, size_bytes, &send_win, PCCL_WIN_GIN_ONLY));
+PCCLCHECK(pcclCommWindowRegister(comm, d_recvbuff, size_bytes, &recv_win, PCCL_WIN_GIN_ONLY));
 ```
 
 ### GIN Barriers (Device-side)

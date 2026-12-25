@@ -21,8 +21,24 @@
 
 struct ncclDevrMemory;
 
+enum ncclDevrRegisterCapability {
+  ncclDevrRegisterGin = 1 << 0,
+  ncclDevrRegisterLsa = 1 << 1,
+  ncclDevrRegisterRma = 1 << 3,
+  ncclDevrRegisterAll = ncclDevrRegisterGin | ncclDevrRegisterLsa | ncclDevrRegisterRma,
+};
+
+inline int ncclDevrRegisterMaskFromWinFlags(int flags) {
+  return (flags & NCCL_WIN_GIN_ONLY) ? ncclDevrRegisterGin : ncclDevrRegisterAll;
+}
+
+inline bool ncclDevrWinRegEnabled(int flags, ncclDevrRegisterCapability capability) {
+  return (ncclDevrRegisterMaskFromWinFlags(flags) & capability) != 0;
+}
+
 struct ncclDevrWindow {
   struct ncclDevrMemory* memory;
+  struct ncclDevrGinView* ginView; // Optional window-relative first segment.
   void* userPtr;
   size_t size;
   size_t bigOffset;         // Offset in big VA space.
@@ -61,6 +77,7 @@ struct ncclDevrState {
 
   size_t granularity;         // hgMemGetAllocationGranularity
   bool ginEnabled;
+  uint64_t nextRegistryId;
   struct ncclDevrMemory* memHead;
   struct ncclDevrWindowSorted* winSorted;
   int winSortedCapacity, winSortedCount;
@@ -70,6 +87,7 @@ struct ncclDevrState {
   void* lsaFlatBase;         // base ptr for all lsa ranks big VA's concatenated together: size = lsaRanks*bigSize
   struct ncclShadowPool shadows;
   struct ncclDevCommWindowTable* windowTable;
+  struct ncclDevCommWindowTable* ginOnlyTable; // First page reserved for GIN-only windows.
 
   struct ncclIntruQueue<struct ncclDevrRegTask, &ncclDevrRegTask::next> regTaskQueue;
   struct ncclIntruQueue<struct ncclDevrCommCreateTask, &ncclDevrCommCreateTask::next> commCreateTaskQueue;
