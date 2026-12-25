@@ -25,7 +25,8 @@
 // position), so sendbuff already points to this rank's per-rank input slice.
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 template <typename T, int NRANKS, int INPUT_ALIGN, int OUTPUT_ALIGN>
-__global__ void pcclKernel_oneShotAllGatherKernel(struct oneShotDevParams params) {
+__global__ void pcclKernel_oneShotAllGatherKernel(struct oneShotDevParams params, EXT_KERNEL_MONITOR_ARGS) {
+  const pcclExtKernelMonitor monitor = {kernelIdx, timeoutCycles, timeoutIndex, progress};
   static constexpr int PACKED_ELTS_PER_THREAD = PACKED_ELEMS_SIZE / sizeof(T);
   static constexpr int PACKED_ELTS_PER_WARP = PACKED_ELTS_PER_THREAD * WARP_SIZE;
 
@@ -81,7 +82,7 @@ __global__ void pcclKernel_oneShotAllGatherKernel(struct oneShotDevParams params
   uint32_t barrierFlag = getBarrierFlag<NRANKS>(params.peerBarrierIn, params.myRank, tidx, bidx) + 1;
 
   __syncthreads();
-  blockBarrier<NRANKS>(params.peerBarrierIn, barrierFlag, params.myRank, tidx, bidx, params.abortFlag);
+  blockBarrier<NRANKS>(params.peerBarrierIn, barrierFlag, params.myRank, tidx, bidx, params.abortFlag, monitor);
 
   // Phase 2: gather from local buffer to recvbuff (warps grouped by peer rank).
   // After barrier, srcPtrs[0] contains all ranks' data. Each warp group
@@ -113,7 +114,8 @@ __global__ void pcclKernel_oneShotAllGatherKernel(struct oneShotDevParams params
   // Make sure every rank is done reading this round before the next round
   // starts overwriting the shared staging buffers.
   __syncthreads();
-  blockBarrier<NRANKS>(params.peerBarrierOut, barrierFlag, params.myRank, tidx, bidx, params.abortFlag);
+  blockBarrier<NRANKS>(params.peerBarrierOut, barrierFlag, params.myRank, tidx, bidx, params.abortFlag, monitor);
+  extKernelComplete(kernelIdx, progress);
 }
 
 // Template instantiations (macros defined in header)
@@ -162,8 +164,7 @@ ncclResult_t dispatchAllGatherKernels(extKernelHostParams& hostParams, extKernel
     dim3 gridDim = blocksPerGrid;
     dim3 blockDim = threadsPerBlock;
     struct oneShotDevParams arg(devParams);
-    void* args[] = {&arg};
-    LAUNCH_KERNEL(func, gridDim, blockDim, args, 0, stream, 0, hostParams.funcStrategy[hostParams.funcIndex].launchConfig);
+    NCCLCHECK(extKernelLaunch(func, gridDim, blockDim, &arg, stream, hostParams));
   }
 
   return ncclSuccess;

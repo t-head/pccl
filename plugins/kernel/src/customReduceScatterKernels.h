@@ -17,7 +17,7 @@
 // explicitly instantiated in customReduceScatterKernels.cu; declared here so the
 // unified customKernels[] array (customKernels.cu) can reference it.
 template <typename T, int NRANKS, int INPUT_ALIGN, int OUTPUT_ALIGN, int ELT_WISE_TAIL>
-__global__ void pcclKernel_oneShotReduceScatterKernel(struct oneShotDevParams params);
+__global__ void pcclKernel_oneShotReduceScatterKernel(struct oneShotDevParams params, EXT_KERNEL_MONITOR_ARGS);
 
 // ---- ReduceScatter kernel function pointer array macros ----
 
@@ -52,7 +52,7 @@ __global__ void pcclKernel_oneShotReduceScatterKernel(struct oneShotDevParams pa
 // ---- ReduceScatter template instantiation macros ----
 
 #define RS_ONE_SHOT_FUNCS_IMPL_NAME(input_align, output_align, elt_wise_tail, nRanks, dtype) \
-  template __global__ void pcclKernel_oneShotReduceScatterKernel<dtype, nRanks, input_align, output_align, elt_wise_tail>(struct oneShotDevParams params);
+  template __global__ void pcclKernel_oneShotReduceScatterKernel<dtype, nRanks, input_align, output_align, elt_wise_tail>(struct oneShotDevParams params, EXT_KERNEL_MONITOR_ARGS);
 
 #define RS_ONE_SHOT_FUNCS_IMPL_ALIGN(input_align, output_align, nRanks, dtype) \
   RS_ONE_SHOT_FUNCS_IMPL_NAME(input_align, output_align, 0, nRanks, dtype) \

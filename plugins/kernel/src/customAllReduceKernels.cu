@@ -71,7 +71,8 @@ __inline__ __device__ void reduce(volatile T* myBuff, volatile T* dstPtr, int32_
 }
 
 template <typename T, int NRANKS, int INPUT_ALIGN, int OUTPUT_ALIGN>
-__global__ void pcclKernel_oneShotAllReduceKernel(struct oneShotDevParams params) {
+__global__ void pcclKernel_oneShotAllReduceKernel(struct oneShotDevParams params, EXT_KERNEL_MONITOR_ARGS) {
+  const pcclExtKernelMonitor monitor = {kernelIdx, timeoutCycles, timeoutIndex, progress};
   static constexpr int PACKED_ELTS_PER_THREAD = PACKED_ELEMS_SIZE / sizeof(T);
   static constexpr int PACKED_ELTS_PER_WARP = PACKED_ELTS_PER_THREAD * WARP_SIZE;
 
@@ -96,7 +97,7 @@ __global__ void pcclKernel_oneShotAllReduceKernel(struct oneShotDevParams params
   volatile T* recvbuff = (T*)params.recvbuff + eltsOffset;
 
   int32_t eltsPerBlock = params.eltsTotal - eltsOffset;
-  if (eltsPerBlock <= 0) return;
+  if (eltsPerBlock <= 0) return extKernelComplete(kernelIdx, progress);
   eltsPerBlock = min(eltsPerBlock, (int32_t)params.eltsPerBlock);
   int32_t exElts = eltsPerBlock % (PACKED_ELTS_PER_WARP);
   int32_t Npack = eltsPerBlock / PACKED_ELTS_PER_WARP;
@@ -108,17 +109,19 @@ __global__ void pcclKernel_oneShotAllReduceKernel(struct oneShotDevParams params
   uint32_t barrierFlag = getBarrierFlag<NRANKS>(params.peerBarrierIn, params.myRank, tidx, bidx) + 1;
 
   __syncthreads();
-  blockBarrier<NRANKS>(params.peerBarrierIn, barrierFlag, params.myRank, tidx, bidx, params.abortFlag);
+  blockBarrier<NRANKS>(params.peerBarrierIn, barrierFlag, params.myRank, tidx, bidx, params.abortFlag, monitor);
 
   if (OUTPUT_ALIGN) reduceFromMultiSource<T, NRANKS, 1, 0, true>(srcPtrs, &recvbuff, Npack, exElts, nWarps, wid, laneId, firstRank);
   else reduceFromMultiSourceElemWise<T, NRANKS, 1>(srcPtrs, &recvbuff, eltsPerBlock, nWarps, wid, laneId, firstRank);
 
   __syncthreads();
-  blockBarrier<NRANKS>(params.peerBarrierOut, barrierFlag, params.myRank, tidx, bidx, params.abortFlag);
+  blockBarrier<NRANKS>(params.peerBarrierOut, barrierFlag, params.myRank, tidx, bidx, params.abortFlag, monitor);
+  extKernelComplete(kernelIdx, progress);
 }
 
 template <typename T, int NRANKS, int USE_DOUBLE_BUFFER, int INPUT_ALIGN, int OUTPUT_ALIGN>
-__global__ void pcclKernel_twoShotAllReduceKernel(struct twoShotDevParams params) {
+__global__ void pcclKernel_twoShotAllReduceKernel(struct twoShotDevParams params, EXT_KERNEL_MONITOR_ARGS) {
+  const pcclExtKernelMonitor monitor = {kernelIdx, timeoutCycles, timeoutIndex, progress};
   // The number of elements packed into one for comms
   static constexpr int PACKED_ELTS_PER_THREAD = PACKED_ELEMS_SIZE / sizeof(T);
   static constexpr int PACKED_ELTS_PER_WARP = PACKED_ELTS_PER_THREAD * WARP_SIZE;
@@ -146,7 +149,7 @@ __global__ void pcclKernel_twoShotAllReduceKernel(struct twoShotDevParams params
 
   // calculate element number that should be handle by this block.
   int32_t eltsPerBlock = params.eltsTotal - params.eltsPerBlock * bidx;
-  if (eltsPerBlock <= 0) return;
+  if (eltsPerBlock <= 0) return extKernelComplete(kernelIdx, progress);
   eltsPerBlock = min(eltsPerBlock, (int32_t)params.eltsPerBlock);
 
   int32_t eltsPerRank = divUp(eltsPerBlock, NRANKS);
@@ -166,7 +169,7 @@ __global__ void pcclKernel_twoShotAllReduceKernel(struct twoShotDevParams params
   uint32_t barrierFlag = getBarrierFlag<NRANKS>(params.peerBarrierIn, params.myRank, tidx, bidx) + 1;
 
   __syncthreads();
-  blockBarrier<NRANKS>(params.peerBarrierIn, barrierFlag, myRank, tidx, bidx, params.abortFlag);
+  blockBarrier<NRANKS>(params.peerBarrierIn, barrierFlag, myRank, tidx, bidx, params.abortFlag, monitor);
 
 #ifdef DEBUG_CUSTOM_ALL_REDUCE
   if (laneId == 0) printf("SC:rank:%2d, <%4d, %4d>, peer:%2d, offset:%4d, eltsTotal:%4d, eltsPerRank:%4d, exElts:%4d, Npack:%4d, warpGroupSize:%4d\n", myRank, bidx, tidx, peerRank, peerRankOffset, peerRankElts, eltsPerRank, peerRankExElts, peerRankNpack, warpGroupSize);
@@ -184,7 +187,7 @@ __global__ void pcclKernel_twoShotAllReduceKernel(struct twoShotDevParams params
   }
 
   __syncthreads();
-  blockBarrier<NRANKS>(params.peerBarrierPre, barrierFlag, myRank, tidx, bidx, params.abortFlag);
+  blockBarrier<NRANKS>(params.peerBarrierPre, barrierFlag, myRank, tidx, bidx, params.abortFlag, monitor);
 
   int32_t myRankElts = eltsPerBlock - myRank * eltsPerRank;
   myRankElts = min(myRankElts, eltsPerRank);
@@ -214,7 +217,7 @@ __global__ void pcclKernel_twoShotAllReduceKernel(struct twoShotDevParams params
     // sync threads to make sure all block threads have the sums
     // keep this sync as we must ensure all threads complete the calculation when previous several thread write flag out(we need copy remote to local later)
     __syncthreads();
-    blockBarrier<NRANKS>(params.peerBarrierReduce, barrierFlag, myRank, tidx, bidx, params.abortFlag);
+    blockBarrier<NRANKS>(params.peerBarrierReduce, barrierFlag, myRank, tidx, bidx, params.abortFlag, monitor);
     #ifdef DEBUG_CUSTOM_ALL_REDUCE
       if (laneId == 0) printf("FI:rank:%2d, <%3d, %3d>, peer:%2d, offset:%5d, eltsTotal:%4d, eltsPerRank:%4d, exElts:%3d, Npack:%2d, warpGroupSize:%d\n", myRank, bidx, tidx, peerRank, peerRankOffset, peerRankElts, eltsPerRank, peerRankExElts, peerRankNpack, warpGroupSize);
     #endif
@@ -227,7 +230,7 @@ __global__ void pcclKernel_twoShotAllReduceKernel(struct twoShotDevParams params
     }
   } else {
     __syncthreads();  // wait pre reduce done.
-    blockBarrier<NRANKS>(params.peerBarrierReduce, barrierFlag, myRank, tidx, bidx, params.abortFlag);
+    blockBarrier<NRANKS>(params.peerBarrierReduce, barrierFlag, myRank, tidx, bidx, params.abortFlag, monitor);
     // every warpGroup read the same data but send to different peer;
     volatile T* src = myBuf + myBuffOffset;
 
@@ -241,7 +244,7 @@ __global__ void pcclKernel_twoShotAllReduceKernel(struct twoShotDevParams params
       memcpyPackWise<T, 1, 0>(dst, src, myRankNpack, myRankExElts, warpGroupSize, widInGroup, laneId);
     }
     __syncthreads();
-    blockBarrier<NRANKS>(params.peerBarrierPost, barrierFlag, myRank, tidx, bidx, params.abortFlag);
+    blockBarrier<NRANKS>(params.peerBarrierPost, barrierFlag, myRank, tidx, bidx, params.abortFlag, monitor);
     #ifdef DEBUG_CUSTOM_ALL_REDUCE
       if (laneId == 0) printf("FI:rank:%2d, <%3d, %3d>, peer:%2d, offset:%5d, eltsTotal:%4d, eltsPerRank:%4d, exElts:%3d, Npack:%2d, warpGroupSize:%d\n", myRank, bidx, tidx, peerRank, peerRankOffset, peerRankElts, eltsPerRank, peerRankExElts, peerRankNpack, warpGroupSize);
     #endif
@@ -253,10 +256,13 @@ __global__ void pcclKernel_twoShotAllReduceKernel(struct twoShotDevParams params
       else memcpyElementWise<T, 1, 1>(dst, src, peerRankElts, warpGroupSize, widInGroup, laneId);
     }
   }
+  if (progress) __syncthreads();
+  extKernelComplete(kernelIdx, progress);
 }
 
 template <typename T, int NRANKS, int INPUT_ALIGN, int OUTPUT_ALIGN>
-__global__ void pcclKernel_twoShotRegAllReduceKernel(struct twoShotRegDevParams params) {
+__global__ void pcclKernel_twoShotRegAllReduceKernel(struct twoShotRegDevParams params, EXT_KERNEL_MONITOR_ARGS) {
+  const pcclExtKernelMonitor monitor = {kernelIdx, timeoutCycles, timeoutIndex, progress};
   // The number of elements packed into one for comms
   static constexpr int PACKED_ELTS_PER_THREAD = PACKED_ELEMS_SIZE / sizeof(T);
   static constexpr int PACKED_ELTS_PER_WARP = PACKED_ELTS_PER_THREAD * WARP_SIZE;
@@ -280,7 +286,7 @@ __global__ void pcclKernel_twoShotRegAllReduceKernel(struct twoShotRegDevParams 
 
   // calculate element number that should be handled by this block.
   int32_t eltsPerBlock = params.eltsTotal - params.eltsPerBlock * bidx;
-  if (eltsPerBlock <= 0) return;
+  if (eltsPerBlock <= 0) return extKernelComplete(kernelIdx, progress);
   eltsPerBlock = min(eltsPerBlock, (int32_t)params.eltsPerBlock);
 
   int32_t eltsPerRank = divUp(eltsPerBlock, NRANKS);
@@ -304,7 +310,7 @@ __global__ void pcclKernel_twoShotRegAllReduceKernel(struct twoShotRegDevParams 
 
   __syncthreads();
   if (!blockBarrier<NRANKS>(params.peerBarrierIn, barrierFlag, myRank, tidx, bidx,
-                           params.abortFlag, &sAbortVote)) return;
+                           params.abortFlag, monitor, &sAbortVote)) return extKernelComplete(kernelIdx, progress);
 
 #ifdef DEBUG_CUSTOM_ALL_REDUCE
   if (laneId == 0) printf("SC:rank:%2d, <%4d, %4d>, peer:%2d, offset:%4d, eltsTotal:%4d, eltsPerRank:%4d, exElts:%4d, Npack:%4d, warpGroupSize:%4d\n", myRank, bidx, tidx, peerRank, peerRankOffset, peerRankElts, eltsPerRank, peerRankExElts, peerRankNpack, warpGroupSize);
@@ -323,7 +329,7 @@ __global__ void pcclKernel_twoShotRegAllReduceKernel(struct twoShotRegDevParams 
 
   __syncthreads();
   if (!blockBarrier<NRANKS>(params.peerBarrierPre, barrierFlag, myRank, tidx, bidx,
-                           params.abortFlag, &sAbortVote)) return;
+                           params.abortFlag, monitor, &sAbortVote)) return extKernelComplete(kernelIdx, progress);
 
   int32_t myRankElts = eltsPerBlock - myRank * eltsPerRank;
   myRankElts = min(myRankElts, eltsPerRank);
@@ -351,14 +357,16 @@ __global__ void pcclKernel_twoShotRegAllReduceKernel(struct twoShotRegDevParams 
     memcpyPackWise<T, 1, 0>(dst, src, myRankNpack, myRankExElts, warpGroupSize, widInGroup, laneId);
   }
   __syncthreads();
-  blockBarrier<NRANKS>(params.peerBarrierOut, barrierFlag, myRank, tidx, bidx, params.abortFlag);
+  blockBarrier<NRANKS>(params.peerBarrierOut, barrierFlag, myRank, tidx, bidx, params.abortFlag, monitor);
+  extKernelComplete(kernelIdx, progress);
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 // oneShotLL AllReduce Kernel: barrier-free low-latency protocol using epoch-based LL slots
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 template <typename T, int NRANKS, int INPUT_ALIGN, int OUTPUT_ALIGN>
-__global__ void pcclKernel_oneShotLLAllReduceKernel(struct oneShotLLDevParams params) {
+__global__ void pcclKernel_oneShotLLAllReduceKernel(struct oneShotLLDevParams params, EXT_KERNEL_MONITOR_ARGS) {
+  const pcclExtKernelMonitor monitor = {kernelIdx, timeoutCycles, timeoutIndex, progress};
   constexpr int LL_PACK_SIZE = EXT_KERNEL_LL_PACK_SIZE;
   constexpr int EltPerPack = LL_PACK_SIZE / sizeof(T);
   using LLPack = typename PackedLLOn8Bytes<T>::Type;
@@ -376,7 +384,7 @@ __global__ void pcclKernel_oneShotLLAllReduceKernel(struct oneShotLLDevParams pa
   // Per-block work range
   const int32_t eltsOffset = params.eltsPerBlock * bidx;
   int32_t eltsPerBlock = params.eltsTotal - eltsOffset;
-  if (eltsPerBlock <= 0) return;
+  if (eltsPerBlock <= 0) return extKernelComplete(kernelIdx, progress);
   eltsPerBlock = min(eltsPerBlock, (int32_t)params.eltsPerBlock);
 
   int nPacks = (eltsPerBlock + EltPerPack - 1) / EltPerPack;
@@ -411,12 +419,14 @@ __global__ void pcclKernel_oneShotLLAllReduceKernel(struct oneShotLLDevParams pa
         uint4 tmp;
         // Spin until epoch flags match (both .y and .w must equal llEpoch)
         uint32_t spins = 0;
+        uint64_t start = 0;
         while (true) {
           LLLoad(tmp, myBuf + readSlot);
           if (tmp.y == llEpoch && tmp.w == llEpoch) break;
           if (++spins == pcclExtSpinsBeforeAbortCheck) {
             spins = 0;
             if (extAborted(params.abortFlag)) { aborted = true; break; }
+            extCheckTimeout(start, monitor);
           }
         }
         if (aborted) break;
@@ -472,6 +482,7 @@ __global__ void pcclKernel_oneShotLLAllReduceKernel(struct oneShotLLDevParams pa
   if (tidx == 0) {
     params.llEpochs[bidx] = llEpoch - 2;
   }
+  extKernelComplete(kernelIdx, progress);
 }
 
 static __device__ __forceinline__ void pushStoreVec(uint4* ptr, const uint4& v) {
@@ -492,7 +503,8 @@ static __device__ __forceinline__ bool pushVecReady(const uint4& v) {
 }
 
 template <typename T, int NRANKS>
-__global__ void pcclKernel_oneShotPushAllReduceKernel(struct oneShotPushDevParams params) {
+__global__ void pcclKernel_oneShotPushAllReduceKernel(struct oneShotPushDevParams params, EXT_KERNEL_MONITOR_ARGS) {
+  const pcclExtKernelMonitor monitor = {kernelIdx, timeoutCycles, timeoutIndex, progress};
   constexpr int eltsPerVec = sizeof(uint4) / sizeof(T);
   // Each marker is a quiet NaN in FP32 and a pair of quiet NaNs in FP16 and BF16.
   constexpr uint32_t zeroWord = 0x7fc07fc0u;
@@ -554,6 +566,7 @@ __global__ void pcclKernel_oneShotPushAllReduceKernel(struct oneShotPushDevParam
   for (int vec = globalThread; vec < nVecs; vec += gridStride) {
     PackedWords received[NRANKS];
     uint32_t spins = 0;
+    uint64_t start = 0;
     while (true) {
       #pragma unroll
       for (int r = 0; r < NRANKS; ++r) received[r].vector = pushLoadVec(sources[r] + vec);
@@ -567,6 +580,7 @@ __global__ void pcclKernel_oneShotPushAllReduceKernel(struct oneShotPushDevParam
           aborted = true;
           break;
         }
+        extCheckTimeout(start, monitor);
       }
     }
     if (aborted) break;
@@ -615,11 +629,12 @@ __global__ void pcclKernel_oneShotPushAllReduceKernel(struct oneShotPushDevParam
     const int phaseIndex = blockIdx.x + tid * gridDim.x;
     if (phaseIndex < EXT_KERNEL_PUSH_BLOCKS && !blockAborted) params.pushPhases[phaseIndex] = phase ^ 1u;
   }
+  extKernelComplete(kernelIdx, progress);
 }
 
 // Explicit template instantiations using nested macros like functions.cu
 #define ONE_SHOT_FUNCS_IMPL_NAME(input_align, output_align, nRanks, dtype) \
-  template __global__ void pcclKernel_oneShotAllReduceKernel<dtype, nRanks, input_align, output_align>(struct oneShotDevParams params);
+  template __global__ void pcclKernel_oneShotAllReduceKernel<dtype, nRanks, input_align, output_align>(struct oneShotDevParams params, EXT_KERNEL_MONITOR_ARGS);
 
 #define ONE_SHOT_FUNCS_IMPL_ALIGN(input_align, output_align, nRanks, dtype) \
   ONE_SHOT_FUNCS_IMPL_NAME(input_align, output_align, nRanks, dtype)
@@ -645,7 +660,7 @@ __global__ void pcclKernel_oneShotPushAllReduceKernel(struct oneShotPushDevParam
 
 
 #define TWO_SHOT_FUNCS_IMPL_NAME(db ,input_align, output_align, nRanks, dtype) \
-  template __global__ void pcclKernel_twoShotAllReduceKernel<dtype, nRanks, db, input_align, output_align>(struct twoShotDevParams params);
+  template __global__ void pcclKernel_twoShotAllReduceKernel<dtype, nRanks, db, input_align, output_align>(struct twoShotDevParams params, EXT_KERNEL_MONITOR_ARGS);
 
 #define TWO_SHOT_FUNCS_IMPL_DB(db ,input_align, output_align, nRanks, dtype) \
   TWO_SHOT_FUNCS_IMPL_NAME(db ,input_align, output_align, nRanks, dtype)
@@ -674,7 +689,7 @@ __global__ void pcclKernel_oneShotPushAllReduceKernel(struct oneShotPushDevParam
   TWO_SHOT_FUNCS_IMPL_DTYPE(float)
 
 #define TWO_SHOT_REG_FUNCS_IMPL_NAME(input_align, output_align, nRanks, dtype) \
-  template __global__ void pcclKernel_twoShotRegAllReduceKernel<dtype, nRanks, input_align, output_align>(struct twoShotRegDevParams params);
+  template __global__ void pcclKernel_twoShotRegAllReduceKernel<dtype, nRanks, input_align, output_align>(struct twoShotRegDevParams params, EXT_KERNEL_MONITOR_ARGS);
 
 #define TWO_SHOT_REG_FUNCS_IMPL_ALIGN(input_align, output_align, nRanks, dtype) \
   TWO_SHOT_REG_FUNCS_IMPL_NAME(input_align, output_align, nRanks, dtype)
@@ -699,7 +714,7 @@ __global__ void pcclKernel_oneShotPushAllReduceKernel(struct oneShotPushDevParam
   TWO_SHOT_REG_FUNCS_IMPL_DTYPE(float)
 
 #define ONESHOT_LL_FUNCS_IMPL_NAME(input_align, output_align, nRanks, dtype) \
-  template __global__ void pcclKernel_oneShotLLAllReduceKernel<dtype, nRanks, input_align, output_align>(struct oneShotLLDevParams params);
+  template __global__ void pcclKernel_oneShotLLAllReduceKernel<dtype, nRanks, input_align, output_align>(struct oneShotLLDevParams params, EXT_KERNEL_MONITOR_ARGS);
 
 #define ONESHOT_LL_FUNCS_IMPL_ALIGN(input_align, output_align, nRanks, dtype) \
   ONESHOT_LL_FUNCS_IMPL_NAME(input_align, output_align, nRanks, dtype)
@@ -724,7 +739,7 @@ __global__ void pcclKernel_oneShotPushAllReduceKernel(struct oneShotPushDevParam
   ONESHOT_LL_FUNCS_IMPL_DTYPE(float)
 
 #define ONESHOT_PUSH_FUNCS_IMPL_RANK(nRanks, dtype) \
-  template __global__ void pcclKernel_oneShotPushAllReduceKernel<dtype, nRanks>(struct oneShotPushDevParams params);
+  template __global__ void pcclKernel_oneShotPushAllReduceKernel<dtype, nRanks>(struct oneShotPushDevParams params, EXT_KERNEL_MONITOR_ARGS);
 
 #define ONESHOT_PUSH_FUNCS_IMPL_DTYPE(dtype) \
   ONESHOT_PUSH_FUNCS_IMPL_RANK(2, dtype) \
@@ -791,33 +806,28 @@ ncclResult_t dispatchAllReduceKernels(extKernelHostParams& hostParams, extKernel
       case ONESHOT:
       case ONESHOT_REG: {
         struct oneShotDevParams arg(devParams);
-        void* args[] = {&arg};
-        LAUNCH_KERNEL(func, gridDim, blockDim, args, 0, stream, 0, hostParams.funcStrategy[hostParams.funcIndex].launchConfig);
+        NCCLCHECK(extKernelLaunch(func, gridDim, blockDim, &arg, stream, hostParams));
         break;
       }
       case TWOSHOT: {
         struct twoShotDevParams arg(devParams);
-        void* args[] = {&arg};
         // TODO: analyze the performance drop reason after enable sub dispatch
-        LAUNCH_KERNEL(func, gridDim, blockDim, args, 0, stream, 0, hostParams.funcStrategy[hostParams.funcIndex].launchConfig);
+        NCCLCHECK(extKernelLaunch(func, gridDim, blockDim, &arg, stream, hostParams));
         break;
       }
       case TWOSHOT_REG: {
         struct twoShotRegDevParams arg(devParams);
-        void* args[] = {&arg};
-        LAUNCH_KERNEL(func, gridDim, blockDim, args, 0, stream, 0, hostParams.funcStrategy[hostParams.funcIndex].launchConfig);
+        NCCLCHECK(extKernelLaunch(func, gridDim, blockDim, &arg, stream, hostParams));
         break;
       }
       case ONESHOT_PUSH: {
         struct oneShotPushDevParams arg(devParams, hostParams.pushStrideVecs);
-        void* args[] = {&arg};
-        LAUNCH_KERNEL(func, gridDim, blockDim, args, 0, stream, 0, hostParams.funcStrategy[hostParams.funcIndex].launchConfig);
+        NCCLCHECK(extKernelLaunch(func, gridDim, blockDim, &arg, stream, hostParams));
         break;
       }
       case ONESHOT_LL: {
         struct oneShotLLDevParams arg(devParams);
-        void* args[] = {&arg};
-        LAUNCH_KERNEL(func, gridDim, blockDim, args, 0, stream, 0, hostParams.funcStrategy[hostParams.funcIndex].launchConfig);
+        NCCLCHECK(extKernelLaunch(func, gridDim, blockDim, &arg, stream, hostParams));
         break;
       }
       default: {

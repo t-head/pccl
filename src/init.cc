@@ -278,6 +278,10 @@ ncclResult_t destroyExtKernelPlugin(ncclComm_t comm) {
     comm->extKernelPluginWorkspace.peerIpcPtrs[i] = NULL;
   }
   comm->extKernelPluginWorkspace.peerIpcPtrNum = 0;
+  if (comm->extKernelPluginWorkspace.progress) {
+    NCCLCHECK(ncclHggcFreeLegacy(comm->extKernelPluginWorkspace.progress, MEM_NORMAL, comm->memManager));
+    comm->extKernelPluginWorkspace.progress = nullptr;
+  }
   NCCLCHECK(ncclHggcFree(comm->extKernelPluginWorkspace.devPtr, MEM_NORMAL, comm->memManager));
   comm->extKernel->kernelPluginDestroy(comm->extKernelPluginWorkspace.extKernelPluginParams);
   NCCLCHECK(pcclExtKernelPluginUnload(comm));
@@ -455,6 +459,10 @@ static ncclResult_t commFree(ncclComm_t comm) {
     NCCLCHECK(ncclDevrFinalize(comm));
   }
   if (hasSharedRes) NCCLCHECK(ncclRasCommFini(comm));
+  // RAS readers must finish before the plugin frees its progress buffer.
+  if (comm->extKernel) {
+    NCCLCHECK(destroyExtKernelPlugin(comm));
+  }
 
   /* in commReclaim, we have guaranteed only last rank which calls ncclCommDestroy() will
    * free all intra-process communicators; therefore, we only need to focus on local
@@ -895,6 +903,12 @@ static ncclResult_t fillInfo(ncclComm_t comm, struct ncclPeerInfo* info, uint64_
   info->cuMemSupport = ncclCuMemEnable();
   info->cuMemHostSupport = info->cuMemSupport && ncclCuMemHostEnable();
   HGGCCHECK(hggcGetDeviceProperties(&prop, comm->hggcDev));
+  // Nominal kHz approximates clock64() cycles per ms. Actual frequency may vary.
+  if (comm->hostDevComm.comm.stateMonitorLevel && prop.clockRate > 0 && ncclParamStateMonitorTimeoutMs > 0) {
+    const uint64_t ms = ncclParamStateMonitorTimeoutMs;
+    comm->extKernelPluginWorkspace.timeoutCycles =
+        ms > UINT64_MAX / prop.clockRate ? UINT64_MAX : ms * prop.clockRate;
+  }
   info->totalGlobalMem = ROUNDUP(prop.totalGlobalMem, (1L << 32));
   info->strideScale = 1;
 
@@ -1737,6 +1751,11 @@ static ncclResult_t initTransportsRank(ncclComm_t comm, ncclComm_t parent, uint6
   NCCLCHECKGOTO(initExtKernelPlugin(comm), res, fail);
   if (comm->extKernel) {
     NCCLCHECK(buildConnectionForExtKernelPlugin(comm));
+    auto& workspace = comm->extKernelPluginWorkspace;
+    const int level = comm->hostDevComm.comm.stateMonitorLevel;
+    if (workspace.executeMonitored && (level == 1 || level == 2)) {
+      NCCLCHECKGOTO(ncclHggcCallocLegacy(&workspace.progress, 1, &comm->devMemUsed, comm->memManager), res, fail);
+    }
   }
 
   comm->planner.peers = ncclMemoryStackAlloc<ncclKernelPlanner::Peer>(&comm->memPermanent, comm->nRanks);
@@ -2712,10 +2731,6 @@ static ncclResult_t commCleanup(ncclComm_t comm) {
     NCCLCHECK(comm->tuner->destroy());
   }
   if (comm->sharedRes) NCCLCHECK(ncclLoadTunerPlugin(&comm->tuner));
-
-  if (comm->extKernel) {
-    NCCLCHECK(destroyExtKernelPlugin(comm));
-  }
 
 #if PCCL_HGGC_VERSION >= PCCL_HGGC_DRIVER_VERSION(2, 2, 0)
   if (comm->okiSupport) NCCLCHECK(pcclOkiDestroyResources(comm));
