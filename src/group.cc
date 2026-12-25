@@ -244,8 +244,9 @@ ncclResult_t ncclCommGroupRegisterSymmetric(struct ncclAsyncJob* job_) {
 
   while (!ncclIntruQueueEmpty(&comm->rmaCeInitTaskQueue)) {
     struct ncclRmaCeInitTask* task = ncclIntruQueueDequeue(&comm->rmaCeInitTaskQueue);
-    NCCLCHECKGOTO(ncclRmaCeInit(task->comm), ret, fail);
+    ncclComm_t taskComm = task->comm;
     ncclFree(task);
+    NCCLCHECKGOTO(ncclRmaCeInit(taskComm), ret, fail);
   }
 
   while (!ncclIntruQueueEmpty(&comm->suspendTaskQueue)) {

@@ -58,6 +58,13 @@ struct ncclRmaCeState {
   void** rmaCeCtxs;
   hggcStream_t ceStream;
   hggcEvent_t ceEvent;
+
+  // Dedicated payload streams; ceStream remains the mixed CE/Proxy anchor.
+  int copyStreamCount;
+  size_t copyMinBytes;
+  hggcStream_t copyStreams[2];
+  hggcEvent_t copyStartEvent;
+  hggcEvent_t copyDoneEvents[2];
 };
 
 // CE-specific function declarations

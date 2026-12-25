@@ -13,10 +13,138 @@
 #include "debug.h"
 #include "param.h"
 #include "dev_runtime.h"
+#include "drv_extension.h"
 #include "rma/rma.h"
 #include "rma/rma_ce.h"
 
+extern int ppuDiesNum;
+
+static constexpr int64_t kRmaCeDefaultMinBytes = 2 * 1024 * 1024;
+
+PCCL_PARAM(RmaCeStreams, "RMA_CE_STREAMS", 2);
+PCCL_PARAM(RmaCeMinBytes, "RMA_CE_MIN_BYTES", kRmaCeDefaultMinBytes);
+
+static ncclResult_t ncclRmaCeHggcResult(hggcError_t status) {
+  HGGCCHECK(status);
+  return ncclSuccess;
+}
+
+static ncclResult_t ncclRmaCeCopyFinalize(struct ncclRmaCeState* state) {
+  ncclResult_t ret = ncclSuccess;
+  state->copyStreamCount = 1;
+  // Normal communicator teardown has already waited for all joined work and graphs.
+  for (int die = 0; die < 2; die++) {
+    if (state->copyStreams[die] != nullptr) {
+      ncclResult_t res = ncclRmaCeHggcResult(hggcStreamDestroy(state->copyStreams[die]));
+      if (res == ncclSuccess) state->copyStreams[die] = nullptr;
+      NCCLCHECKIGNORE(res, ret);
+    }
+  }
+  for (int die = 0; die < 2; die++) {
+    if (state->copyDoneEvents[die] != nullptr) {
+      ncclResult_t res = ncclRmaCeHggcResult(hggcEventDestroy(state->copyDoneEvents[die]));
+      if (res == ncclSuccess) state->copyDoneEvents[die] = nullptr;
+      NCCLCHECKIGNORE(res, ret);
+    }
+  }
+  if (state->copyStartEvent != nullptr) {
+    ncclResult_t res = ncclRmaCeHggcResult(hggcEventDestroy(state->copyStartEvent));
+    if (res == ncclSuccess) state->copyStartEvent = nullptr;
+    NCCLCHECKIGNORE(res, ret);
+  }
+  return ret;
+}
+
+static ncclResult_t ncclRmaCeCopyInit(ncclComm_t comm) {
+  struct ncclRmaCeState* state = &comm->rmaState.rmaCeState;
+  int64_t streams = pcclParamRmaCeStreams();
+  int64_t minBytes = pcclParamRmaCeMinBytes();
+  if (streams != 1 && streams != 2) {
+    WARN("RMA CE: invalid PCCL_RMA_CE_STREAMS=%lld, using 1", (long long)streams);
+    streams = 1;
+  }
+  if (minBytes <= 0 || (uint64_t)minBytes > SIZE_MAX) {
+    WARN("RMA CE: invalid PCCL_RMA_CE_MIN_BYTES=%lld, using %lld", (long long)minBytes,
+         (long long)kRmaCeDefaultMinBytes);
+    minBytes = kRmaCeDefaultMinBytes;
+  }
+  // A previous rollback may have released every context but failed to destroy a copy stream or event.
+  NCCLCHECK(ncclRmaCeCopyFinalize(state));
+  state->copyMinBytes = (size_t)minBytes;
+  if (streams == 1) return ncclSuccess;
+
+  hggcEitInterface& eit = hggcEitInterface::getInstance();
+  if (comm->compCap != 89 || comm->icnRmtType != PCCL_ICNLINK_SWITCH || ppuDiesNum != 2 ||
+      !eit.checkCopyStreamExtTable()) {
+    INFO(NCCL_INIT, "RMA CE rank %d: dual streams unavailable (compCap %d ICN %d dies %d), using 1",
+         comm->rank, comm->compCap, (int)comm->icnRmtType, ppuDiesNum);
+    return ncclSuccess;
+  }
+
+  hggcError_t err = hggcSuccess;
+  for (int die = 0; die < 2; die++) {
+    err = eit.wrapHggcStreamCreateForCopyEngine(&state->copyStreams[die]);
+    if (err != hggcSuccess) goto fail;
+    err = eit.wrapHggcStreamHintChannel(state->copyStreams[die], HG_STREAM_CHANNEL_PEER,
+                                      die * HG_DMA_RING_PER_DIE);
+    if (err != hggcSuccess) goto fail;
+    err = eit.wrapHggcStreamHintChannel(state->copyStreams[die], HG_STREAM_CHANNEL_COPY,
+                                      die * HG_DMA_RING_PER_DIE);
+    if (err != hggcSuccess) goto fail;
+    err = hggcEventCreateWithFlags(&state->copyDoneEvents[die], hggcEventDisableTiming);
+    if (err != hggcSuccess) goto fail;
+  }
+  err = hggcEventCreateWithFlags(&state->copyStartEvent, hggcEventDisableTiming);
+  if (err != hggcSuccess) goto fail;
+  state->copyStreamCount = 2;
+  INFO(NCCL_INIT, "RMA CE rank %d: payload streams 2, rings 0/%d, minBytes %zu",
+       comm->rank, HG_DMA_RING_PER_DIE, state->copyMinBytes);
+  return ncclSuccess;
+
+fail:
+  // No payload or capture has been submitted yet; only NOT_SUPPORTED may fall back.
+  ncclResult_t ret = ncclSuccess;
+  if ((HGresult)err == HGGC_ERROR_NOT_SUPPORTED) {
+    (void)hggcGetLastError();
+    INFO(NCCL_INIT, "RMA CE rank %d: dual stream setup not supported, using 1", comm->rank);
+  } else {
+    ret = ncclRmaCeHggcResult(err);
+  }
+  NCCLCHECKIGNORE(ncclRmaCeCopyFinalize(state), ret);
+  return ret;
+}
+
+static ncclResult_t ncclRmaCeCopyPayload(ncclComm_t comm, int peer, void* dst, const void* src,
+                                         size_t bytes, hggcStream_t anchor) {
+  struct ncclRmaCeState* state = &comm->rmaState.rmaCeState;
+  if (bytes == 0) return ncclSuccess;
+  // Keep self copies on the anchor. Only peer transfers benefit from striping across dies.
+  if (peer == comm->rank || state->copyStreamCount != 2 || bytes < state->copyMinBytes || bytes < 2) {
+    HGGCCHECK(hggcMemcpyAsync(dst, (void*)src, bytes, hggcMemcpyDeviceToDevice, anchor));
+    return ncclSuccess;
+  }
+
+  size_t firstBytes = bytes / 2;
+  HGGCCHECK(hggcEventRecord(state->copyStartEvent, anchor));
+  for (int die = 0; die < 2; die++) {
+    size_t offset = die == 0 ? 0 : firstBytes;
+    size_t chunkBytes = die == 0 ? firstBytes : bytes - firstBytes;
+    HGGCCHECK(hggcStreamWaitEvent(state->copyStreams[die], state->copyStartEvent, 0));
+    HGGCCHECK(hggcMemcpyAsync((char*)dst + offset, (void*)((const char*)src + offset), chunkBytes,
+                            hggcMemcpyDeviceToDevice, state->copyStreams[die]));
+    HGGCCHECK(hggcEventRecord(state->copyDoneEvents[die], state->copyStreams[die]));
+  }
+  // Join every task, including non-signaling chunks, before signals or the next task.
+  for (int die = 0; die < 2; die++) {
+    HGGCCHECK(hggcStreamWaitEvent(anchor, state->copyDoneEvents[die], 0));
+  }
+  return ncclSuccess;
+}
+
 ncclResult_t ncclRmaCeInit(ncclComm_t comm) {
+  if (comm->rmaState.rmaCeState.initialized) return ncclSuccess;
+  // Finish a failed rollback before replacing the context array.
+  if (comm->rmaState.rmaCeState.rmaCeCtxs != nullptr) NCCLCHECK(ncclRmaCeFinalize(comm));
   ncclResult_t ret = ncclSuccess;
   uint64_t* signalsDevBase = nullptr;
   uint64_t* ackInitHost = nullptr;
@@ -48,14 +176,13 @@ ncclResult_t ncclRmaCeInit(ncclComm_t comm) {
     NCCLCHECKGOTO(ncclDevrWindowRegisterInGroup(comm, signalsDevBase, signalsBufSize, NCCL_WIN_COLL_SYMMETRIC,
                                                 &signalsWinDev),
                   ret, fail);
-    NCCLCHECKGOTO(ncclShadowPoolToHost(&comm->devrState.shadows, signalsWinDev, &signalsWinDevHost), ret, fail);
-
-    // Get the ncclDevrWindow from the winHost field
-    ceCtx->signalsWin = (struct ncclDevrWindow*)signalsWinDevHost->winHost;
+    // Transfer ownership before the next fallible step so rollback deregisters the window first.
     ceCtx->signalsDev = signalsDevBase;
     ceCtx->graphSignalsDev = signalsDevBase + nRanks + 1;
     ceCtx->graphAckDev = signalsDevBase + 2 * nRanks + 2;
     signalsDevBase = nullptr;
+    NCCLCHECKGOTO(ncclShadowPoolToHost(&comm->devrState.shadows, signalsWinDev, &signalsWinDevHost), ret, fail);
+    ceCtx->signalsWin = (struct ncclDevrWindow*)signalsWinDevHost->winHost;
     ceCtx->signalOffset = 0;
     ceCtx->graphSignalOffset = (nRanks + 1) * sizeof(uint64_t);
     ceCtx->graphAckOffset = (2 * nRanks + 2) * sizeof(uint64_t);
@@ -88,6 +215,7 @@ ncclResult_t ncclRmaCeInit(ncclComm_t comm) {
 
   // Create event for synchronization
   HGGCCHECKGOTO(hggcEventCreateWithFlags(&comm->rmaState.rmaCeState.ceEvent, hggcEventDisableTiming), ret, fail);
+  NCCLCHECKGOTO(ncclRmaCeCopyInit(comm), ret, fail);
 
   comm->rmaState.rmaCeState.initialized = true;
 
@@ -95,13 +223,16 @@ exit:
   ncclFree(ackInitHost);
   return ret;
 fail:
-  if (signalsDevBase) pcclMemFree(signalsDevBase);
+  if (signalsDevBase) NCCLCHECKIGNORE(pcclMemFree(signalsDevBase), ret);
+  NCCLCHECKIGNORE(ncclRmaCeFinalize(comm), ret);
   goto exit;
 }
 
 ncclResult_t ncclRmaCeFinalize(ncclComm_t comm) {
   ncclResult_t ret = ncclSuccess;
   struct ncclRmaCeState* rmaCeState = &comm->rmaState.rmaCeState;
+  rmaCeState->initialized = false;
+  ncclResult_t copyRet = ncclRmaCeCopyFinalize(rmaCeState);
 
   // Clean up rmaCeInitTaskQueue
   while (!ncclIntruQueueEmpty(&comm->rmaCeInitTaskQueue)) {
@@ -126,36 +257,42 @@ ncclResult_t ncclRmaCeFinalize(ncclComm_t comm) {
 
     // Free per-rank operation sequence counters
     if (ceCtx->signalOpSeqs) ncclFree(ceCtx->signalOpSeqs);
-    if (ceCtx->signalOpSeqsDev)
+    if (ceCtx->signalOpSeqsDev) {
       NCCLCHECKGOTO(ncclHggcFree(ceCtx->signalOpSeqsDev, MEM_NORMAL, comm->memManager), ret, fail);
+      ceCtx->signalOpSeqsDev = nullptr;
+    }
 
     // Free host signals buffer
     if (ceCtx->signalsHost) ncclFree(ceCtx->signalsHost);
 
     // Free device-resident constants
-    if (ceCtx->signalConstDev)
+    if (ceCtx->signalConstDev) {
       NCCLCHECKGOTO(ncclHggcFree(ceCtx->signalConstDev, MEM_NORMAL, comm->memManager), ret, fail);
+      ceCtx->signalConstDev = ceCtx->signalConstZeroDev = ceCtx->signalConstOneDev = nullptr;
+    }
 
-    // Deregister and free signal window
-    if (ceCtx->signalsWin) NCCLCHECKGOTO(ncclCommWindowDeregister(comm, ceCtx->signalsWin->vidmem), ret, fail);
-
-    // Free signal device memory
-    if (ceCtx->signalsDev) NCCLCHECKGOTO(pcclMemFree(ceCtx->signalsDev), ret, fail);
+    if (ceCtx->signalsDev) {
+      // Deregistration can remove the window even on error. Never retry through a stale host pointer.
+      struct ncclDevrWindow* win = nullptr;
+      ceCtx->signalsWin = nullptr;
+      NCCLCHECKGOTO(ncclDevrFindWindow(comm, ceCtx->signalsDev, &win), ret, fail);
+      if (win) NCCLCHECKGOTO(ncclCommWindowDeregister(comm, win->vidmem), ret, fail);
+      NCCLCHECKGOTO(pcclMemFree(ceCtx->signalsDev), ret, fail);
+      ceCtx->signalsDev = ceCtx->graphSignalsDev = ceCtx->graphAckDev = nullptr;
+    }
 
     // Free the context itself
     ncclFree(ceCtx);
     rmaCeState->rmaCeCtxs[i] = NULL;
   }
 
-  // Reset the number of contexts and initialized flag
   rmaCeState->rmaCeCtxCount = 0;
-  rmaCeState->initialized = false;
 
   ncclFree(rmaCeState->rmaCeCtxs);
   rmaCeState->rmaCeCtxs = NULL;
 
 exit:
-  return ret;
+  return copyRet != ncclSuccess ? copyRet : ret;
 fail:
   goto exit;
 }
@@ -179,6 +316,7 @@ fail:
 
 ncclResult_t ncclRmaCePutLaunch(ncclComm_t comm, struct ncclKernelPlan* plan, hggcStream_t stream) {
   ncclResult_t ret = ncclSuccess;
+  struct ncclTaskRma* task = nullptr;
 
   // Make sure the RMA CE is initialized
   if (!comm->rmaState.rmaCeState.initialized) {
@@ -192,7 +330,7 @@ ncclResult_t ncclRmaCePutLaunch(ncclComm_t comm, struct ncclKernelPlan* plan, hg
   struct ncclRmaCeCtx* ceCtx = (struct ncclRmaCeCtx*)comm->rmaState.rmaCeState.rmaCeCtxs[ctx];
 
   for (int i = 0; i < nRmaTasksCe; i++) {
-    struct ncclTaskRma* task = ncclIntruQueueHead(&plan->rmaTaskQueueCe);
+    task = ncclIntruQueueHead(&plan->rmaTaskQueueCe);
     ncclIntruQueueDequeue(&plan->rmaTaskQueueCe);
 
     int peerLsaRank;
@@ -229,8 +367,8 @@ ncclResult_t ncclRmaCePutLaunch(ncclComm_t comm, struct ncclKernelPlan* plan, hg
         goto fail;
       }
 
-      // Copy the data to the peer buffer
-      HGGCCHECKGOTO(hggcMemcpyAsync(peerBuff, (void*)task->srcBuff, bytes, hggcMemcpyDeviceToDevice, stream), ret, fail);
+      // Copy and join the payload before the original signal protocol.
+      NCCLCHECKGOTO(ncclRmaCeCopyPayload(comm, task->peer, peerBuff, task->srcBuff, bytes, stream), ret, fail);
     }
 
     // Write signal if needed for the target rank
@@ -260,11 +398,13 @@ ncclResult_t ncclRmaCePutLaunch(ncclComm_t comm, struct ncclKernelPlan* plan, hg
 
     // Free the task after processing
     ncclMemoryPoolFree(&comm->memPool_ncclTaskRma, task);
+    task = nullptr;
   }
 
 exit:
   return ret;
 fail:
+  if (task != nullptr) ncclMemoryPoolFree(&comm->memPool_ncclTaskRma, task);
   goto exit;
 }
 
