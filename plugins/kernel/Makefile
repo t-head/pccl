@@ -35,6 +35,21 @@ OBJS := $(patsubst src/%.c,$(OBJDIR)/%.o,$(filter %.c,$(SRCS))) \
 
 build: $(PLUGIN_SO)
 
+HOST_TEST := $(OBJDIR)/tests/kernelLaunchConfigTest
+
+.PHONY: check-host
+check-host: $(HOST_TEST)
+	LD_LIBRARY_PATH=$(PPU_LIB):$$LD_LIBRARY_PATH $<
+
+$(OBJDIR)/tests/%.o: tests/%.cc $(HDRS)
+	@printf "Compiling  %-35s > %s\n" $< $@
+	mkdir -p $(@D)
+	$(HGCC) $(HGCC_CFLAGS) -c $< -o $@
+
+# customDeviceUtils.o also references setDispatchStrategy from ext_kernel_dispatch.o.
+$(HOST_TEST): $(HOST_TEST).o $(OBJDIR)/customDeviceUtils.o $(OBJDIR)/ext_kernel_dispatch.o
+	$(HOST_CXX) -o $@ $^ -L$(PPU_LIB) $(HGGCRT_LDFLAG) $(LDFLAGS)
+
 $(OBJDIR)/%.o: src/%.c $(HDRS)
 	@printf "Compiling  %-35s > %s\n" $< $@
 	mkdir -p $(OBJDIR)
