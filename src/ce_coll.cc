@@ -225,12 +225,29 @@ ncclResult_t ncclCeInit(ncclComm_t comm) {
   // access never overflows the buffer. CE is single-node, so this matches
   // ncclTeamLsa(comm).nRanks in practice.
   size_t ceDevBaseSize = ncclSymDevBase::size(comm->nRanks);
+  // Keep the existing kernel and OKI offsets intact. Only opted-in SHM
+  // communicators need the trailing per-phase signal arrays.
+  const size_t nSignals = ceShmPhaseCount * comm->nRanks;
+  if (cec->shmMode == ceShmWrite64) ceDevBaseSize += nSignals * sizeof(uint64_t);
+  // The two extra source words hold the eager sequence and graph constant.
+  if (cec->shmMode == ceShmMemcpy) ceDevBaseSize += (nSignals + 2) * sizeof(uint32_t);
   ncclWindow_vidmem* ceWinDev = nullptr;
   ncclWindow_vidmem* ceWinDevHost = nullptr;
   uint64_t* ceArStepInitMem = nullptr;
 
   NCCLCHECKGOTO(ncclDevrInitOnce(comm), ret, fail);
   NCCLCHECKGOTO(pcclMemAlloc((void**)&ceDevBase, ceDevBaseSize), ret, fail);
+  // Finish zeroing before window registration's existing barrier. Otherwise
+  // a late local clear could erase the first remote signal.
+  if (cec->shmMode != ceShmKernel) {
+    NCCLCHECKGOTO(ncclHggcMemset(ceDevBase, 0, ceDevBaseSize), ret, fail);
+    if (cec->shmMode == ceShmMemcpy) {
+      uint32_t graphValue = ceShmGraphValue;
+      auto* graphSrc = (uint32_t*)(ceDevBase + ceDevBaseSize) - 1;
+      NCCLCHECKGOTO(ncclHggcMemcpy(graphSrc, &graphValue, 1), ret, fail);
+      for (auto& seq : cec->shmSeq) seq = ceShmGraphValue;
+    }
+  }
   NCCLCHECKGOTO(ncclDevrWindowRegisterInGroup(comm, ceDevBase, ceDevBaseSize, NCCL_WIN_COLL_SYMMETRIC, &ceWinDev), ret, fail);
   NCCLCHECKGOTO(ncclShadowPoolToHost(&comm->devrState.shadows, ceWinDev, &ceWinDevHost), ret, fail);
   cec->ceSyncWin = (struct ncclDevrWindow*)ceWinDevHost->winHost;
@@ -246,7 +263,11 @@ ncclResult_t ncclCeInit(ncclComm_t comm) {
   cec->symDevComm.nRanks_rcp32 = idivRcp32(comm->localRanks);
   cec->symDevComm.rank = comm->localRank;
 
-  HGGCCHECKGOTO(hggcMemset(cec->ceSyncBase, 0, ceDevBaseSize), ret, fail);
+  if (cec->shmMode == ceShmKernel) {
+    HGGCCHECKGOTO(hggcMemset(cec->ceSyncBase, 0, ceDevBaseSize), ret, fail);
+  } else {
+    INFO(NCCL_INIT, "CE SHM barrier: %s", cec->shmMode == ceShmMemcpy ? "peer memcpy" : "remote Write64");
+  }
 #if PCCL_HGGC_VERSION >= PCCL_HGGC_DRIVER_VERSION(2, 2, 0)
   // The CE reduce family's waitValue semantics are waitValue = 1 + iter - pcclCeReduceMaxSect,
   // with the first iter == pcclCeReduceMaxSect. The tail/head arrays must be pre-seeded
