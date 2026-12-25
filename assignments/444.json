@@ -1,0 +1,21 @@
+{
+  "classification": {
+    "base_ref": "main",
+    "head_sha": "2afd679f3091be64d264bcaee33ef61c3d877e78",
+    "input_fingerprint": "c245fffcb1e22675e075e75b1d3975d928a8e104b99234b60d32cb37384c7f93",
+    "omitted_patches": [],
+    "pr_number": 444,
+    "proposal": {
+      "additional_modules": [],
+      "modules": [
+        "workflow"
+      ],
+      "reason": "The main functional change is in review/merge automation policy: `.github/scripts/review_automation.py` updates `sync_invitations()` to exclude reviewers with retained approvals from automatic re-requests and adds shared retained-approval logic (`stale_dismissed_approvals`, `retained_and_head_approvals`), while `.github/scripts/maintainer_approval.py` is refactored to consume that same policy source of truth; `.github/docs/review.md` only documents this workflow behavior change."
+    },
+    "run_number": 952
+  },
+  "pending_run_id": 51726995283,
+  "reviewers": {
+    "workflow": 341355176
+  }
+}
