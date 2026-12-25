@@ -7,7 +7,7 @@ Maintained by the `workflow` module. See the [workflow overview](../WORKFLOWS.md
 ### Reviewer assignment and adjustments
 
 - **Automatic assignment**: when a PR targeting `main` or `release/*` first becomes ready for review, PCCL classifies it once, invites the primary Maintainer plus a rotating Reviewer per primary/secondary module (skipping the author), and posts a **Review modules** summary linking [Module members](../skills/pccl-review-assignment/modules.json). Later pushes and edits reuse this classification.
-- **Manual add or remove**: manage invitees in GitHub's **Reviewers** sidebar. Manual changes persist across pushes, and new pushes re-request current default or manually invited reviewers who only reviewed older commits.
+- **Manual add or remove**: manage invitees in GitHub's **Reviewers** sidebar. Manual changes persist across pushes, and new pushes re-request invitees who reviewed older commits without a retained **Approve** (re-request a Maintainer manually when ready to verify a follow-up commit).
 
 ### Review gate (`PCCL Review Gate`)
 
