@@ -1,0 +1,25 @@
+{
+  "classification": {
+    "base_ref": "main",
+    "head_sha": "32048308592a9edd261469246af68e7c48327baf",
+    "input_fingerprint": "0fa61622ddc9e59d982275ddbd9750f33e3c46087e9693052a4af505276a5cdf",
+    "omitted_patches": [],
+    "pr_number": 445,
+    "proposal": {
+      "additional_modules": [
+        "eic"
+      ],
+      "modules": [
+        "network",
+        "gin"
+      ],
+      "reason": "- network: `src/transport/net_ib/common.h` adds `pcclIbResolveTrafficClass/ServiceLevel/FifoTrafficClass` validation/fallback rules and `src/transport/net_ib/connect.cc` applies them plus sets GRH `traffic_class` in `ncclIbRtrQp`, changing core IB transport QoS behavior.\n- gin: `src/transport/net_ib/gdaki/gin_host_gdaki.cc` adds host global RoCE tclass override via `doca_verbs_query_global_traffic_class`, and `src/transport/net_ib/gin.cc` switches GIN IB proxy to per-context `proxyNetCtx` instead of mutating shared context, an independent backend-behavior change.\n- eic: `plugins/gin/eic/gin_host_eic.cc` now uses the new TC/SL resolvers, changing EIC backend parameter resolution semantics and warranting optional specialty review."
+    },
+    "run_number": 953
+  },
+  "pending_run_id": 51737787068,
+  "reviewers": {
+    "gin": 333277982,
+    "network": 341353320
+  }
+}
