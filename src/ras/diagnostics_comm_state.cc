@@ -87,6 +87,8 @@ ncclResult_t rasDiagnosticsCommStateCollectLocal(const struct rasDiagnosticsCont
                                                  struct rasDiagnosticsLocalData* data) {
   if (data == nullptr || ctx == nullptr) return ncclInvalidArgument;
   memset(data, 0, sizeof(*data));
+  // Initialization can still be setting up channels and peer connections.
+  if (ctx->hasCommFilter && !ctx->triggerLocalDump) return ncclSuccess;
   try {
     std::vector<rasDiagnosticsCommStateRecord> records;
     std::lock_guard<std::recursive_mutex> lock(ncclCommsMutex);
@@ -171,6 +173,7 @@ ncclResult_t rasDiagnosticsCommStateSummarize(const struct rasDiagnosticsContext
     if (ctx->nLegTimeouts > 0)
       ret = rasDiagnosticsReport(reporter, RAS_DIAG_TAG_INFO,
                                  "Incomplete gather: %d leg timeout(s)", ctx->nLegTimeouts);
+    if (ctx->hasCommFilter && !ctx->triggerLocalDump) return ret;
     if (nRecords == 0) {
       ncclResult_t reportRet = rasDiagnosticsReport(reporter, RAS_DIAG_TAG_INFO,
                                                     "CommState: no rank snapshots were received");

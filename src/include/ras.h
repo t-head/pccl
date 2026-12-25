@@ -24,5 +24,6 @@ struct rasRankInit {
 ncclResult_t ncclRasCommInit(ncclComm_t comm, struct rasRankInit* myRank);
 ncclResult_t ncclRasCommFini(const ncclComm_t comm);
 ncclResult_t ncclRasAddRanks(struct rasRankInit* ranks, int nranks);
+ncclResult_t ncclRunRasDiagnostics(ncclComm_t comm);
 
 #endif // !NCCL_RAS_H_

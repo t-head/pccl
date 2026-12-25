@@ -77,6 +77,7 @@ NCCL_PARAM(NumRmaCtx, "NUM_RMA_CTX", PCCL_CONFIG_UNDEF_INT);
 NCCL_PARAM(GdrCopyEnable, "GDRCOPY_ENABLE", 0);
 NCCL_PARAM(P2pUseCudaMemcpy, "P2P_USE_CUDA_MEMCPY", 0);
 
+extern int64_t ncclParamRasDiagnostics();
 extern int ppuDiesNum;
 
 struct VersionMap {
@@ -1678,6 +1679,8 @@ static ncclResult_t initTransportsRank(ncclComm_t comm, ncclComm_t parent, uint6
     NCCLCHECKGOTO(ncclProxyCreate(comm), res, fail);
   }
   NCCLCHECKGOTO(ncclCalloc(&comm->gproxyConn, comm->nRanks), res, fail);
+
+  if (ncclParamRasDiagnostics() && comm->rank == 0) ncclRunRasDiagnostics(comm);
 
   INFO(NCCL_INIT|NCCL_ALLOC, "Begin connect topo graphs");
   timers[TIMER_INIT_CONNECT] = clockNano();
