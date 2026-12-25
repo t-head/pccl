@@ -416,6 +416,41 @@ static void testTrafficClass(uint8_t link, const char* tc, const char* sl, std::
   assert(waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == 0);
 }
 
+static void testCrossSubnetIbGrhTrafficClass() {
+  rtrAddresses.clear();
+  ncclIbDevs[0].port = 1;
+  ncclIbDevs[0].gidIndex = 0;
+  ibv_qp qp{};
+  ncclIbConnectionMetadata info{};
+  info.lid = 1;
+  info.ib_port = 1;
+  info.mtu = IBV_MTU_4096;
+  info.spn = htobe64(0xfe80000000000001ULL);  // Differs from mocked local GID subnet 0.
+  info.iid = htobe64(0x0000000000000002ULL);
+  assert(ncclIbRtrQp(&qp, 0x42, &info, 0, 136, 5) == ncclSuccess);
+  assert(rtrAddresses.size() == 1);
+  assert(rtrAddresses[0].is_global == 1);
+  assert(rtrAddresses[0].grh.traffic_class == 136);
+  assert(rtrAddresses[0].sl == 5);
+  assert(pcclIbResolveFifoTrafficClass(-1, 136) == 136);
+  assert(pcclIbResolveFifoTrafficClass(96, 136) == 96);
+  assert(pcclIbResolveFifoTrafficClass(-2, 136) == 136);
+  assert(pcclIbResolveFifoTrafficClass(256, 136) == 136);
+
+  uint8_t globalTc = 0x55;
+  assert(pcclIbParseGlobalTrafficClass("Global tclass=228\n", &globalTc) && globalTc == 228);
+  assert(pcclIbParseGlobalTrafficClass("Global tclass=0", &globalTc) && globalTc == 0);
+  assert(pcclIbParseGlobalTrafficClass("Global tclass=255  \t\n", &globalTc) && globalTc == 255);
+  globalTc = 0x55;
+  assert(!pcclIbParseGlobalTrafficClass("Global tclass=-1\n", &globalTc) && globalTc == 0x55);
+  assert(!pcclIbParseGlobalTrafficClass("Global tclass=256\n", &globalTc) && globalTc == 0x55);
+  assert(!pcclIbParseGlobalTrafficClass("Global tclass=228abc\n", &globalTc) && globalTc == 0x55);
+  assert(!pcclIbParseGlobalTrafficClass("Per-QP tclass=228\n", &globalTc) && globalTc == 0x55);
+  assert(!pcclIbParseGlobalTrafficClass(nullptr, &globalTc) && globalTc == 0x55);
+  assert(!pcclIbQueryGlobalTrafficClass(nullptr, 1, &globalTc));
+  assert(!pcclIbQueryGlobalTrafficClass("mlx5_nonexistent_test_dev", 1, &globalTc));
+}
+
 static void testEvent(ibv_event_type type, Target target, int index, bool fatal) {
   expectedSlots = 128;
   Fixture test(128), other(128);
@@ -516,9 +551,14 @@ int main() {
                                                       {139, 139, 3, 1}, {140, 140, 3, 0}});
   testTrafficClass(IBV_LINK_LAYER_ETHERNET, "136", "0", {{5, 136, 0, 1}});
   testTrafficClass(IBV_LINK_LAYER_ETHERNET, "136", "3", {{5, 136, 3, 1}});
-  testTrafficClass(IBV_LINK_LAYER_INFINIBAND, nullptr, nullptr, {{5, 5, 5, 0}});
-  testTrafficClass(IBV_LINK_LAYER_INFINIBAND, "136", "-1", {{5, 136, 5, 0}});
+  testTrafficClass(IBV_LINK_LAYER_ETHERNET, "-2", "-2", {{136, 0, 0, 0}});
+  testTrafficClass(IBV_LINK_LAYER_ETHERNET, "256", "16", {{136, 0, 0, 0}});
+  testTrafficClass(IBV_LINK_LAYER_ETHERNET, nullptr, nullptr, {{-2, 0, 0, 0}, {256, 0, 0, 0}});
+  testTrafficClass(IBV_LINK_LAYER_INFINIBAND, nullptr, nullptr, {{5, 5, 5, 0}, {136, 136, 0, 0}});
+  testTrafficClass(IBV_LINK_LAYER_INFINIBAND, "136", "-1", {{5, 136, 5, 0}, {136, 136, 0, 0}});
   testTrafficClass(IBV_LINK_LAYER_INFINIBAND, "7", "0", {{5, 7, 0, 0}});
+  testTrafficClass(IBV_LINK_LAYER_INFINIBAND, "-1", "16", {{5, 5, 0, 0}});
+  testCrossSubnetIbGrhTrafficClass();
   testHardwareScanCache();
   testConcurrentHardwareScan();
   testEvent(IBV_EVENT_QP_FATAL, Target::Qp, 0, true);

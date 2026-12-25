@@ -563,11 +563,8 @@ static ncclResult_t troceConnectQp(struct troceContext *ctx, struct troceQpHost 
          (long long)maxDestRdAtomic, (long long)maxRdAtomic);
     return ncclInvalidArgument;
   }
-  const int sl = ncclParamIbSl() != -1 ? ncclParamIbSl() :
-                   (ncclIbDevs[ctx->collComm->dev].link == IBV_LINK_LAYER_INFINIBAND &&
-                    trafficClass != NCCL_NET_TRAFFIC_CLASS_UNDEF) ? trafficClass : 0;
-  const int tc = ncclParamIbTc() != -1 ? ncclParamIbTc() :
-                   trafficClass != NCCL_NET_TRAFFIC_CLASS_UNDEF ? trafficClass : 0;
+  const int sl = pcclIbResolveServiceLevel(ncclParamIbSl(), ncclIbDevs[ctx->collComm->dev].link, trafficClass);
+  const int tc = pcclIbResolveTrafficClass(ncclParamIbTc(), trafficClass);
   struct ibv_qp_attr attr;
   memset(&attr, 0, sizeof(attr));
   attr.qp_state = IBV_QPS_RTR;

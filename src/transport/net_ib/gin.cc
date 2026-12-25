@@ -457,12 +457,14 @@ ncclResult_t ncclGinIbProxyCreateContext(void* collComm, ncclGinConfig_v13_t* co
                                          void** ginCtx, ncclNetDeviceHandle_v11_t** /*devHandle*/) {
   ncclResult_t ret = ncclSuccess;
   struct ncclGinIbCollComm* cComm = (struct ncclGinIbCollComm*)collComm;
-  ncclIbSetTrafficClass(cComm->ctx, config->trafficClass);
 
   if (config->queueDepth != 0) {
     WARN("GIN_IB_PROXY does not support specifying qp depth");
     return ncclInvalidUsage;
   }
+
+  ncclNetCommConfig_t proxyNetCtx = {};
+  proxyNetCtx.trafficClass = config->trafficClass;
 
   int nranks;
   struct ncclGinIbProxyCtx* ginProxyCtx = NULL;
@@ -478,7 +480,7 @@ ncclResult_t ncclGinIbProxyCreateContext(void* collComm, ncclGinConfig_v13_t* co
   NCCLCHECKGOTO(ncclIbMalloc((void**)&handles, NCCL_NET_HANDLE_MAXSIZE * cComm->nranks), ret, end);
   handle = handles + NCCL_NET_HANDLE_MAXSIZE * cComm->rank;
 
-  NCCLCHECKGOTO(ncclNetIb.listen(cComm->ctx, cComm->dev, handle, &lComm), ret, end);
+  NCCLCHECKGOTO(ncclNetIb.listen(&proxyNetCtx, cComm->dev, handle, &lComm), ret, end);
   NCCLCHECKGOTO(cComm->allGather(cComm, handle, handles, NCCL_NET_HANDLE_MAXSIZE), ret, end);
 
   for (int c = 0; c < config->nContexts; c++) {
@@ -493,7 +495,7 @@ ncclResult_t ncclGinIbProxyCreateContext(void* collComm, ncclGinConfig_v13_t* co
       do {
         if (gc->fullSendComm[connectPeer] == NULL) {
           pendingHandle = NULL;
-          NCCLCHECKGOTO(ncclNetIb.connect(cComm->ctx, cComm->dev,
+          NCCLCHECKGOTO(ncclNetIb.connect(&proxyNetCtx, cComm->dev,
                                           handles + NCCL_NET_HANDLE_MAXSIZE * connectPeer,
                                           &gc->fullSendComm[connectPeer], NULL),
                         ret, end);
