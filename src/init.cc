@@ -28,6 +28,8 @@
 #include "utils.h"
 #include "gin.h"
 #include "mem_manager.h"
+#include "env.h"
+#include <mutex>
 #include <fcntl.h>
 #include <string.h>
 #include <stddef.h>
@@ -379,14 +381,22 @@ static void initGlobalVars() {
   ncclParamStateMonitorTimeoutMs = pcclParamStateMonitorTimeoutMs();
 }
 
-pthread_mutex_t initLock = PTHREAD_MUTEX_INITIALIZER;
-static bool initialized = false;
+pcclResult_t pcclInitEnv() {
+  // exit() from a provider can run application handlers before call_once returns.
+  if (pcclEnvPluginInCallback()) return pcclInvalidUsage;
+  static std::once_flag once;
+  static pcclResult_t result;
+  std::call_once(once, [] { result = pcclEnvPluginInit(); });
+  return result;
+}
+
+static std::mutex initLock;
+static std::atomic<bool> initialized{false};
 static ncclResult_t ncclInit() {
   if (initialized) return ncclSuccess;
-  pthread_mutex_lock(&initLock);
+  std::lock_guard<std::mutex> lock(initLock);
   if (!initialized) {
     setCpuStackSize();
-    initEnv();
     initGdrCopy();
     initGlobalVars();
     NCCLCHECK(bootstrapNetInit());
@@ -399,7 +409,6 @@ static ncclResult_t ncclInit() {
     wrapPcclPcclInjection();
   }
 
-  pthread_mutex_unlock(&initLock);
   return ncclSuccess;
 }
 
@@ -413,6 +422,7 @@ ncclResult_t pcclGetVersion(int* version) {
 
 NCCL_API(ncclResult_t, pcclGetUniqueId, ncclUniqueId* out);
 ncclResult_t pcclGetUniqueId(ncclUniqueId* out) {
+  NCCLCHECK(pcclInitEnv());
   NCCLCHECK(ncclInit());
   NCCLCHECK(PtrCheck(out, "GetUniqueId", "out"));
   struct ncclBootstrapHandle handle;
@@ -2507,6 +2517,7 @@ fail:
 
 NCCL_API(ncclResult_t, pcclCommInitRank, ncclComm_t* newcomm, int nranks, ncclUniqueId commId, int myrank);
 ncclResult_t pcclCommInitRank(ncclComm_t* newcomm, int nranks, ncclUniqueId commId, int myrank) {
+  NCCLCHECK(pcclInitEnv());
   HGTX3_RANGE(PcclHgtxParamsCommInitRank);
   // Load the HGGC driver and dlsym hooks (can fail on old drivers)
   (void)ncclHggcLibraryInit();
@@ -2525,6 +2536,7 @@ ncclResult_t pcclCommInitRank(ncclComm_t* newcomm, int nranks, ncclUniqueId comm
 
 NCCL_API(ncclResult_t, pcclCommInitAll, ncclComm_t* comms, int ndev, const int* devlist);
 ncclResult_t pcclCommInitAll(ncclComm_t* comms, int ndev, const int* devlist) {
+  NCCLCHECK(pcclInitEnv());
   ncclResult_t ret = ncclSuccess;
   uint64_t commHash = 0UL;
   HGTX3_RANGE(PcclHgtxParamsCommInitAll);
@@ -2572,6 +2584,7 @@ fail:
 
 NCCL_API(ncclResult_t, pcclCommInitRankConfig, ncclComm_t* comm, int nranks, ncclUniqueId commId, int myrank, ncclConfig_t *config);
 ncclResult_t pcclCommInitRankConfig(ncclComm_t *newcomm, int nranks, ncclUniqueId commId, int myrank, ncclConfig_t *config) {
+  NCCLCHECK(pcclInitEnv());
   int hggcDev;
   ncclResult_t ret = ncclSuccess;
   ncclConfig_t internalConfig = NCCL_CONFIG_INITIALIZER;
@@ -2612,6 +2625,7 @@ fail:
 
 NCCL_API(ncclResult_t, pcclCommInitRankScalable, ncclComm_t* newcomm, int nranks, int myrank, int nId, ncclUniqueId* commId, ncclConfig_t* config);
 ncclResult_t pcclCommInitRankScalable(ncclComm_t* newcomm, int nranks, int myrank, int nId, ncclUniqueId* commId, ncclConfig_t* config) {
+  NCCLCHECK(pcclInitEnv());
   HGTX3_RANGE(PcclHgtxParamsCommInitRankScalable);
   int hggcDev;
   ncclResult_t ret = ncclSuccess;
@@ -3264,6 +3278,7 @@ ncclResult_t pcclCommGrow(ncclComm_t comm, int nRanks, const ncclUniqueId* uniqu
       goto exit;
     }
 
+    NCCLCHECKGOTO(pcclInitEnv(), res, exit);
     (void)ncclHggcLibraryInit();
     NCCLCHECKGOTO(ncclInit(), res, exit);
     if (showVersion() != ncclSuccess) WARN("Get version error");

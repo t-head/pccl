@@ -9,69 +9,91 @@
 #include "param.h"
 #include "param/param.h"
 #include "debug.h"
+#include "env.h"
 
-#include <algorithm>
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/types.h>
 #include <unistd.h>
-#include <pthread.h>
 #include <pwd.h>
+#include <mutex>
+#include <new>
+#include <string>
+#include <utility>
+#include <vector>
 
 const char* userHomeDir() {
   struct passwd *pwUser = getpwuid(getuid());
   return pwUser == NULL ? NULL : pwUser->pw_dir;
 }
 
-void setEnvFile(const char* fileName) {
+pcclResult_t setEnvFile(const char* fileName) {
   FILE * file = fopen(fileName, "r");
-  if (file == NULL) return;
+  if (file == nullptr) return errno == ENOMEM ? pcclSystemError : pcclSuccess;
 
   char *line = NULL;
-  char envVar[1024];
-  char envValue[1024];
   size_t n = 0;
-  ssize_t read;
-  while ((read = getline(&line, &n, file)) != -1) {
-    if (line[0] == '#') continue;
-    if (line[read-1] == '\n') line[read-1] = '\0';
-    int s=0; // Env Var Size
-    while (line[s] != '\0' && line[s] != '=') s++;
-    if (line[s] == '\0') continue;
-    strncpy(envVar, line, std::min(1023,s));
-    envVar[std::min(1023,s)] = '\0';
-    s++;
-    strncpy(envValue, line+s, 1023);
-    envValue[1023]='\0';
-    setenv(envVar, envValue, 0);
-    //printf("%s : %s->%s\n", fileName, envVar, envValue);
+  std::vector<std::pair<std::string, std::string>> defaults;
+  pcclResult_t result = pcclSuccess;
+  try {
+    while (true) {
+      errno = 0;
+      ssize_t length = getline(&line, &n, file);
+      if (length < 0) {
+        if (errno == ENOMEM || ferror(file)) result = pcclSystemError;
+        break;
+      }
+      if (line[0] == '#') continue;
+      if (length > 0 && line[length - 1] == '\n') line[--length] = '\0';
+      if (length > 0 && line[length - 1] == '\r') line[--length] = '\0';
+      char* value = strchr(line, '=');
+      if (value == nullptr || value == line) continue;
+      *value++ = '\0';
+      // Inspect higher-priority sources before applying any entries from this file.
+      // The two libraries choose their env plugins independently.
+      if (strcmp(line, "PCCL_ENV_PLUGIN") == 0 || strcmp(line, "NCCL_ENV_PLUGIN") == 0 ||
+          pcclGetProcessEnvWithDualPrefix(line) == nullptr) {
+        defaults.emplace_back(line, value);
+      }
+    }
+  } catch (const std::bad_alloc&) {
+    result = pcclSystemError;
   }
-  if (line) free(line);
+  free(line);
   fclose(file);
+  if (result != pcclSuccess) return result;
+
+  // Both spellings may come from this file. Lookup still prefers PCCL_.
+  for (const auto& entry : defaults) {
+    if (setenv(entry.first.c_str(), entry.second.c_str(), 0) != 0 && errno == ENOMEM) return pcclSystemError;
+  }
+  return pcclSuccess;
 }
 
-static void initEnvFunc() {
-  char confFilePath[1024];
-  const char* userFile = pcclGetEnvWithDualPrefix("PCCL_CONF_FILE");
-  if (userFile && strlen(userFile) > 0) {
-    snprintf(confFilePath, sizeof(confFilePath), "%s", userFile);
-    setEnvFile(confFilePath);
-  } else {
-    const char* userDir = userHomeDir();
-    if (userDir) {
-      snprintf(confFilePath, sizeof(confFilePath), "%s/.pccl.conf", userDir);
-      setEnvFile(confFilePath);
+static pcclResult_t readEnvFiles() {
+  pcclResult_t result = pcclSuccess;
+  const char* userFile = pcclGetProcessEnvWithDualPrefix("PCCL_CONF_FILE");
+  if (userFile && *userFile) {
+    result = setEnvFile(userFile);
+  } else if (const char* userDir = userHomeDir()) {
+    try {
+      const std::string userConf = std::string(userDir) + "/.pccl.conf";
+      result = setEnvFile(userConf.c_str());
+    } catch (const std::bad_alloc&) {
+      return pcclSystemError;
     }
   }
-  snprintf(confFilePath, sizeof(confFilePath), "/etc/pccl.conf");
-  setEnvFile(confFilePath);
+  return result == pcclSuccess ? setEnvFile("/etc/pccl.conf") : result;
 }
 
-void initEnv() {
-  static pthread_once_t once = PTHREAD_ONCE_INIT;
-  pthread_once(&once, initEnvFunc);
+pcclResult_t initEnvFiles() {
+  static std::once_flag once;
+  static pcclResult_t result;
+  // Logging also calls this function. Leave diagnostics to the caller of pcclInitEnv.
+  std::call_once(once, [] { result = readEnvFiles(); });
+  return result;
 }
 
 static void ncclGetCachePolicy(char const* env, int8_t* noCache) {
@@ -79,13 +101,14 @@ static void ncclGetCachePolicy(char const* env, int8_t* noCache) {
 }
 
 int64_t ncclLoadParam(char const* env, int64_t deftVal, int64_t uninitialized, int64_t* cache, int8_t* noCache) {
-  static pthread_mutex_t mutex = PTHREAD_MUTEX_INITIALIZER;
-  pthread_mutex_lock(&mutex);
+  if (pcclInitEnv() != pcclSuccess) return deftVal;
+  static std::mutex mutex;
+  std::lock_guard<std::mutex> lock(mutex);
   // noCache is only load/stored within the mutex, no need for atomic
   if (*noCache == /*uninitialized*/ -1) ncclGetCachePolicy(env, noCache);
   int64_t value = __atomic_load_n(cache, __ATOMIC_RELAXED);
   if (value == uninitialized) {
-    const char* str = pcclGetEnvWithDualPrefix(env);
+    const char* str = pcclEnvPluginGetEnv(env);
     value = deftVal;
     if (str && strlen(str) > 0) {
       errno = 0;
@@ -99,36 +122,52 @@ int64_t ncclLoadParam(char const* env, int64_t deftVal, int64_t uninitialized, i
     }
     if (*noCache == /*cache*/ 0) __atomic_store_n(cache, value, __ATOMIC_RELAXED);
   }
-  pthread_mutex_unlock(&mutex);
   return value;
+}
+
+const char* pcclLookupEnvWithDualPrefix(const char* name, const char* (*getValue)(const char*), const char** source) {
+  if (source) *source = nullptr;
+  if (name == nullptr) return nullptr;
+  using namespace pccl::param::utils;
+  char alias[PCCL_PARAM_KEY_MAX];
+  if ((name[0] == 'P' || name[0] == 'N') && strncmp(name + 1, "CCL_", 4) == 0 &&
+      snprintf(alias, sizeof(alias), "PCCL%s", name + 4) < (int)sizeof(alias)) {
+    if (const char* value = getValue(alias)) {
+      if (source) *source = srcEnvPccl();
+      return value;
+    }
+    alias[0] = 'N';
+    if (const char* value = getValue(alias)) {
+      if (source) *source = srcEnvNccl();
+      return value;
+    }
+    return nullptr;
+  }
+  const char* value = getValue(name);
+  if (value && source) *source = srcEnvRaw();
+  return value;
+}
+
+static const char* getProcessEnv(const char* name) {
+  return getenv(name);
+}
+
+const char* pcclGetProcessEnvWithDualPrefix(const char* name, const char** source) {
+  return pcclLookupEnvWithDualPrefix(name, getProcessEnv, source);
+}
+
+const char* pcclGetEnvWithDualPrefix(const char* name, const char** source) {
+  if (name == nullptr || pcclInitEnv() != pcclSuccess) {
+    if (source) *source = nullptr;
+    return nullptr;
+  }
+  return pcclEnvPluginGetEnv(name, source);
 }
 
 const char* pcclGetEnvWithDualPrefix(const char* name) {
-  if (name == NULL) {
-    return NULL;
-  }
-
-  const char *value = NULL;
-  const char *ncclValue = NULL;
-  const char *pcclValue = NULL;
-  const int envNameLength = 64;
-  const int envPrefixLength = strlen("PCCL");
-  char ncclEnvName[envNameLength];
-  char pcclEnvName[envNameLength];
-  ncclEnvName[0] = '\0';
-  pcclEnvName[0] = '\0';
-  if ((name[0] == 'N' || name[0] == 'P') && (strncmp(name+1, "CCL_", 4) == 0)) {
-    if (snprintf(pcclEnvName, envNameLength, "PCCL%s", name+envPrefixLength) >= envNameLength) pcclEnvName[0] = '\0';
-    if (snprintf(ncclEnvName, envNameLength, "PCCL%s", name+envPrefixLength) >= envNameLength) ncclEnvName[0] = '\0';
-    else ncclEnvName[0] = 'N';
-  }
-  if (strlen(ncclEnvName) > 0) ncclValue = getenv(ncclEnvName);
-  if (strlen(pcclEnvName) > 0) pcclValue = getenv(pcclEnvName);
-  value = pcclValue ? pcclValue : (ncclValue ? ncclValue : getenv(name));
-  return value;
+  return pcclGetEnvWithDualPrefix(name, nullptr);
 }
 
 const char* ncclGetEnv(const char* name) {
-  initEnv();
   return pcclGetEnvWithDualPrefix(name);
 }

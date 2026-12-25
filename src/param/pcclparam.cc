@@ -11,6 +11,7 @@
 #include <cstring>
 #include "hggc_runtime.h"
 #include "pccl.h"
+#include "env.h"
 
 int main(int argc, char* argv[]) {
   bool longFormat = false;
@@ -30,6 +31,13 @@ int main(int argc, char* argv[]) {
 
   if (showAll) {
     setenv("PCCL_PARAM_DUMP_ALL", "TRUE", 1);
+  }
+
+  // The long-format dump has no status return. Check before either output path.
+  const pcclResult_t envResult = pcclInitEnv();
+  if (envResult != pcclSuccess) {
+    fprintf(stderr, "PCCL environment initialization failed (error %d)\n", (int)envResult);
+    return EXIT_FAILURE;
   }
 
   bool initialized = false;

@@ -25,6 +25,7 @@ LIBSRCFILES := $(wildcard *.cc) \
                $(wildcard transport/net_ib/gdaki/*.cc) \
                $(wildcard scheduler/*.cc) \
                $(wildcard plugin/*.cc) \
+               $(wildcard plugin/env/*.cc) \
                $(wildcard plugin/profiler/*.cc) \
                $(filter-out ras/client.cc ras/offline_dump.cc,$(wildcard ras/*.cc)) \
                $(wildcard pccl_device/*.cc) \

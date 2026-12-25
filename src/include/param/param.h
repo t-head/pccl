@@ -50,6 +50,9 @@
 // pcclParam Template
 // ============================================================================
 
+// Parameter objects may also be used directly, without a C API entry check.
+pcclResult_t pcclInitEnv();
+
 template <typename T>
 struct pcclParam : public pcclParamInterface {
   const pcclParamInfo_t info;
@@ -60,7 +63,7 @@ struct pcclParam : public pcclParamInterface {
   // This is a trade-off for not using complex template stuff.
   std::string cstrData{};
 
-  const char* srcStr = nullptr;
+  const char* srcStr = pccl::param::utils::srcDefault();
 
   std::mutex mtx;
   std::atomic<bool> loaded{false};
@@ -94,7 +97,9 @@ struct pcclParam : public pcclParamInterface {
   // C API accessor of raw parameter value
   pcclResult_t getRawData(void* out, int maxLen, int* len) override {
     if (!out || !len || maxLen <= 0) return pcclInvalidArgument;
-    auto lock = ensureLoaded();
+    pcclResult_t result = pcclSuccess;
+    auto lock = ensureLoaded(&result);
+    if (result != pcclSuccess) return result;
     if (static_cast<int>(sizeof(T)) > maxLen) {
       *len = 0;
       return pcclInvalidArgument;
@@ -130,8 +135,8 @@ struct pcclParam : public pcclParamInterface {
 private:
   // Core function to make sure value is loaded, check against all conditions including
   // PCCL_NO_CACHE
-  std::unique_lock<std::mutex> ensureLoaded() {
-    if (PCCL_PARAM_COMPILER_EXPECT(loaded.load(std::memory_order_relaxed), true)) {
+  std::unique_lock<std::mutex> ensureLoaded(pcclResult_t* status = nullptr) {
+    if (PCCL_PARAM_COMPILER_EXPECT(loaded.load(std::memory_order_acquire), true)) {
       if ((info.flags & PCCL_PARAM_FLAG_CACHED) &&
           PCCL_PARAM_COMPILER_EXPECT(!pcclParamIsCacheDisabled(info.key), true)) {
         // fast path for cached parameters
@@ -142,6 +147,12 @@ private:
         return lock;
       }
     } else {
+      // A failed provider is not a missing key. Leave the parameter unloaded.
+      pcclResult_t result = pcclInitEnv();
+      if (result != pcclSuccess) {
+        if (status) *status = result;
+        return {};
+      }
       std::unique_lock<std::mutex> lock(mtx);
       if (PCCL_PARAM_COMPILER_EXPECT(!loaded.load(std::memory_order_acquire), true)) {
         loadValue();
@@ -177,7 +188,9 @@ private:
 
 template <>
 inline const char* pcclParam<const char*>::operator()() {
-  auto lock = ensureLoaded();
+  pcclResult_t result = pcclSuccess;
+  auto lock = ensureLoaded(&result);
+  if (result != pcclSuccess) return defaultValue;
   if (value == nullptr) return nullptr;
   static thread_local std::string tlsCstrCopy;
   tlsCstrCopy = cstrData;
@@ -207,7 +220,9 @@ inline void pcclParam<const char*>::loadValue() {
 template <>
 inline pcclResult_t pcclParam<const char*>::getRawData(void* out, int maxLen, int* len) {
   if (!out || !len || maxLen <= 0) return pcclInvalidArgument;
-  auto lock = ensureLoaded();
+  pcclResult_t result = pcclSuccess;
+  auto lock = ensureLoaded(&result);
+  if (result != pcclSuccess) return result;
   int sz = static_cast<int>(cstrData.size()) + 1;
   if (sz > maxLen) {
     *len = 0;
