@@ -6,6 +6,9 @@
 // See LICENSE.txt for more license information
 //*************************************************************************
 
+#include <new>
+#include <vector>
+
 #include "alloc.h"
 #include "checks.h"
 #include "comm.h"
@@ -25,8 +28,13 @@ PCCL_PARAM(StateMonitorLogEveryMs, "STATE_MONITOR_LOG_EVERY_MS", 0 /* disabled *
 PCCL_PARAM(StateMonitorDumpWhenExceptionDisable, "STATE_MONITOR_DUMP_WHEN_EXCEPTION_DISABLE", 0 /* dump */);
 
 
-void rasStateMonitorAtHost();
-void rasStateMonitorAtDevice();
+struct rasMonitorEvent {
+  uint64_t commHash;
+  uint64_t seq;
+};
+
+static void rasStateMonitorAtHost(std::vector<rasMonitorEvent>& events);
+static void rasStateMonitorAtDevice(std::vector<rasMonitorEvent>& events);
 
 void rasStateMonitor() {
   if (eitEnable < 0) {
@@ -34,11 +42,21 @@ void rasStateMonitor() {
   }
   if (stopMonitor || eitEnable == 0) return;
 
-  std::lock_guard<std::recursive_mutex> lock(ncclCommsMutex);
-  if (ncclParamStateMonitorLevelFlag == 1) {
-    rasStateMonitorAtDevice();
-  } else if (ncclParamStateMonitorLevelFlag == 2) {
-    rasStateMonitorAtHost();
+  std::vector<rasMonitorEvent> events;
+  try {
+    std::lock_guard<std::recursive_mutex> lock(ncclCommsMutex);
+    if (ncclParamStateMonitorLevelFlag == 1) {
+      rasStateMonitorAtDevice(events);
+    } else if (ncclParamStateMonitorLevelFlag == 2) {
+      rasStateMonitorAtHost(events);
+    }
+  } catch (const std::bad_alloc&) {
+    WARN("RAS could not record all monitor events");
+  }
+
+  // Diagnostics run local checks synchronously, so release the monitor lock first.
+  for (const auto& event : events) {
+    rasDiagTriggerFromMonitor(event.commHash, event.seq);
   }
 }
 
@@ -46,6 +64,7 @@ void rasStateMonitorInit(rasNcclComm *rasComm, ncclComm_t comm) {
   rasComm->comm = comm;
   rasComm->timeout = (STATE_MONITOR_TIMEOUT);
   rasComm->lastTimeoutIndex = 0;
+  rasComm->lastPpuSnapIndex = 0;
   rasComm->hangFlag = 0;
   rasComm->abortFlag = 0;
   rasComm->lastUpdateTime = clockNano();
@@ -123,7 +142,7 @@ void rasStateMonitorAbort(const struct rasCollRequest* req, bool *pDone) {
 }
 
 
-void rasStateMonitorAtDevice() {
+static void rasStateMonitorAtDevice(std::vector<rasMonitorEvent>& events) {
   char timeStr[64];
   char infoStr[STATE_DUMP_LINE_LENGTH];
   for (int i = 0; i < nNcclComms; i++) {
@@ -159,12 +178,12 @@ void rasStateMonitorAtDevice() {
       snprintf(infoStr, STATE_DUMP_LINE_LENGTH-1, "RAS broadcast kernel timeout status, comm %p, rank %d, nranks %d, commhash %lx, seq %ld, time %s",
                 comm, comm->rank, comm->nRanks, comm->commHash, currentMaxDevIndex, getDateTime(timeStr));
       rasStateMonitorRecord(comm, infoStr);
-      rasDiagTriggerFromMonitor(comm->commHash, currentMaxDevIndex);
+      events.push_back({comm->commHash, currentMaxDevIndex});
     }
   }
 }
 
-void rasStateMonitorAtHost() {
+static void rasStateMonitorAtHost(std::vector<rasMonitorEvent>& events) {
   uint64_t currentHostIndex[MAXCHANNELS];
   uint64_t currentDevIndex[MAXCHANNELS];
   static uint64_t lastLogTime = clockNano();
@@ -233,13 +252,13 @@ void rasStateMonitorAtHost() {
         detectTimeout = true;
       }
     }
-    // broadcast hang status and trigger hang dump when a larger timeout index detected
+    // Record a diagnostic request for a new timeout sequence.
     if (detectTimeout) {
       if (currentMaxDevIndex > rasComm->lastTimeoutIndex) {
         snprintf(infoStr, STATE_DUMP_LINE_LENGTH-1, "RAS broadcast kernel timeout status, comm %p, rank %d, nranks %d, commhash %lx, seq %ld, time %s",
                   comm, comm->rank, comm->nRanks, comm->commHash, currentMaxDevIndex, getDateTime(timeStr));
         rasStateMonitorRecord(comm, infoStr);
-        rasDiagTriggerFromMonitor(comm->commHash, currentMaxDevIndex);
+        events.push_back({comm->commHash, currentMaxDevIndex});
       }
       rasComm->timeout += std::min(rasComm->timeout, UINT64_MAX-rasComm->timeout);
     }
