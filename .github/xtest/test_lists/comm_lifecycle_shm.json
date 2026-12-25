@@ -13,6 +13,12 @@
   "groups": [],
   "explicit_cases": [
     {
+      "name": "symk_grouped_collectives_and_graph_replay",
+      "nodes": 1,
+      "check": "exit_code",
+      "cmd": "timeout -k 5s 120s mpirun --allow-run-as-root -np 4 --mca pml ob1 --mca btl self,tcp build/pcclSymkGroupTest"
+    },
+    {
       "name": "comm_shrink_4_to_3_blocking",
       "nodes": 1,
       "check": "exit_code",
@@ -77,8 +83,8 @@
     "full": {"include_explicit": true}
   },
   "provenance": {
-    "source_case_count": 10,
-    "source_selection": "native Shrink/Grow/Revoke unit cases for PCCL issue #241",
+    "source_case_count": 11,
+    "source_selection": "native Shrink/Grow/Revoke (#241) and grouped symmetric graph replay (#143)",
     "source_suites": [
       "pccl_shm_postsil_unit_test_single_node1_plan/postsil_unit_test_shm_single_node_suite"
     ]

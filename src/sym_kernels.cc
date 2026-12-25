@@ -199,11 +199,13 @@ ncclResult_t ncclSymkInitOnce(struct pcclComm* comm) {
   symk->initInProgress = true;
   {
     struct ncclDevCommRequirements reqs = NCCL_DEV_COMM_REQUIREMENTS_INITIALIZER;
+    reqs.lsaMultimem = false;
     reqs.lsaBarrierCount = ncclSymkMaxBlocks;
 
     struct ncclDevResourceRequirements lla2aReq;
     ncclLLA2ACreateRequirement(
-      ncclSymkMaxBlocks, ncclLLA2ACalcSlots(ncclTeamLsa(comm).nRanks*ncclSymkMaxThreads, ncclSymkLLMaxEltSize),
+      ncclSymkMaxBlocks, ncclLLA2ACalcSlots(ncclTeamLsa(comm).nRanks*ncclSymkMaxThreads, ncclSymkLLMaxEltSize)
+                         + pcclSymkLLAlignSlots,
       &symk->kcomm.lsaLLA2A, &lla2aReq
     );
     lla2aReq.next = reqs.resourceRequirementsList;
@@ -253,31 +255,6 @@ ncclResult_t ncclSymkInitOnce(struct pcclComm* comm) {
 
     NCCLCHECKGOTO(ncclDevrCommCreateInternal(comm, &reqs, &symk->kcomm.devComm, true), ret, exit);
 
-    // symk's ncclSymDevBase prefix (barInbox/llEpoch/LL buffer) in a devr
-    // window. kcomm.base = lsa-flat self slot so ncclSymPrims::peerPtr lands
-    // on peers' barInbox via the window's IPC mapping.
-    {
-      uint8_t* symkDevBase = nullptr;
-      size_t symkDevBaseSize = ncclSymDevBase::size_symk(ncclTeamLsa(comm).nRanks);
-      ncclWindow_vidmem* symkWinDev = nullptr;
-      ncclWindow_vidmem* symkWinDevHost = nullptr;
-      NCCLCHECKGOTO(pcclMemAlloc((void**)&symkDevBase, symkDevBaseSize), ret, fail_symkdev);
-      NCCLCHECKGOTO(ncclDevrWindowRegisterInGroup(
-          comm, symkDevBase, symkDevBaseSize, NCCL_WIN_COLL_SYMMETRIC, &symkWinDev), ret, fail_symkdev);
-      NCCLCHECKGOTO(ncclShadowPoolToHost(&comm->devrState.shadows, symkWinDev, &symkWinDevHost), ret, fail_symkdev);
-      symk->symkWin = (struct ncclDevrWindow*)symkWinDevHost->winHost;
-      HGGCCHECKGOTO(hggcMemset(symk->symkWin->userPtr, 0, symkDevBaseSize), ret, exit);
-      {
-        char* selfSlot = (char*)symkWinDevHost->lsaFlatBase
-                         + (size_t)symkWinDevHost->lsaRank * comm->devrState.bigSize;
-        symk->kcomm.base = (struct ncclSymDevBase*)selfSlot;
-      }
-      goto symkdev_ok;
-    fail_symkdev:
-      if (symkDevBase) pcclMemFree(symkDevBase);
-      goto exit;
-    symkdev_ok:;
-    }
     NCCLCHECKGOTO(ncclCeInit(comm), ret, exit);
     symk->initialized = true;
   }
@@ -291,12 +268,7 @@ ncclResult_t ncclSymkFinalize(struct pcclComm* comm) {
   struct ncclSymkState* symk = &comm->symkState;
   if (symk->initialized) {
     NCCLCHECKIGNORE(ncclDevCommDestroy(comm, &symk->kcomm.devComm), ret);
-    if (symk->symkWin) {
-      void* userPtr = symk->symkWin->userPtr;
-      NCCLCHECKIGNORE(ncclCommWindowDeregister(comm, symk->symkWin->vidmem), ret);
-      NCCLCHECKIGNORE(pcclMemFree(userPtr), ret);
-      symk->symkWin = nullptr;
-    }
+    symk->initialized = false;
   }
   return ret;
 }
@@ -424,8 +396,8 @@ bool ncclSymkAvailable(struct pcclComm* comm, ncclFunc_t coll, int/*ncclDevRedOp
                        ncclDataType_t ty, size_t nElts) {
   if (!comm->symmetricSupport)
     return false;
-  // Multi-node symk is disabled: surviving kernels are LSA-only.
-  if (comm->nNodes > 1)
+  // Surviving kernels require the whole communicator to be one LSA team.
+  if (comm->nNodes > 1 || ncclTeamLsa(comm).nRanks < comm->nRanks)
     return false;
   if (!ncclSymkImplemented(coll, red, ty))
     return false;
@@ -440,6 +412,10 @@ ncclResult_t ncclSymkPickKernel(
   uint32_t kmask = ncclSymkMask(comm, coll, red, ty, nEltsMax);
 
   *forced = !(kernelMask_user() == (1<<(int)ncclSymkKernelId_Count)-1);
+  *nWarps = (pcclParamSymWarps() > 0 && pcclParamSymWarps() <= DEFAULT_SYM_WARPS) ? pcclParamSymWarps() : DEFAULT_SYM_WARPS;
+  // Each bulk barrier uses thread r to signal and wait for rank r.
+  // A forced kernel must satisfy the same participation requirement.
+  if (*nWarps * WARP_SIZE < comm->nRanks) kmask &= kernelMask_LL;
   // LL bodies don't unpack per-work; multi-task batches require non-LL.
   if (nWorks > 1) kmask &= ~kernelMask_LL;
 
@@ -475,7 +451,19 @@ ncclResult_t ncclSymkPickKernel(
   *kernelId = bestKernel;
   *estTimeUs = kmask==0 || kernelMask_user() == (1<<ncclSymkKernelId_Count)-1 ? bestTime : 0.0f;
   *nBlocks = bestBlocks;
-  *nWarps = (pcclParamSymWarps() > 0 && pcclParamSymWarps() <= DEFAULT_SYM_WARPS) ? pcclParamSymWarps() : DEFAULT_SYM_WARPS;
+  // The direct-link model caps bandwidth but not concurrent senders. On Zhenwu 810E
+  // bound both dimensions by the team size once peers outnumber direct links.
+  // This is a launch policy, not a change to the LL/LD selection threshold.
+  if (comm->compCap == 80 && !isICNSTopo && comm->nRanks-1 > MAX_DIRECT_CONNS &&
+      bestKernel == ncclSymkKernelId_ReduceScatter_LL && !*forced &&
+      ncclParamSymCTAs() <= 0 && pcclParamSymWarps() <= 0) {
+    auto const* device = pcclGetPpuDevInfo();
+    if (device && device->ppuType == _PPU_ZW810E) {
+      int const teamSize = pow2Up(comm->nRanks);
+      *nBlocks = std::min(bestBlocks, std::max(comm->config.minCTAs, teamSize));
+      *nWarps = std::min(*nWarps, teamSize);
+    }
+  }
   return ncclSuccess;
 }
 
@@ -486,7 +474,7 @@ const char* ncclSymkKernelIdToString(int kernelId) {
   return kernelName[kernelId];
 }
 
-ncclResult_t ncclSymkMakeDevWork(struct pcclComm* comm, struct ncclTaskColl* task, struct pcclSymkDevWork* outDevWork) {
+ncclResult_t ncclSymkMakeDevWork(struct pcclComm* comm, struct ncclTaskColl* task, bool fixed, struct pcclSymkDevWork* outDevWork) {
   outDevWork->rootRank = task->root;
   outDevWork->redOpArg = task->opDev.scalarArg;
   outDevWork->nElts = task->count;
@@ -494,6 +482,25 @@ ncclResult_t ncclSymkMakeDevWork(struct pcclComm* comm, struct ncclTaskColl* tas
   outDevWork->inputOff = task->sendWin ? (uint8_t*)task->sendbuff - (uint8_t*)task->sendWin->userPtr : (size_t)task->sendbuff;
   outDevWork->outputWin = task->recvWin ? task->recvWin->vidmem : nullptr;
   outDevWork->outputOff = task->recvWin ? (uint8_t*)task->recvbuff - (uint8_t*)task->recvWin->userPtr : (size_t)task->recvbuff;
+  bool resolveLocal = ((1u << task->devFuncId) & kernelMask_LL) ||
+                      task->devFuncId == ncclSymkKernelId_ReduceScatter_LD;
+  // Direct Zhenwu 810E also pays the window indirection on both bulk paths.
+  if (comm->compCap == 80 && (task->devFuncId == ncclSymkKernelId_AllGather_ST ||
+                              task->devFuncId == ncclSymkKernelId_AllReduce_RSxLD_AGxST)) {
+    auto const* device = pcclGetPpuDevInfo();
+    resolveLocal = device && device->ppuType == _PPU_ZW810E;
+  }
+  // All current fixed-argument kernels use localPtr(). Resolve the window
+  // here as well so a standalone launch does not need a device window load.
+  if (fixed || resolveLocal) {
+    // Store the LSA alias in this work only. A null window makes Off an absolute address.
+    struct ncclDevrState* devr = &comm->devrState;
+    size_t localBase = (uintptr_t)devr->lsaFlatBase + devr->lsaSelf*devr->bigSize;
+    if (task->sendWin) outDevWork->inputOff += localBase + task->sendWin->bigOffset;
+    if (task->recvWin) outDevWork->outputOff += localBase + task->recvWin->bigOffset;
+    outDevWork->inputWin = nullptr;
+    outDevWork->outputWin = nullptr;
+  }
   outDevWork->sChannelId = 0xffff;
   outDevWork->nChannels = 0;
   return ncclSuccess;

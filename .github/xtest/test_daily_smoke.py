@@ -274,7 +274,7 @@ class DailySmokeTests(unittest.TestCase):
         copy_command = 'cp ${NATIVE_UNIT_BUILD}' + text.split(
             'cp ${NATIVE_UNIT_BUILD}', 1)[1].split('\n\necho', 1)[0]
         for binary in ('collPcclUnitTest', 'hggcGraphUnitTest', 'pcclCommAbortTest',
-                       'pcclCommShrinkTest', 'pcclCommGrowTest', 'pcclCommRevokeTest'):
+                       'pcclCommShrinkTest', 'pcclCommGrowTest', 'pcclCommRevokeTest', 'pcclSymkGroupTest'):
             with self.subTest(binary=binary):
                 self.assertIn(f'${{NATIVE_UNIT_BUILD}}/{binary}', make_command)
                 self.assertIn(f'${{NATIVE_UNIT_BUILD}}/{binary}', copy_command)
@@ -533,7 +533,7 @@ class ForTestBundleTests(unittest.TestCase):
                                                         '1' * 40, '2' * 40, 'full', platform=platform)
                 for row in bundle['rows']:
                     required.update(re.findall(r'\b(?:[a-z0-9_]+_perf|\w+Test)\b', row['cmd']))
-        self.assertTrue({'pcclCommShrinkTest', 'pcclCommGrowTest', 'pcclCommRevokeTest'} <= required)
+        self.assertTrue({'pcclCommShrinkTest', 'pcclCommGrowTest', 'pcclCommRevokeTest', 'pcclSymkGroupTest'} <= required)
         self.assertLessEqual(required, set(for_test_bundle.BINARIES))
         for binary in required:
             self.assertRegex(script, rf'\b{re.escape(binary)}\b')

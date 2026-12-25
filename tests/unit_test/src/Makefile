@@ -70,7 +70,8 @@ endef
 
 BIN_FILES_LIST := collPcclUnit sendRecvPcclUnit hggcGraphUnit pcclCommAbort pcclGroupSimulateEnd pcclCommMemManager
 ifeq ($(MPI), 1)
-BIN_FILES_LIST += pcclCommShrink pcclCommGrow pcclCommRevoke
+BIN_FILES_LIST += pcclCommShrink pcclCommGrow pcclCommRevoke pcclSymkGroup
+$(BUILDDIR)/pcclSymkGroupTest: HGFLAGS += -I$(PCCL_ROOT)/src/include/drv_eit
 endif
 TEST_BINS := $(BIN_FILES_LIST:%=${BUILDDIR}/%Test)
 BIN_FILES := $(TEST_BINS)

@@ -421,7 +421,6 @@ ensure_sdk_installer_perl() {
 # the restart that follows generate.py fills the list in. When that restart does not happen the
 # kernel tables never reach colldevice.a and the last link step of the build reports
 #   libpccl.so: undefined reference to `ncclSymkKernelList'
-#   libpccl.so: undefined reference to `ncclSymkKernelList_fast'
 #   libpccl.so: undefined reference to `ncclSymkKernelCount'
 # Generate the sources before the first make run so rules.mk is already there when make parses.
 prepare_symmetric_sources() {
@@ -744,7 +743,7 @@ assert_symmetric_tables() {
         echo "::warning::cannot verify ${lib} (missing library or nm)"
         return 0
     fi
-    for sym in ncclSymkKernelList ncclSymkKernelList_fast ncclSymkKernelCount; do
+    for sym in ncclSymkKernelList ncclSymkFixedKernelList ncclSymkKernelCount; do
         if ! nm -D --defined-only "${lib}" 2>/dev/null | grep -qw "${sym}"; then
             echo "::error::${lib} does not define ${sym}; the generated symmetric kernels never reached colldevice.a"
             dump_pccl_link_diagnostics

@@ -19,7 +19,8 @@ BINARIES = (
     "gather_perf", "hypercube_perf", "reduce_perf", "reduce_scatter_perf",
     "scatter_perf", "sendrecv_perf",
     "collPcclUnitTest", "hggcGraphUnitTest", "pcclCommAbortTest", "pcclCommGrowTest",
-    "pcclCommRevokeTest", "pcclCommShrinkTest", "pcclCommMemManagerTest", "graphSearchTest",
+    "pcclCommRevokeTest", "pcclCommShrinkTest", "pcclCommMemManagerTest",
+    "pcclSymkGroupTest", "graphSearchTest",
 )
 REQUIRED_FILES = (
     "comm-internal-testbox/tests/pccl-tests/run_test.py",

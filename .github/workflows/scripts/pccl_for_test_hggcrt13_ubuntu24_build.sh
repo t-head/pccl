@@ -449,7 +449,6 @@ ensure_sdk_installer_perl() {
 # the restart that follows generate.py fills the list in. When that restart does not happen the
 # kernel tables never reach colldevice.a and the last link step of the build reports
 #   libpccl.so: undefined reference to `ncclSymkKernelList'
-#   libpccl.so: undefined reference to `ncclSymkKernelList_fast'
 #   libpccl.so: undefined reference to `ncclSymkKernelCount'
 # Generate the sources before the first make run so rules.mk is already there when make parses.
 prepare_symmetric_sources() {
@@ -796,7 +795,7 @@ assert_symmetric_tables() {
         echo "::warning::cannot verify ${lib} (missing library or nm)"
         return 0
     fi
-    for sym in ncclSymkKernelList ncclSymkKernelList_fast ncclSymkKernelCount; do
+    for sym in ncclSymkKernelList ncclSymkFixedKernelList ncclSymkKernelCount; do
         if ! nm -D --defined-only "${lib}" 2>/dev/null | grep -qw "${sym}"; then
             echo "::error::${lib} does not define ${sym}; the generated symmetric kernels never reached colldevice.a"
             dump_pccl_link_diagnostics
@@ -812,7 +811,7 @@ assert_symmetric_tables
 native_mpi_dir="${build_output}/pccl_build/multi_process"
 native_mpi_targets=()
 for binary in collPcclUnitTest hggcGraphUnitTest pcclCommAbortTest \
-              pcclCommShrinkTest pcclCommGrowTest pcclCommRevokeTest pcclCommMemManagerTest; do
+              pcclCommShrinkTest pcclCommGrowTest pcclCommRevokeTest pcclCommMemManagerTest pcclSymkGroupTest; do
     native_mpi_targets+=("${native_mpi_dir}/${binary}")
 done
 env -u LDFLAGS make -j"${cpu_num}" -C "${source_home}/pccl/tests/unit_test/src" \

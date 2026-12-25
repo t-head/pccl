@@ -88,26 +88,26 @@ The workflow supports two `workflow_dispatch` choices:
 
 - `smoke`: four Cases in one execution group, including one collective and one
   graph native unit Case.
-- `full`: all 10,246 M890P Cases in 35 Suites before filtering. The scheduled
-  1/2/4/8-node daily policy selects 10,237 Cases in 28 M890P groups and records
+- `full`: all 10,247 M890P Cases in 35 Suites before filtering. The scheduled
+  1/2/4/8-node daily policy selects 10,238 Cases in 28 M890P groups and records
   the 9 sixteen-node Cases as excluded. Two-rack Suites are isolated from
   ordinary same-resource Suites and use `rack_policy: spread` with
   `rack_count: 2`. Ordinary M890P multi-node groups use `rack_policy: same`
   for automatic same-rack placement. OAM-810E multi-node groups use
   `segment_policy: same` instead, keeping all workers in one ICN segment.
 
-The M890P full selection adds ten communicator Cases and three CopyEngine
-Broadcast Cases to the preserved source baseline. Daily preparation also applies
-`platforms/oam810e_eic.json` to supported shared families and adds 7,670 810E
+The M890P full selection adds ten communicator Cases, one grouped symmetric
+Case and three CopyEngine Broadcast Cases to the preserved source baseline.
+Daily preparation also applies `platforms/oam810e_eic.json` to supported shared families and adds 7,671 810E
 Cases, including its dedicated Device API Perf matrix. M890P GIN coverage is
-unchanged. Combined dual-platform generation produces 17,916 Cases, selects
-17,907 in 53 daily groups, and retains each group's platform and `node_selector`.
+unchanged. Combined dual-platform generation produces 17,918 Cases, selects
+17,909 in 53 daily groups, and retains each group's platform and `node_selector`.
 Dual-platform smoke has nine Cases in five groups,
 including one 810E collective and one graph native unit Case.
 
-Both platforms include two Shrink, three Grow and five Revoke native unit
-Cases in `full`. The standard build compiles and stages all three binaries;
-the smoke and PR execution lists exclude these Cases.
+Both platforms include two Shrink, three Grow, five Revoke and one grouped
+symmetric graph replay Case in `full`. The standard build compiles and stages all four
+binaries; the smoke and PR execution lists exclude these Cases.
 
 The 810E allocation is derived from actual ranks per node rather than always
 requesting 16 cards. MPI rank counts are divided by the number of nodes;
@@ -144,8 +144,8 @@ build includes every daily Case and the 16-node group. Scheduled weekend
 builds do not dispatch tests. Manual builds retain the 1/2/4-node dispatch
 policy. Push-triggered builds still build and upload the for-test bundle but do
 not automatically dispatch tests. The daily
-dual-platform selection has 17,907 Cases in 53 groups with 9 exclusions.
-Friday's weekly selection retains all 17,916 generated Cases without a
+dual-platform selection has 17,909 Cases in 53 groups with 9 exclusions.
+Friday's weekly selection retains all 17,918 generated Cases without a
 node-policy exclusion.
 Manual dispatch uses the same
 JSON generation path, requires `build_artifact_id` from a compatible build on

@@ -71,6 +71,7 @@ make -C ${source_home}/pccl/tests/unit_test/src \
   ${NATIVE_UNIT_BUILD}/collPcclUnitTest \
   ${NATIVE_UNIT_BUILD}/hggcGraphUnitTest \
   ${NATIVE_UNIT_BUILD}/pcclCommAbortTest \
+  ${NATIVE_UNIT_BUILD}/pcclSymkGroupTest \
   ${NATIVE_UNIT_BUILD}/pcclCommShrinkTest \
   ${NATIVE_UNIT_BUILD}/pcclCommGrowTest \
   ${NATIVE_UNIT_BUILD}/pcclCommRevokeTest
@@ -80,6 +81,7 @@ mkdir -p ${source_home}/pccl-tests/build
 cp ${NATIVE_UNIT_BUILD}/collPcclUnitTest \
   ${NATIVE_UNIT_BUILD}/hggcGraphUnitTest \
   ${NATIVE_UNIT_BUILD}/pcclCommAbortTest \
+  ${NATIVE_UNIT_BUILD}/pcclSymkGroupTest \
   ${NATIVE_UNIT_BUILD}/pcclCommShrinkTest \
   ${NATIVE_UNIT_BUILD}/pcclCommGrowTest \
   ${NATIVE_UNIT_BUILD}/pcclCommRevokeTest \
