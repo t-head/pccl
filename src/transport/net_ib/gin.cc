@@ -49,8 +49,7 @@ ncclResult_t ncclGinIbGdrGpuSupport(bool peerMemSupport) {
   int hggcDev;
   HGGCCHECK(hggcGetDevice(&hggcDev));
   int dmaBufSupportOnDevice = 0;
-  if (ncclParamDmaBufEnable())
-    HGCHECK(hgDeviceGetAttribute(&dmaBufSupportOnDevice, HG_DEVICE_ATTRIBUTE_DMA_BUF_SUPPORTED, hggcDev));
+  if (ncclParamDmaBufEnable()) dmaBufSupportOnDevice = ncclHggcDmaBufSupported(hggcDev);
   if (dmaBufSupportOnDevice == 1) {
     INFO_ONCE(NCCL_INIT|NCCL_NET, "GIN prefers DMA-BUF over alixpu_peermem to map GPU memory for RDMA.");
     return ncclSuccess;
@@ -562,6 +561,21 @@ ncclResult_t ncclGinIbProxyRegMrSymDmaBuf(void* collComm, void* data, size_t siz
   uint32_t rkey = 0;
   ncclResult_t ret = ncclSuccess;
   NCCLCHECK(ncclCalloc(&ginMrHandle, 1));
+
+  if (type == NCCL_PTR_HGGC && fd == -1) {
+    HGdeviceptr allocationBase;
+    size_t allocationSize;
+    HGCHECKGOTO(hgMemGetAddressRange(&allocationBase, &allocationSize, (HGdeviceptr)data), ret, fail);
+    uintptr_t addr = (uintptr_t)data;
+    if (allocationBase == 0) allocationBase = addr;
+    // A NIC capability bit does not make peer-memory registration safe across allocations.
+    if (addr < allocationBase || addr - allocationBase > allocationSize ||
+        size > allocationSize - (addr - allocationBase)) {
+      WARN("GIN windows spanning multiple allocations require successful DMA-BUF export");
+      ret = ncclInvalidArgument;
+      goto fail;
+    }
+  }
 
   NCCLCHECKGOTO(ncclIbRegMrDmaBufInternal(cComm->recvComm, data, size, type, offset, fd, mr_flags,
                                       &ginMrHandle->mrHandle), ret, fail);

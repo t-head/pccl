@@ -83,6 +83,7 @@ struct ncclIbDev {
     std::mutex mutex;
     struct ncclIbMrCache mrCache;
     // -1 = not probed, 0 = probed and unsupported, 1 = probed and supported.
+    // Probe results are synchronized by ncclIbDmaBufSupport's std::call_once.
     int dmaBufSupported;
 };
 
@@ -353,6 +354,8 @@ ncclResult_t ncclIbListen(void* ctx, int dev, void* opaqueHandle, void** listenC
 ncclResult_t ncclIbConnect(void* ctx, int dev, void* opaqueHandle, void** sendComm, ncclNetDeviceHandle_t** sendDevComm);
 ncclResult_t ncclIbAccept(void* listenComm, void** recvComm, ncclNetDeviceHandle_t** recvDevComm);
 ncclResult_t ncclIbRegMr(void* comm, void* data, size_t size, int type, void** mhandle);
+ncclResult_t ncclIbRegMrDmaBuf(void* comm, void* data, size_t size, int type, uint64_t offset, int fd,
+                             void** mhandle);
 ncclResult_t ncclIbRegMrInternal(void* comm, void* data, size_t size, int type, uint64_t mrFlags,
                                  void** mhandle);
 ncclResult_t ncclIbDeregMr(void* comm, void* mhandle);

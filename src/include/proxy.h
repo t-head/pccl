@@ -298,6 +298,7 @@ struct ncclProxyState {
   ncclNet_t* ncclNet;
   void* netContext;
   ncclNetAttr_t netAttr;
+  bool dmaBufSupport;
   int useU2mmHost;
   int useU2mmDev;
   // Service thread
