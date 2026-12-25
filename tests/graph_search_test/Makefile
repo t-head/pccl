@@ -11,7 +11,8 @@ TESTBUILDDIR := $(TESTDIR)/build
 TESTOBJDIR := $(TESTBUILDDIR)/obj
 TESTBINDIR := $(TESTBUILDDIR)
 
-GTEST_DIR := $(TESTDIR)/3rd_party/gtest
+GTEST_DIR ?= $(abspath ../3rd_party/gtest)
+GTEST_SETUP := $(abspath ../3rd_party/setup_gtest.sh)
 GTEST_INCLUDE := $(GTEST_DIR)/include
 GTEST_LIB := $(GTEST_DIR)/lib/libgtest.a
 
@@ -58,7 +59,7 @@ setup_3rdparty: $(GTEST_LIB)
 $(GTEST_LIB):
 	@if [ ! -f $(GTEST_LIB) ]; then \
 		echo "Setting up 3rd party dependencies..."; \
-		bash $(TESTDIR)/setup_3rd.sh; \
+		bash $(GTEST_SETUP) $(GTEST_DIR); \
 	fi
 
 $(PCCL_SO):
@@ -76,4 +77,4 @@ $(GRAPHSEARCHTEST): $(TESTSRCFILES) $(GTEST_LIB) $(PCCL_SO)
 	@echo "graphSearchTest built successfully: $@"
 
 clean:
-	rm -rf $(TESTBUILDDIR) && rm -rf $(TESTDIR)/3rd_party
+	rm -rf $(TESTBUILDDIR)
