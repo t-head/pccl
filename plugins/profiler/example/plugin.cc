@@ -731,10 +731,16 @@ __hidden ncclResult_t exampleProfilerStartEvent(void* context, void** eHandle, n
     int64_t pluginId = eDescr->netPlugin.id;
     int64_t type = pluginId & NCCL_PROFILER_NET_TYPE_MASK;
     int64_t ver = pluginId & NCCL_PROFILER_NET_VER_MASK;
-    if (type == NCCL_PROFILER_NET_TYPE_IB) {
-      if (ver == 1) {
+    if (ver == 1 && (type == NCCL_PROFILER_NET_TYPE_IB || type == NCCL_PROFILER_NET_TYPE_SOCK)) {
+      // Concurrent socket helpers can submit more events than fit in a proxy step.
+      int nNetEvents = __atomic_load_n(&parent->nNetEvents, __ATOMIC_RELAXED);
+      do {
+        if (nNetEvents >= MAX_EVENTS_PER_REQ) return ncclSuccess;
+      } while (!__atomic_compare_exchange_n(&parent->nNetEvents, &nNetEvents, nNetEvents + 1, false,
+                                             __ATOMIC_RELAXED, __ATOMIC_RELAXED));
+      if (type == NCCL_PROFILER_NET_TYPE_IB) {
         ncclProfilerNetIbDescr_v1_t* descr = (ncclProfilerNetIbDescr_v1_t *)eDescr->netPlugin.data;
-        struct netPlugin* event = parent->net + __atomic_fetch_add(&parent->nNetEvents, 1, __ATOMIC_RELAXED);
+        struct netPlugin* event = parent->net + nNetEvents;
         event->type = ncclProfileNetPlugin;
         event->pluginType = type;
         event->pluginVer = ver;
@@ -749,11 +755,9 @@ __hidden ncclResult_t exampleProfilerStartEvent(void* context, void** eHandle, n
         event->startTs = gettime() - startTime;
         *eHandle = event;
         debugEvent(event, "NetPluginStart");
-      }
-    } else if (type == NCCL_PROFILER_NET_TYPE_SOCK) {
-      if (ver == 1) {
+      } else {
         ncclProfilerNetSockDescr_v1_t* descr = (ncclProfilerNetSockDescr_v1_t *)eDescr->netPlugin.data;
-        struct netPlugin* event = parent->net + __atomic_fetch_add(&parent->nNetEvents, 1, __ATOMIC_RELAXED);
+        struct netPlugin* event = parent->net + nNetEvents;
         event->type = ncclProfileNetPlugin;
         event->pluginType = type;
         event->pluginVer = ver;

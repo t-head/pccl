@@ -29,6 +29,7 @@
 #include "gin.h"
 #include "mem_manager.h"
 #include <fcntl.h>
+#include <limits.h>
 #include <string.h>
 #include <stddef.h>
 #include <errno.h>
@@ -69,6 +70,7 @@ NCCL_PARAM(WinEnable, "WIN_ENABLE", 1);
 NCCL_PARAM(SetCpuStackSize, "SET_CPU_STACK_SIZE", 1);
 NCCL_PARAM(AllocP2pNetLLBuffers, "ALLOC_P2P_NET_LL_BUFFERS", 0);
 NCCL_PARAM(NChannelsPerNetPeer, "NCHANNELS_PER_NET_PEER", PCCL_CONFIG_UNDEF_INT);
+NCCL_PARAM(IgnoreNetMismatch, "IGNORE_NET_MISMATCH", 1);
 NCCL_PARAM(GraphMixingSupport, "GRAPH_MIXING_SUPPORT", PCCL_CONFIG_UNDEF_INT);
 NCCL_PARAM(MaxP2pPeers, "P2P_MAX_PEERS", PCCL_CONFIG_UNDEF_INT);
 NCCL_PARAM(NumRmaCtx, "NUM_RMA_CTX", PCCL_CONFIG_UNDEF_INT);
@@ -1247,9 +1249,11 @@ static ncclResult_t initTransportsRank(ncclComm_t comm, ncclComm_t parent, uint6
     int nGraphChannels;
     int p2pnChannelsPerPeer;
     int p2pMaxPeers;
+    int localNetDeviceCount;
     int ceAutoAllGatherEligible;
     struct graphInfo graphInfo[NCCL_ALGO_RING + 1];
     struct ncclTopoRanks topoRanks;
+    int ignoreNetMismatch;
   } ;
 
   cpu_set_t affinitySave;
@@ -1269,6 +1273,9 @@ static ncclResult_t initTransportsRank(ncclComm_t comm, ncclComm_t parent, uint6
   int* pxnPeers = NULL;
   int *topParentLocalRanks = NULL;
   int netCount = 0;
+  int minLocalNetCount = INT_MAX;
+  int maxLocalNetCount = 0;
+  bool ignoreNetMismatch = true;
   const bool inheritsProxyState = parent && parent->shareResources && !comm->isGrow;
   const bool mayShareProxyState = inheritsProxyState || comm->config.splitShare || comm->config.shrinkShare;
   int p2pLevel = -1;
@@ -1464,6 +1471,11 @@ static ncclResult_t initTransportsRank(ncclComm_t comm, ncclComm_t parent, uint6
   // AllGather3 - begin
 
   NCCLCHECKGOTO(ncclCalloc(&allGather3Data, nranks), res, fail);
+  allGather3Data[rank].ignoreNetMismatch = ncclParamIgnoreNetMismatch() != 0;
+  if (comm->ncclNet && comm->ncclNet->devices) {
+    NCCLCHECKGOTO(comm->ncclNet->devices(&allGather3Data[rank].localNetDeviceCount), res, fail);
+  }
+  INFO(NCCL_INIT, "Rank %d: %d Net devices", rank, allGather3Data[rank].localNetDeviceCount);
   NCCLCHECKGOTO(ncclTopoGetLocalNet(comm->topo, rank,  &allGather3Data[rank].netId, NULL), res, fail);
 
   NCCLCHECK(ncclAlignRingAndTreeChannels(comm, ringGraph, treeGraph, algoRingEnable, algoTreeEnable));
@@ -1497,6 +1509,32 @@ static ncclResult_t initTransportsRank(ncclComm_t comm, ncclComm_t parent, uint6
   comm->ceAutoAllGatherEligible = true;
   for (int r = 0; r < nranks; r++) {
     comm->ceAutoAllGatherEligible &= allGather3Data[r].ceAutoAllGatherEligible != 0;
+    minLocalNetCount = std::min(minLocalNetCount, allGather3Data[r].localNetDeviceCount);
+    maxLocalNetCount = std::max(maxLocalNetCount, allGather3Data[r].localNetDeviceCount);
+    ignoreNetMismatch &= allGather3Data[r].ignoreNetMismatch != 0;
+  }
+  if (rank == 0) {
+    INFO(NCCL_INIT, "Local Net device counts across ranks: min %d max %d", minLocalNetCount, maxLocalNetCount);
+    if (minLocalNetCount != maxLocalNetCount) {
+      for (int r = 0; r < nranks; r++) {
+        if (allGather3Data[r].localNetDeviceCount < maxLocalNetCount) {
+          INFO(NCCL_INIT, "Rank %d has %d local Net devices (max %d).", r, allGather3Data[r].localNetDeviceCount,
+               maxLocalNetCount);
+        }
+      }
+      if (ignoreNetMismatch) {
+        INFO(NCCL_INIT, "Detected mixed local Net device counts across ranks (min %d, max %d). "
+             "Ignoring due to PCCL_IGNORE_NET_MISMATCH.", minLocalNetCount, maxLocalNetCount);
+      } else {
+        WARN("Detected mixed local Net device counts across ranks (min %d, max %d). "
+             "Set PCCL_IGNORE_NET_MISMATCH=1 on all ranks to continue.", minLocalNetCount, maxLocalNetCount);
+      }
+    }
+  }
+
+  if (minLocalNetCount != maxLocalNetCount && !ignoreNetMismatch) {
+    res = ncclSystemError;
+    goto fail;
   }
 
   // Determine nNodes, firstRanks, ...

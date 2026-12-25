@@ -71,13 +71,24 @@ ncclResult_t wrap_ibv_symbols(void) {
   void* tmp;
   void** cast;
 
-  ibvhandle=dlopen("libibverbs.so", RTLD_NOW);
-  if (!ibvhandle) {
-    ibvhandle=dlopen("libibverbs.so.1", RTLD_NOW);
-    if (!ibvhandle) {
-      WARN("Failed to open libibverbs.so[.1]");
-      goto teardown;
+  const char* envIbVerbsLib = ncclGetEnv("PCCL_IBVERBS_LIB");
+  const char* ibVerbsLib[] = {envIbVerbsLib, "libibverbs.so", "libibverbs.so.1"};
+  if (envIbVerbsLib && envIbVerbsLib[0]) {
+    INFO(NCCL_ENV | NCCL_INIT, "PCCL_IBVERBS_LIB set by environment to %s", envIbVerbsLib);
+  }
+
+  for (const char* lib : ibVerbsLib) {
+    if (!lib || !lib[0]) continue;
+    ibvhandle = dlopen(lib, RTLD_NOW);
+    if (ibvhandle) break;
+    if (lib == envIbVerbsLib) {
+      WARN_IMPL(false, "Failed to open PCCL_IBVERBS_LIB=%s (%s). Trying the default libibverbs names.",
+                lib, dlerror());
     }
+  }
+  if (!ibvhandle) {
+    WARN("Failed to open libibverbs.so[.1] (%s)", dlerror());
+    goto teardown;
   }
 
 #define LOAD_SYM(handle, symbol, funcptr) do {         \

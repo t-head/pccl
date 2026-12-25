@@ -17,6 +17,8 @@ int ncclNIbDevs = -1;
 struct ncclIbDev ncclIbDevs[MAX_IB_DEVS];
 int ncclGinIbGdakiDevIndexes[MAX_IB_DEVS];
 
+ncclProfilerCallback_t ncclProfilerFunction;
+
 const char* ncclIbReqTypeStr[] = {
   "Unused", "Send", "Recv", "Flush", "GIN_iput", "GIN_iget",
 };
@@ -123,10 +125,6 @@ void* ncclIbAsyncThreadMain(void* args) {
     if (ncclSuccess != wrap_ibv_ack_async_event(&event)) { break; }
   }
   return NULL;
-}
-
-ncclResult_t ncclIbFinalizeDevices() {
-  return ncclSuccess;
 }
 
 ncclResult_t ncclIbSetTrafficClass(void* ctx, int trafficClass) {

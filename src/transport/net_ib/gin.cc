@@ -94,38 +94,46 @@ extern ncclGin_t ncclGinIbProxy;
 // Initialize GDAKI or PROXY backend. ginType can force a particular backend.
 // If provided, overwrite ginIb with the backend (generic ginIb case).
 ncclResult_t ncclGinIbInitType(void** ctx, uint64_t /*commId*/, ncclDebugLogger_t logFunction, int ginType, ncclGin_t* ginIb) {
+  ncclResult_t res = ncclSuccess;
+  ncclNetCommConfig_t* netCommConfig = nullptr;
   NCCLCHECK(ncclIbInitDevices(logFunction, nullptr));
-  if (ncclNIbDevs == 0) return ncclInternalError;
+  if (ncclNIbDevs == 0) goto fail;
 
   if (ginType == NCCL_GIN_TYPE_GDAKI) goto try_gdaki;
   if (ginType == NCCL_GIN_TYPE_PROXY) goto try_proxy;
   if (ginType != -1) {
     INFO(NCCL_INIT|NCCL_NET, "NET_IB: no support for GIN type %ld", ncclParamGinType());
-    return ncclInternalError;
+    goto fail;
   }
 
   bool gdrSupport;
 
 try_gdaki:
-  NCCLCHECK(ncclGinIbGdakiInit());
-  if (ncclGinIbGdakiNDevs == 0 && ginType == -1) goto try_proxy;
-  NCCLCHECK(ncclGinIbGdrSupport(&gdrSupport, /*gdaki*/ true));
+  NCCLCHECKGOTO(ncclGinIbGdakiInit(), res, fail);
+  if (ncclGinIbGdakiNDevs == 0) {
+    if (ginType == -1) goto try_proxy;
+    goto fail;
+  }
+  NCCLCHECKGOTO(ncclGinIbGdrSupport(&gdrSupport, /*gdaki*/ true), res, fail);
   if (!gdrSupport && ginType == -1) goto try_proxy;
-  if (!gdrSupport) return ncclInternalError;
+  if (!gdrSupport) goto fail;
   if (ginIb) memcpy(ginIb, &ncclGinIbGdaki, sizeof(ncclGinIb));
   goto end;
 
 try_proxy:
-  NCCLCHECK(ncclGinIbGdrSupport(&gdrSupport, /*gdaki*/ false));
-  if (!gdrSupport) return ncclInternalError;
+  NCCLCHECKGOTO(ncclGinIbGdrSupport(&gdrSupport, /*gdaki*/ false), res, fail);
+  if (!gdrSupport) goto fail;
   if (ginIb) memcpy(ginIb, &ncclGinIbProxy, sizeof(ncclGinIb));
 
 end:
-  ncclNetCommConfig_t* netCommConfig = nullptr;
-  NCCLCHECK(ncclCalloc(&netCommConfig, 1));
+  NCCLCHECKGOTO(ncclCalloc(&netCommConfig, 1), res, fail);
   netCommConfig->trafficClass = NCCL_NET_TRAFFIC_CLASS_UNDEF;
   *ctx = netCommConfig;
   return ncclSuccess;
+
+fail:
+  NCCLCHECKIGNORE(ncclIbFinalizeDevices(), res);
+  return res == ncclSuccess ? ncclInternalError : res;
 }
 
 ncclResult_t ncclGinIbInit(void** ctx, uint64_t commId, ncclDebugLogger_t logFunction) {
