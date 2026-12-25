@@ -53,6 +53,25 @@ __global__ void exchange(pcclDevComm comm, pcclWindow_t win) {
   gin.flush(coop);
 }
 
+static void checkSubwindows(int rank, pcclComm_t comm, void* data) {
+  // Adjacent windows in one allocation must share the same LSA mapping.
+  auto* second = static_cast<char*>(data) + bytes;
+  pcclWindow_t firstWin = nullptr, secondWin = nullptr;
+  CHECK(pcclCommWindowRegister(comm, data, bytes, &firstWin, PCCL_WIN_DEFAULT) == pcclSuccess);
+  CHECK(pcclCommWindowRegister(comm, second, bytes, &secondWin, PCCL_WIN_DEFAULT) == pcclSuccess);
+  void* firstAlias = nullptr;
+  void* secondAlias = nullptr;
+  CHECK(pcclGetPeerDevicePointer(firstWin, 0, rank, &firstAlias) == pcclSuccess && firstAlias);
+  CHECK(pcclGetPeerDevicePointer(secondWin, 0, rank, &secondAlias) == pcclSuccess && secondAlias);
+  CHECK(static_cast<char*>(firstAlias) + bytes == secondAlias);
+  CHECK(pcclCommWindowDeregister(comm, firstWin) == pcclSuccess);
+  uint32_t value = rank + 1, result = 0;
+  CHECK(hggcMemcpy(second, &value, sizeof(value), hggcMemcpyHostToDevice) == hggcSuccess);
+  CHECK(hggcMemcpy(&result, secondAlias, sizeof(result), hggcMemcpyDeviceToHost) == hggcSuccess);
+  CHECK(result == value);
+  CHECK(pcclCommWindowDeregister(comm, secondWin) == pcclSuccess);
+}
+
 static void checkWindows(int rank, pcclComm_t comm, bool hostRma) {
   void* data = nullptr;
   CHECK(pcclMemAlloc(&data, windowSize) == pcclSuccess);
@@ -60,12 +79,21 @@ static void checkWindows(int rank, pcclComm_t comm, bool hostRma) {
   req.ginConnectionType = PCCL_GIN_CONNECTION_FULL;
   req.ginContextCount = req.ginSignalCount = 1;
 
-  // Register before GIN activation, then register again after activation.
+  // Register before creating the device communicator, then register again.
   pcclWindow_t gin = nullptr, ordinary = nullptr;
   CHECK(pcclCommWindowRegister(comm, data, windowSize, &gin, PCCL_WIN_GIN_ONLY) == pcclSuccess);
   pcclDevComm dev{};
   CHECK(pcclDevCommCreate(comm, &req, &dev) == pcclSuccess);
   checkLookup(rank, dev, data, gin);
+  checkSubwindows(rank, comm, data);
+
+  // A previous FULL request must not enable GIN for an LSA-only devComm.
+  pcclDevCommRequirements_t localReq = PCCL_DEV_COMM_REQUIREMENTS_INITIALIZER;
+  localReq.lsaBarrierCount = 1;
+  pcclDevComm local{};
+  CHECK(pcclDevCommCreate(comm, &localReq, &local) == pcclSuccess);
+  CHECK(local.ginConnectionCount == 0 && local.ginContextCount == 0 && local.ginHandles[0] == nullptr);
+  CHECK(pcclDevCommDestroy(comm, &local) == pcclSuccess);
 
   // Implicit device lookup must select the ordinary window in both orders.
   int flags = hostRma ? PCCL_WIN_COLL_SYMMETRIC : PCCL_WIN_DEFAULT;
@@ -114,7 +142,25 @@ static void checkWindows(int rank, pcclComm_t comm, bool hostRma) {
   CHECK(pcclGetLsaDevicePointer(gin, 0, dev.lsaRank, &alias) == pcclInvalidUsage);
   CHECK(pcclGetPeerDevicePointer(gin, 0, rank, &alias) == pcclInvalidUsage);
   if (hostRma) {
-    CHECK(pcclPutSignal(data, 1, pcclUint32, 1 - rank, gin, bytes, 0, 0, 0, comm, nullptr) == pcclInvalidArgument);
+    // Keep the symmetric source valid and change only the peer window.
+    CHECK(pcclCommWindowRegister(comm, data, windowSize, &ordinary, PCCL_WIN_COLL_SYMMETRIC) == pcclSuccess);
+    const int peer = 1 - rank;
+    uint32_t value = rank + 1, result = 0;
+    auto* dst = static_cast<char*>(data) + bytes;
+    CHECK(hggcMemcpy(data, &value, sizeof(value), hggcMemcpyHostToDevice) == hggcSuccess);
+    CHECK(hggcMemset(dst, 0, sizeof(value)) == hggcSuccess);
+    CHECK(hggcDeviceSynchronize() == hggcSuccess);
+    CHECK(MPI_Barrier(MPI_COMM_WORLD) == MPI_SUCCESS);
+    CHECK(pcclPutSignal(data, 1, pcclUint32, peer, ordinary, bytes, 0, 0, 0, comm, nullptr) == pcclSuccess);
+    pcclWaitSignalDesc_t wait = {1, peer, 0, 0};
+    CHECK(pcclWaitSignal(1, &wait, comm, nullptr) == pcclSuccess);
+    CHECK(hggcDeviceSynchronize() == hggcSuccess);
+    CHECK(hggcMemcpy(&result, dst, sizeof(result), hggcMemcpyDeviceToHost) == hggcSuccess);
+    CHECK(result == static_cast<uint32_t>(peer + 1));
+    CHECK(MPI_Barrier(MPI_COMM_WORLD) == MPI_SUCCESS);
+    CHECK(pcclPutSignal(data, 1, pcclUint32, peer, gin, bytes, 0, 0, 0, comm, nullptr) == pcclInvalidArgument);
+    CHECK(pcclCommWindowDeregister(comm, ordinary) == pcclSuccess);
+    if (rank == 0) printf("PASS: host RMA peer window validation\n");
   }
   CHECK(pcclCommWindowDeregister(comm, gin) == pcclSuccess);
   CHECK(pcclDevCommDestroy(comm, &dev) == pcclSuccess);
@@ -219,9 +265,17 @@ static void checkHostWindows(int rank, int device, pcclComm_t comm) {
   CHECK(hgMemSetAccess(addr + span, 2 * span, &access, 1) == HGGC_SUCCESS);
 
   char* data = reinterpret_cast<char*>(addr);
-  pcclWindow_t win = nullptr;
-  // Single-segment subwindows must retain their offset and legacy host tag.
+  // Activate GIN with both a host subwindow and a mixed window live.
+  pcclWindow_t win = nullptr, base = nullptr, mixed = nullptr;
   CHECK(pcclCommWindowRegister(comm, data + span + bytes, bytes, &win, PCCL_WIN_GIN_ONLY) == pcclSuccess);
+  CHECK(pcclCommWindowRegister(comm, data, 2 * span, &base, PCCL_WIN_GIN_ONLY) == pcclSuccess);
+  pcclDevCommRequirements_t req = PCCL_DEV_COMM_REQUIREMENTS_INITIALIZER;
+  req.ginConnectionType = PCCL_GIN_CONNECTION_FULL;
+  req.ginContextCount = req.ginSignalCount = 1;
+  pcclDevComm dev{};
+  CHECK(pcclDevCommCreate(comm, &req, &dev) == pcclSuccess);
+
+  // Single-segment subwindows must retain their offset and legacy host tag.
   pcclWindow_vidmem view{};
   CHECK(hggcMemcpy(&view, win, sizeof(view), hggcMemcpyDeviceToHost) == hggcSuccess);
   CHECK(view.numSegments == 1 && view.ginOffset4K == 1);
@@ -229,15 +283,10 @@ static void checkHostWindows(int rank, int device, pcclComm_t comm) {
   CHECK(hggcMemcpy(&segment, view.ginMultiSegmentWins, sizeof(segment), hggcMemcpyDeviceToHost) == hggcSuccess);
   CHECK(segment.memType == HG_MEM_LOCATION_TYPE_HOST_NUMA);
 
-  // Both windows start one page into their allocation. Read across the
-  // segment boundary and write to the single-segment side of a mixed put.
-  pcclWindow_t mixed = nullptr;
+  // Shift the mixed window by one page after activation, then release the
+  // original window before reading across the segment boundary.
   CHECK(pcclCommWindowRegister(comm, data + bytes, 2 * span, &mixed, PCCL_WIN_GIN_ONLY) == pcclSuccess);
-  pcclDevCommRequirements_t req = PCCL_DEV_COMM_REQUIREMENTS_INITIALIZER;
-  req.ginConnectionType = PCCL_GIN_CONNECTION_FULL;
-  req.ginContextCount = req.ginSignalCount = 1;
-  pcclDevComm dev{};
-  CHECK(pcclDevCommCreate(comm, &req, &dev) == pcclSuccess);
+  CHECK(pcclCommWindowDeregister(comm, base) == pcclSuccess);
   unsigned char input[bytes], output[bytes];
   for (size_t i = 0; i < bytes; i++) input[i] = (i + 17 * rank) % 251;
   CHECK(hggcMemcpy(data + span - bytes / 2, input, bytes / 2, hggcMemcpyHostToDevice) == hggcSuccess);
@@ -289,8 +338,8 @@ int main(int argc, char** argv) {
   if (!props.deviceApiSupport || props.ginType == PCCL_GIN_TYPE_NONE) {
     if (rank == 0) printf("SKIP: requires full GIN connectivity\n");
   } else {
-    checkWindows(rank, comm, props.hostRmaSupport);
     if (argc == 2) checkHostWindows(rank, localRank, comm);
+    checkWindows(rank, comm, props.hostRmaSupport);
     if (rank == 0) printf("PASS: GIN-only windows%s\n", argc == 2 ? " and imported host memory" : "");
   }
   CHECK(pcclCommDestroy(comm) == pcclSuccess);

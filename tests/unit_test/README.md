@@ -130,10 +130,12 @@ Type `./build/sendRecvPcclUnitTest --help` to query all help information.
 
 Build with `--use_mpi` and run two ranks. Each rank uses its node-local MPI rank as the device index.
 The test skips communicators without full GIN connectivity. It checks registration before and
-after GIN activation, same-address window lookup and lifetime, host access restrictions, partial
-cache hits and a bidirectional transfer. On systems with host memory import, elastic registration
-and DMA-BUF support, use `--host` to check transfers across a segment boundary into an imported
-host subwindow and lookup page reuse after freeing a segment table.
+after GIN activation, shared subwindow mappings, same-address lookup, partial cache hits and a
+bidirectional transfer. It also creates an LSA-only device communicator after GIN activation.
+On systems with host RMA, it checks a successful put to a symmetric window and rejection of
+the same put to a GIN-only window. With host memory import, elastic registration and DMA-BUF
+support, use `--host` to check a transfer across a segment boundary into an imported host
+subwindow and lookup page reuse after freeing a segment table.
 
 ```shell
 mpirun -np 2 ./build/pcclGinWindowTest

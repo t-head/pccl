@@ -38,6 +38,7 @@ inline bool ncclDevrWinRegEnabled(int flags, ncclDevrRegisterCapability capabili
 
 struct ncclDevrWindow {
   struct ncclDevrMemory* memory;
+  struct ncclDevrGinView* ginView; // Optional window-relative first segment.
   void* userPtr;
   size_t size;
   size_t bigOffset;         // Offset in big VA space.
