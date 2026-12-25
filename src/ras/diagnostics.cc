@@ -69,6 +69,7 @@ static const struct rasDiagnosticsCheck rasDiagnosticsChecks[RAS_DIAG_CHECK_COUN
   {RAS_DIAG_CHECK_SYSTEM_DRIVER_VERSION, rasDiagnosticsSystemDriverVersionCollectLocal,
    rasDiagnosticsSystemDriverVersionSummarize},
   {RAS_DIAG_CHECK_PATHS, rasDiagnosticsPathsCollectLocal, rasDiagnosticsPathsSummarize},
+  {RAS_DIAG_CHECK_NET_DEVICE, rasDiagnosticsNetDeviceCollectLocal, rasDiagnosticsNetDeviceSummarize},
   {RAS_DIAG_CHECK_COMM_STATE, rasDiagnosticsCommStateCollectLocal, rasDiagnosticsCommStateSummarize},
   {RAS_DIAG_CHECK_HGGC_RUNTIME_VERSION, rasDiagnosticsHggcRuntimeVersionCollectLocal,
    rasDiagnosticsHggcRuntimeVersionSummarize},
