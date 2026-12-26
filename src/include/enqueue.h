@@ -15,6 +15,8 @@
 
 ncclResult_t ncclInitKernelsForDevice(size_t* maxStackSize);
 ncclResult_t ncclEnqueueCheck(struct ncclInfo* info);
+int64_t pcclParamLaunchOrderImplicit();
+ncclResult_t ncclLaunchPlan(ncclComm_t comm);
 ncclResult_t ncclLaunchPrepare(ncclComm_t comm);
 ncclResult_t ncclLaunchKernelBefore_NoUncapturedHggc(ncclComm_t comm, struct ncclKernelPlan* plan);
 ncclResult_t ncclLaunchKernel(ncclComm_t comm, struct ncclKernelPlan* plan);

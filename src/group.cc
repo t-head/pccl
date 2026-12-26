@@ -268,76 +268,91 @@ fail:
   goto exit;
 }
 
-static ncclResult_t doLaunches(ncclComm_t head) {
-  ncclResult_t ret = ncclSuccess;
-  ncclComm_t comm = head;
-  int savedDev;
-  bool useBarrier = ncclParamLaunchMode == ncclLaunchModeGroup;
-  HGGCCHECK(hggcGetDevice(&savedDev));
-
-  for (comm = head; comm != nullptr; comm = comm->groupNext[ncclGroupTaskTypeCollective]) {
-    HGGCCHECKGOTO(hggcSetDevice(comm->hggcDev), ret, end);
-    NCCLCHECKGOTO(ncclLaunchPrepare(comm), ret, end);
-  }
-
-  // all comm ncclLaunchKernelBefore_NoUncapturedHggc are done before ncclLaunchKernel
-  // in order to configure ncclWork before the first launch to avoid acu range mode hang.
-  for (comm = head; comm != nullptr; comm = comm->groupNext[ncclGroupTaskTypeCollective]) {
-    HGGCCHECKGOTO(hggcSetDevice(comm->hggcDev), ret, end);
-    struct ncclKernelPlan* plan = comm->planner.unlaunchedPlansHead;
-    while (plan != nullptr) {
-      NCCLCHECKGOTO(ncclLaunchKernelBefore_NoUncapturedHggc(comm, plan), ret, end);
-      plan = plan->next;
-    }
-    if (useBarrier) ncclCommIntraBarrierIn(comm, 1);
-  }
-
-  while (head != nullptr) {
-    bool moreRounds = false;
-    for (comm = head; comm != nullptr; comm = comm->groupNext[ncclGroupTaskTypeCollective]) {
-      // Drain one clique at a time in both modes. ncclGroupCommJoin keeps siblings contiguous.
-      if (comm->intraComm0 != head->intraComm0) break;
-      if (useBarrier) {
-        moreRounds = 0 != ncclCommIntraBarrierOut(comm);
-      } else {
-        moreRounds |= comm->planner.unlaunchedPlansHead != nullptr;
-      }
+// Finish every round in this clique before preparing the next one.
+static ncclResult_t launchClique(ncclComm_t head, ncclComm_t end, bool useBarrier) {
+  bool moreRounds = true;
+  while (true) {
+    bool pending = false;
+    for (ncclComm_t comm = head; comm != end; comm = comm->groupNext[ncclGroupTaskTypeCollective]) {
+      if (useBarrier) moreRounds = ncclCommIntraBarrierOut(comm) != 0;
       if (moreRounds) {
         // Advance only after the callback or the launch thread owns reclamation.
         struct ncclKernelPlan* plan = comm->planner.unlaunchedPlansHead;
         struct ncclKernelPlan* next = plan ? plan->next : nullptr;
         if (plan != nullptr) {
-          HGGCCHECKGOTO(hggcSetDevice(comm->hggcDev), ret, end);
+          HGGCCHECK(hggcSetDevice(comm->hggcDev));
           if (plan->isCeColl) {
-            NCCLCHECKGOTO(ncclLaunchCeColl(comm, plan), ret, end);
+            NCCLCHECK(ncclLaunchCeColl(comm, plan));
           } else if (plan->isCeP2p) {
-            NCCLCHECKGOTO(pcclP2pDmaLaunch(comm, plan), ret, end);
+            NCCLCHECK(pcclP2pDmaLaunch(comm, plan));
           } else if (plan->isRma) {
-            NCCLCHECKGOTO(ncclLaunchRma(comm, plan), ret, end);
+            NCCLCHECK(ncclLaunchRma(comm, plan));
           } else {
-            NCCLCHECKGOTO(ncclLaunchKernel(comm, plan), ret, end);
+            NCCLCHECK(ncclLaunchKernel(comm, plan));
           }
         }
         // Barrier reduction input indicates if we require further rounds.
-        if (useBarrier) ncclCommIntraBarrierIn(comm, next != nullptr ? 1 : 0);
+        bool more = next != nullptr;
+        if (useBarrier) ncclCommIntraBarrierIn(comm, more ? 1 : 0);
+        else pending |= more;
         if (plan != nullptr) {
-          NCCLCHECKGOTO(ncclLaunchKernelAfter_NoHggc(comm, plan), ret, end);
+          NCCLCHECK(ncclLaunchKernelAfter_NoHggc(comm, plan));
           comm->planner.unlaunchedPlansHead = next;
         }
       } else { // Final round.
-        HGGCCHECKGOTO(hggcSetDevice(comm->hggcDev), ret, end);
-        NCCLCHECKGOTO(ncclLaunchFinish(comm), ret, end);
-        NCCLCHECKGOTO(ncclLaunchReset(comm), ret, end);
+        HGGCCHECK(hggcSetDevice(comm->hggcDev));
+        NCCLCHECK(ncclLaunchFinish(comm));
+        NCCLCHECK(ncclLaunchReset(comm));
       }
     }
-    if (!moreRounds) head = comm;
+    if (!moreRounds) return ncclSuccess;
+    if (!useBarrier) moreRounds = pending;
+  }
+}
+
+static ncclResult_t doLaunches(ncclComm_t head) {
+  ncclResult_t ret = ncclSuccess;
+  bool useBarrier = ncclParamLaunchMode == ncclLaunchModeGroup;
+  bool ordered = head != nullptr && head->context != nullptr;
+  int savedDev;
+  HGGCCHECK(hggcGetDevice(&savedDev));
+
+  for (ncclComm_t comm = head; comm != nullptr; comm = comm->groupNext[ncclGroupTaskTypeCollective]) {
+    HGGCCHECKGOTO(hggcSetDevice(comm->hggcDev), ret, end);
+    NCCLCHECKGOTO(ncclLaunchPlan(comm), ret, end);
+    // Keep the original preparation order when implicit ordering is off.
+    if (!ordered) NCCLCHECKGOTO(ncclLaunchPrepare(comm), ret, end);
   }
 
-  goto end;
+  // ACU range mode needs every comm's work uploaded before the first launch.
+  for (ncclComm_t comm = head; comm != nullptr; comm = comm->groupNext[ncclGroupTaskTypeCollective]) {
+    HGGCCHECKGOTO(hggcSetDevice(comm->hggcDev), ret, end);
+    for (auto* plan = comm->planner.unlaunchedPlansHead; plan != nullptr; plan = plan->next) {
+      NCCLCHECKGOTO(ncclLaunchKernelBefore_NoUncapturedHggc(comm, plan), ret, end);
+    }
+  }
+
+  // ncclGroupCommJoin keeps siblings contiguous in the user's submission order.
+  for (ncclComm_t clique = head, next; clique != nullptr; clique = next) {
+    next = clique;
+    do {
+      if (ordered) {
+        HGGCCHECKGOTO(hggcSetDevice(next->hggcDev), ret, end);
+        NCCLCHECKGOTO(ncclLaunchPrepare(next), ret, end);
+      }
+      next = next->groupNext[ncclGroupTaskTypeCollective];
+    } while (next != nullptr && next->intraComm0 == clique->intraComm0);
+
+    if (useBarrier) {
+      for (ncclComm_t c = clique; c != next; c = c->groupNext[ncclGroupTaskTypeCollective])
+        ncclCommIntraBarrierIn(c, 1);
+    }
+    NCCLCHECKGOTO(launchClique(clique, next, useBarrier), ret, end);
+  }
 
 end:
   ncclGroupError = ncclSuccess;
-  HGGCCHECK(hggcSetDevice(savedDev)); // do other clean-ups first before calling hggcSetDevice, because this call can fail too
+  HGGCCHECK(hggcSetDevice(savedDev));
   return ret;
 }
 
@@ -565,6 +580,20 @@ static ncclResult_t groupLaunch(struct ncclAsyncJob *job_, ncclSimInfo_t* simInf
   bool *groupAbortFlag = &gjob->abortFlag;
 
   HGGCCHECKGOTO(hggcGetDevice(&savedDev), ret, fail);
+
+  // Capture state is known at enqueue and sibling ranks are contiguous.
+  // Check every clique before registration can populate collCleanupQueue,
+  // including simulation runs that skip doLaunches.
+  for (ncclComm_t comm = groupCommHeadMain[ncclGroupTaskTypeCollective]; comm != nullptr;) {
+    ncclComm_t next = comm->groupNext[ncclGroupTaskTypeCollective];
+    if (next != nullptr && next->intraComm0 == comm->intraComm0 &&
+        ncclCudaGraphValid(comm->planner.capturingGraph) != ncclCudaGraphValid(next->planner.capturingGraph)) {
+      WARN("All local ranks of a communicator must agree on graph capture.");
+      ret = ncclInvalidUsage;
+      goto fail;
+    }
+    comm = next;
+  }
 
   if (!simInfo && groupCommPreconnectHeadMain != nullptr) {
     ncclComm_t comm = groupCommPreconnectHeadMain;

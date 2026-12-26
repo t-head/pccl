@@ -72,6 +72,59 @@ internal headers, as internal channel layouts have changed.
 Topology XML graph IDs remain Ring=0, Tree=1, and FC=3; ID 2 is reserved for the removed CollNet
 graph. These are separate from algorithm IDs.
 
+## Ordering operations across communicators
+
+Set `NCCL_LAUNCH_ORDER_IMPLICIT=1` before initializing PCCL to order independent
+communicators in the same process and HGGC context. The default is 0.
+`PCCL_LAUNCH_ORDER_IMPLICIT` takes precedence if both variables are present.
+
+All ranks must submit compatible operations in the same order. Use one
+submitting thread per device. Finish a nonblocking submission before starting
+another one on the same context.
+
+`NCCL_LAUNCH_RACE_FATAL` defaults to 1. With graph mixing enabled (the
+default), PCCL checks which host thread last acquired a strong stream when
+releasing it. Ordinary launches and each graph capture have separate owners.
+If a different thread acquired the same stream during this interval, release
+returns `pcclInvalidUsage`. Implicit ordering extends this check across
+independent communicators in one context. Set the parameter to 0 to suppress
+the diagnostic. Racing submissions are still unsafe and are not queued.
+`PCCL_LAUNCH_RACE_FATAL` takes precedence over the NCCL spelling.
+
+Within a group, operations are batched by communicator.
+The first appearance of each communicator determines the batch order.
+Local ranks of one communicator must agree on whether they are capturing.
+PCCL checks this before collective buffer registration in both modes.
+
+This implementation uses stream dependencies on execution completion and
+can reduce overlap. It adds no device-wide synchronization. Maintain the
+same order at capture and replay and keep the default graph mixing support
+when alternating graphs and ordinary launches. The single-rank local copy
+shortcut does not go through the grouped launcher.
+
+The host regression extracts the ordering code and parameter reader, using
+test doubles for HGGC. Run `python3 tests/launch_race_test.py` or add
+`--sanitize thread` to check concurrent submissions under ThreadSanitizer.
+It requires a C++17 compiler and no accelerator.
+
+To run the two-device regression after building the library and sourcing
+the SDK environment, start each mode in a new process on idle devices 0 and 1.
+
+```shell
+g++ -O2 -std=c++17 -pthread tests/launch_order_test.cc -Ibuild/include \
+  -I"$PPU_SDK/include" -Lbuild/lib -L"$PPU_SDK/lib" -lpccl -lhggc_wrapper -lhg_wrapper \
+  -o build/launch_order_test
+export LD_LIBRARY_PATH="$PWD/build/lib:$LD_LIBRARY_PATH"
+unset PCCL_LAUNCH_ORDER_IMPLICIT
+NCCL_LAUNCH_ORDER_IMPLICIT=0 timeout 40 build/launch_order_test 0 graph
+NCCL_LAUNCH_ORDER_IMPLICIT=1 timeout 40 build/launch_order_test 1 graph
+NCCL_LAUNCH_ORDER_IMPLICIT=1 timeout 40 build/launch_order_test 1 mixed
+```
+
+The test holds the first stream on device 0 and observes the second stream
+for 250 ms. The off control needs a machine that can advance the second
+stream independently. Check that control before interpreting an on result.
+
 ## Testing
 
 For performance benchmarking and functional validation, use [pccl-tests](https://github.com/t-head/pccl-tests). With the T-Head SAIL SDK and PCCL environments configured, run:
