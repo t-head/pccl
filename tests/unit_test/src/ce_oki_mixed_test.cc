@@ -153,7 +153,6 @@ struct CeOkiMixedTest {
     PCCLCHECK(pcclGroupStart());
     PCCLCHECK(pcclCommInitRank(&comm, nRanks, commId, rankId));
     PCCLCHECK(pcclGroupEnd());
-    TEST_CHECK(comm->okiSupport);
     TEST_CHECK(comm->ceStreams && comm->ceEvents && comm->ceSyncEvent && comm->ceStreamsNum > 0);
     PCCLCHECK(pcclCommWindowRegister(comm, sendBuff, numSlots * strideElements * sizeof(float),
                                     &sendWin, PCCL_WIN_COLL_SYMMETRIC));
@@ -164,8 +163,7 @@ struct CeOkiMixedTest {
 
   uint64_t readOkiEpoch() {
     uint64_t epoch;
-    ncclCeGridSyncMem* gridSync = (ncclCeGridSyncMem*)ncclSymDevBase_getGridSyncBase(
-        (ncclSymDevBase*)comm->ceColl.ceSyncBase, nRanks);
+    ncclCeGridSyncMem* gridSync = comm->ceColl.gridSync(nRanks);
     HGGCCHECK(hggcMemcpy(&epoch, &gridSync->okiStep, sizeof(epoch), hggcMemcpyDeviceToHost));
     return epoch;
   }
@@ -325,6 +323,9 @@ struct TestConfig {
   const char* layout;
   pcclUniqueId commId;
   std::vector<TestOp> coldOps;
+  bool enableAr = true;
+  bool enableRs = true;
+  bool enableP2p = false;
 };
 
 struct RankThread {
@@ -339,6 +340,14 @@ static void* runRank(void* arg) {
   const TestConfig& config = *rankThread->config;
   {
     CeOkiMixedTest test(config.count, config.commId);
+    const bool withReduce = config.enableAr || config.enableRs;
+    TEST_CHECK(test.comm->okiSupport == (withReduce || config.enableP2p));
+    const auto& ce = test.comm->ceColl;
+    size_t gridOffset = ncclSymDevBase::size_symk(nRanks);
+    if (withReduce) gridOffset += pcclCeReduceStaBufSize(nRanks) + 2 * pcclCeReduceSyncBufSize(nRanks);
+    TEST_CHECK((uint8_t*)ce.gridSync(nRanks) == ce.ceSyncBase + gridOffset);
+    TEST_CHECK(ce.remoteFenceOffset(nRanks) == gridOffset + pcclCeReduceGridSyncBufSize());
+    TEST_CHECK(ce.ceSyncSize == ce.remoteFenceOffset(nRanks) + nRanks * PCCL_CE_MAX_DIE_NUM * sizeof(uint64_t));
     int epoch = 1;
     // Preserve cold-start coverage; do not warm up collectives before this sequence.
     if (!strcmp(config.execution, "graph")) {
@@ -353,6 +362,9 @@ static void* runRank(void* arg) {
              config.order, config.execution, config.layout, nRanks, config.count);
       fflush(stdout);
     }
+
+    // Single-feature cases stop after verifying their cold operation.
+    if (!config.enableAr || !config.enableRs) return nullptr;
 
     for (CollectiveKind kind : {AllReduce, ReduceScatter}) {
       for (bool inPlace : {false, true}) {
@@ -414,15 +426,26 @@ int main(int argc, char** argv) {
     config.coldOps = {{AllGather, inPlace, false}, {ReduceScatter, inPlace, false}};
   } else if (!strcmp(config.order, "ag")) {
     config.coldOps = {{AllGather, inPlace, false}};
+  } else if (!strcmp(config.order, "ag-only") || !strcmp(config.order, "ag-p2p")) {
+    // P2P alone enables OKI, but must not reserve reduction storage.
+    config.enableAr = config.enableRs = false;
+    config.enableP2p = !strcmp(config.order, "ag-p2p");
+    config.coldOps = {{AllGather, inPlace, false}};
+  } else if (!strcmp(config.order, "ar-only")) {
+    config.enableRs = false;
+    config.coldOps = {{AllReduce, inPlace, false}};
+  } else if (!strcmp(config.order, "rs-only")) {
+    config.enableAr = false;
+    config.coldOps = {{ReduceScatter, inPlace, false}};
   } else {
     failTest("unknown operation order", __FILE__, __LINE__);
   }
   // Configure process-wide policy before starting any rank threads.
   TEST_CHECK(setenv("PCCL_CTA_POLICY", "2", 1) == 0);
-  TEST_CHECK(setenv("PCCL_CE_ENABLE_AR", "1", 1) == 0);
-  TEST_CHECK(setenv("PCCL_CE_ENABLE_RS", "1", 1) == 0);
+  TEST_CHECK(setenv("PCCL_CE_ENABLE_AR", config.enableAr ? "1" : "0", 1) == 0);
+  TEST_CHECK(setenv("PCCL_CE_ENABLE_RS", config.enableRs ? "1" : "0", 1) == 0);
   TEST_CHECK(setenv("PCCL_CE_OKI_ENABLE_AG", "0", 1) == 0);
-  TEST_CHECK(setenv("PCCL_P2P_DMA_ENABLE", "0", 1) == 0);
+  TEST_CHECK(setenv("PCCL_P2P_DMA_ENABLE", config.enableP2p ? "1" : "0", 1) == 0);
   int deviceCount;
   HGGCCHECK(hggcGetDeviceCount(&deviceCount));
   TEST_CHECK(deviceCount >= nRanks);

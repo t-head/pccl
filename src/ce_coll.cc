@@ -81,11 +81,25 @@ bool pcclCeShouldUseCollective(ncclComm_t comm, ncclFunc_t coll, size_t count,
   return threshold >= 0 && count > static_cast<uint64_t>(threshold);
 }
 
+static constexpr uint8_t ceOkiAllReduce = 1 << 0;
+static constexpr uint8_t ceOkiReduceScatter = 1 << 1;
+
 uint8_t pcclCeOkiRequestedFeatures() {
-  return ((pcclParamCeEnableAr() == 1) << 0) |
-         ((pcclParamCeEnableRs() == 1) << 1) |
+  return (pcclParamCeEnableAr() == 1 ? ceOkiAllReduce : 0) |
+         (pcclParamCeEnableRs() == 1 ? ceOkiReduceScatter : 0) |
          ((ceOkiAllGatherSupported && pcclParamCeOkiEnableAg() == 1) << 2) |
          ((pcclParamP2pDmaEnable() != 0) << 3);
+}
+
+// OKI setup checks that all ranks requested the same features. Use that
+// snapshot for the window lifetime, even if PCCL_NO_CACHE allows later changes.
+static bool ceNeedsReduceStorage(ncclComm_t comm) {
+#if PCCL_HGGC_VERSION >= PCCL_HGGC_DRIVER_VERSION(2, 2, 0)
+  return comm->okiSupport && ceArRanksToIndex(comm->nRanks) >= 0 &&
+         (comm->peerInfo[comm->rank].okiEnable & (ceOkiAllReduce | ceOkiReduceScatter));
+#else
+  return false;
+#endif
 }
 
 // Datatype/op gating for the CE reduce family.
@@ -144,16 +158,8 @@ bool ncclCeAvailable(ncclComm_t comm, ncclFunc_t coll, int/*ncclRedOp_t*/ red, n
   }
   bool isReduceFamily = (coll == ncclFuncAllReduce || coll == ncclFuncReduceScatter);
   if (isReduceFamily) {
-#if PCCL_HGGC_VERSION >= PCCL_HGGC_DRIVER_VERSION(2, 2, 0)
-    // The only CE reduce path left is the OKI one.
-    if (!comm->okiSupport) {
-      TRACE(NCCL_TUNING, "Skipping CE reduce: OKI is not available");
-      return false;
-    }
-#endif
-    // CE reduce kernels only exist for nRanks 2/4/8 (see localReduceFuncIndex).
-    if (comm->nRanks != 2 && comm->nRanks != 4 && comm->nRanks != 8) {
-      TRACE(NCCL_TUNING, "Skipping CE reduce: nRanks %d not in {2,4,8}", comm->nRanks);
+    if (!comm->ceColl.initialized || !ceNeedsReduceStorage(comm)) {
+      TRACE(NCCL_TUNING, "Skipping CE reduce: no reduction storage for this communicator");
       return false;
     }
     // TODO: the initial version of ce reduce always stores with bulk first,
@@ -224,7 +230,8 @@ ncclResult_t ncclCeInit(ncclComm_t comm) {
   // CE accessors index with comm->nRanks; allocate with the same so peer
   // access never overflows the buffer. CE is single-node, so this matches
   // ncclTeamLsa(comm).nRanks in practice.
-  size_t ceDevBaseSize = ncclSymDevBase::size(comm->nRanks);
+  const bool withReduce = ceNeedsReduceStorage(comm);
+  const size_t ceDevBaseSize = ncclSymDevBase::size(comm->nRanks, withReduce);
   ncclWindow_vidmem* ceWinDev = nullptr;
   ncclWindow_vidmem* ceWinDevHost = nullptr;
   uint64_t* ceArStepInitMem = nullptr;
@@ -251,7 +258,7 @@ ncclResult_t ncclCeInit(ncclComm_t comm) {
   // The CE reduce family's waitValue semantics are waitValue = 1 + iter - pcclCeReduceMaxSect,
   // with the first iter == pcclCeReduceMaxSect. The tail/head arrays must be pre-seeded
   // along with reduceStep so the first GEQ wait passes; otherwise the collective deadlocks.
-  if (comm->okiSupport && (ncclCeReduceEnabled(ncclFuncAllReduce) || ncclCeReduceEnabled(ncclFuncReduceScatter))) {
+  if (withReduce) {
     int count = comm->nRanks * PCCL_CE_MAX_DIE_NUM;
     NCCLCHECKGOTO(ncclCalloc(&ceArStepInitMem, count), ret, fail);
     for (int i = 0; i < count; i++) ceArStepInitMem[i] = pcclCeReduceMaxSect;
@@ -259,8 +266,7 @@ ncclResult_t ncclCeInit(ncclComm_t comm) {
     uint64_t* headBase = (uint64_t*)ncclSymDevBase_getCeHeadBase((struct ncclSymDevBase*)cec->ceSyncBase, comm->nRanks);
     HGGCCHECKGOTO(hggcMemcpy(tailBase, ceArStepInitMem, count * sizeof(uint64_t), hggcMemcpyHostToDevice), ret, fail);
     HGGCCHECKGOTO(hggcMemcpy(headBase, ceArStepInitMem, count * sizeof(uint64_t), hggcMemcpyHostToDevice), ret, fail);
-    auto* sync = (struct ncclCeGridSyncMem*)ncclSymDevBase_getGridSyncBase(
-        (struct ncclSymDevBase*)cec->ceSyncBase, comm->nRanks);
+    auto* sync = cec->gridSync(comm->nRanks);
     HGGCCHECKGOTO(hggcMemcpy(&sync->reduceStep, ceArStepInitMem, sizeof(uint64_t), hggcMemcpyHostToDevice), ret, fail);
   }
 #endif

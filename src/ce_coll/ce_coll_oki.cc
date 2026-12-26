@@ -39,13 +39,10 @@ static ncclResult_t pcclCeLaunchBatchOpsWithOki(
     args.targets[i] = ((uintptr_t)params->targets[i]);
   }
   args.nOps = params->numOps;
-  char* rankRemoteFenceAddrs = (char*)ncclSymDevBase_getKuiRemoteFenceAddr((struct ncclSymDevBase*)comm->ceColl.ceSyncBase, comm->nRanks);
-  uint64_t offset = (uint8_t*)rankRemoteFenceAddrs - (uint8_t*)comm->ceColl.ceSyncBase;
+  uint64_t offset = comm->ceColl.remoteFenceOffset(comm->nRanks);
   NCCLCHECK(ncclDevrGetLsaRankPtr(comm, comm->ceColl.ceSyncWin, offset, 0, (void**)&args.rank0RemoteFenceAddrs));
 
-  auto* sync = (struct ncclCeGridSyncMem*)ncclSymDevBase_getGridSyncBase(
-      (struct ncclSymDevBase*)comm->ceColl.ceSyncBase, comm->nRanks);
-  uint64_t* stepDev = &sync->okiStep;
+  uint64_t* stepDev = &comm->ceColl.gridSync(comm->nRanks)->okiStep;
 
   uint32_t stride4G = comm->devrState.bigSize >> 32;
   ltOkiQP_t* qps = comm->okiQps;
@@ -189,7 +186,7 @@ static ncclResult_t pcclCeOkiReduceLaunch(
   kargs.myStaBuff = state->myStaBuff;
   kargs.tailPtr = state->tailBasePtr;
   kargs.headPtr = state->headBasePtr;
-  kargs.gridSyncPtr = ncclSymDevBase_getGridSyncBase((struct ncclSymDevBase*)comm->ceColl.ceSyncBase, comm->nRanks);
+  kargs.gridSyncPtr = comm->ceColl.gridSync(comm->nRanks);
   kargs.myElts = state->currentRankElts;
   kargs.nElts = state->totalElts;
   kargs.chunkElts = state->chunkElts;
@@ -201,8 +198,7 @@ static ncclResult_t pcclCeOkiReduceLaunch(
   kargs.broadcast = (state->func != ncclFuncReduceScatter) ? 1 : 0;
 
   // Peer addresses are rank-0 LSA bases plus targetRank * stride4G.
-  char* rankRemoteFenceAddrs = (char*)ncclSymDevBase_getKuiRemoteFenceAddr((struct ncclSymDevBase*)comm->ceColl.ceSyncBase, comm->nRanks);
-  uint64_t offset = (uint8_t*)rankRemoteFenceAddrs - (uint8_t*)comm->ceColl.ceSyncBase;
+  uint64_t offset = comm->ceColl.remoteFenceOffset(comm->nRanks);
   NCCLCHECK(ncclDevrGetLsaRankPtr(comm, comm->ceColl.ceSyncWin, offset, 0, (void**)&kargs.rank0RemoteFenceAddrs));
 
   offset = state->myStaBuff - (uint8_t*)comm->ceColl.ceSyncBase;
