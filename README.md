@@ -102,6 +102,29 @@ same order at capture and replay and keep the default graph mixing support
 when alternating graphs and ordinary launches. The single-rank local copy
 shortcut does not go through the grouped launcher.
 
+The host regression extracts the ordering code and parameter reader, using
+test doubles for HGGC. Run `python3 tests/launch_race_test.py` or add
+`--sanitize thread` to check concurrent submissions under ThreadSanitizer.
+It requires a C++17 compiler and no accelerator.
+
+To run the two-device regression after building the library and sourcing
+the SDK environment, start each mode in a new process on idle devices 0 and 1.
+
+```shell
+g++ -O2 -std=c++17 -pthread tests/launch_order_test.cc -Ibuild/include \
+  -I"$PPU_SDK/include" -Lbuild/lib -L"$PPU_SDK/lib" -lpccl -lhggc_wrapper -lhg_wrapper \
+  -o build/launch_order_test
+export LD_LIBRARY_PATH="$PWD/build/lib:$LD_LIBRARY_PATH"
+unset PCCL_LAUNCH_ORDER_IMPLICIT
+NCCL_LAUNCH_ORDER_IMPLICIT=0 timeout 40 build/launch_order_test 0 graph
+NCCL_LAUNCH_ORDER_IMPLICIT=1 timeout 40 build/launch_order_test 1 graph
+NCCL_LAUNCH_ORDER_IMPLICIT=1 timeout 40 build/launch_order_test 1 mixed
+```
+
+The test holds the first stream on device 0 and observes the second stream
+for 250 ms. The off control needs a machine that can advance the second
+stream independently. Check that control before interpreting an on result.
+
 ## Testing
 
 For performance benchmarking and functional validation, use [pccl-tests](https://github.com/t-head/pccl-tests). With the T-Head SAIL SDK and PCCL environments configured, run:
