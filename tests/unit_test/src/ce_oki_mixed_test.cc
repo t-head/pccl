@@ -299,6 +299,29 @@ struct CeOkiMixedTest {
     TEST_CHECK(readOkiEpoch() == previousEpoch + expectedDelta);
   }
 
+  void checkP2p(int epoch, hggcStream_t stream) {
+    const int peer = rankId ^ 1;
+    for (size_t i = 0; i < count; ++i) hostBuff[i] = inputValue(rankId, i, epoch);
+    HGGCCHECK(hggcMemcpy(sendBuff, hostBuff.data(), count * sizeof(float), hggcMemcpyHostToDevice));
+    HGGCCHECK(hggcMemsetAsync(recvBuff, 0xff, count * sizeof(float), stream));
+    HGGCCHECK(hggcStreamSynchronize(stream));
+    synchronizeRanks();
+
+    // Persistent plans skip DMA. A kernel P2P fallback would leave the OKI epoch unchanged.
+    const uint64_t previousEpoch = readOkiEpoch();
+    PCCLCHECK(pcclGroupStart());
+    PCCLCHECK(pcclSend(sendBuff, count, pcclFloat32, peer, comm, stream));
+    PCCLCHECK(pcclRecv(recvBuff, count, pcclFloat32, peer, comm, stream));
+    PCCLCHECK(pcclGroupEnd());
+    HGGCCHECK(hggcStreamSynchronize(stream));
+    TEST_CHECK(readOkiEpoch() == previousEpoch + 1);
+    HGGCCHECK(hggcMemcpy(hostBuff.data(), recvBuff, count * sizeof(float), hggcMemcpyDeviceToHost));
+    for (size_t i = 0; i < count; ++i) {
+      TEST_CHECK(hostBuff[i] == inputValue(peer, i, epoch));
+    }
+    synchronizeRanks();
+  }
+
   static void destroyGraph(TestGraph& graph) {
     HGGCCHECK(hggcGraphExecDestroy(graph.exec));
     HGGCCHECK(hggcGraphDestroy(graph.graph));
@@ -356,6 +379,9 @@ static void* runRank(void* arg) {
       CeOkiMixedTest::destroyGraph(graph);
     } else {
       test.execute(config.coldOps, epoch++, test.streams[0]);
+    }
+    if (config.enableP2p) {
+      for (int round = 0; round < 2; ++round) test.checkP2p(epoch++, test.streams[0]);
     }
     if (rankId == 0) {
       printf("COLD_PASS order=%s execution=%s layout=%s ranks=%d count=%zu\n",
@@ -446,6 +472,7 @@ int main(int argc, char** argv) {
   TEST_CHECK(setenv("PCCL_CE_ENABLE_RS", config.enableRs ? "1" : "0", 1) == 0);
   TEST_CHECK(setenv("PCCL_CE_OKI_ENABLE_AG", "0", 1) == 0);
   TEST_CHECK(setenv("PCCL_P2P_DMA_ENABLE", config.enableP2p ? "1" : "0", 1) == 0);
+  if (config.enableP2p) TEST_CHECK(setenv("PCCL_P2P_DMA_MIN_BYTES", "0", 1) == 0);
   int deviceCount;
   HGGCCHECK(hggcGetDeviceCount(&deviceCount));
   TEST_CHECK(deviceCount >= nRanks);

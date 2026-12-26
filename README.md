@@ -72,6 +72,17 @@ internal headers, as internal channel layouts have changed.
 Topology XML graph IDs remain Ring=0, Tree=1, and FC=3; ID 2 is reserved for the removed CollNet
 graph. These are separate from algorithm IDs.
 
+## Copy Engine reductions
+
+On supported OKI systems, set `PCCL_CTA_POLICY=2` and enable the requested operations with
+`PCCL_CE_ENABLE_AR=1` (AllReduce) or `PCCL_CE_ENABLE_RS=1` (ReduceScatter), or both.
+Use the same settings on all ranks **before creating the communicator**.
+
+If both reductions are disabled at communicator creation, PCCL omits their shared staging
+buffer even when P2P DMA is enabled. Changing the flags later via `PCCL_NO_CACHE`, even
+before the first symmetric window registration, leaves that communicator on a non-CE
+reduction path. Create a new communicator with the desired flags to use CE reductions.
+
 ## Testing
 
 For performance benchmarking and functional validation, use [pccl-tests](https://github.com/t-head/pccl-tests). With the T-Head SAIL SDK and PCCL environments configured, run:
