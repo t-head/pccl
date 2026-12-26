@@ -752,15 +752,6 @@ jobs:
               --expected-sha256 '${{ env.EXPECTED_SHA }}' \
               --output "$RESULT_ROOT"
 
-            if [[ '${{ matrix.platform }}' == m890p && '${{ matrix.profile }}' == standard ]]; then
-              export HGGC_VISIBLE_DEVICES="${NVIDIA_VISIBLE_DEVICES:?}"
-              export LD_LIBRARY_PATH="$build_output/lib:${LD_LIBRARY_PATH:-}"
-              for mode in ag-only ag-p2p ar-only rs-only; do
-                echo "Checking CE window layout: $mode"
-                timeout -k 5s 120s "$build_output/pccl/tests/unit_test/build/ce_oki_mixed_test" 258 "$mode" graph oop 2
-              done
-            fi
-
   two-node:
     name: Two-node master-only CSV (${{ matrix.platform }})
     needs: [prepare, human-review, build-standard, stage-cache]

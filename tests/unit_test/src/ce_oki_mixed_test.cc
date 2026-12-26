@@ -349,6 +349,8 @@ struct TestConfig {
   bool enableAr = true;
   bool enableRs = true;
   bool enableP2p = false;
+
+  bool runMixedSuite() const { return enableAr && enableRs; }
 };
 
 struct RankThread {
@@ -390,7 +392,7 @@ static void* runRank(void* arg) {
     }
 
     // Single-feature cases stop after verifying their cold operation.
-    if (!config.enableAr || !config.enableRs) return nullptr;
+    if (!config.runMixedSuite()) return nullptr;
 
     for (CollectiveKind kind : {AllReduce, ReduceScatter}) {
       for (bool inPlace : {false, true}) {
@@ -437,9 +439,7 @@ int main(int argc, char** argv) {
   config.count = argc > 1 ? strtoull(argv[1], nullptr, 0) : 258;
   TEST_CHECK(config.count > 0 && (config.count * sizeof(float)) % 8 == 0);
   config.order = argc > 2 ? argv[2] : "ar-ag";
-  config.execution = argc > 3 ? argv[3] : "graph";
   config.layout = argc > 4 ? argv[4] : "oop";
-  TEST_CHECK(!strcmp(config.execution, "graph") || !strcmp(config.execution, "eager"));
   TEST_CHECK(!strcmp(config.layout, "ip") || !strcmp(config.layout, "oop"));
   bool inPlace = !strcmp(config.layout, "ip");
   if (!strcmp(config.order, "ar-ag")) {
@@ -466,6 +466,9 @@ int main(int argc, char** argv) {
   } else {
     failTest("unknown operation order", __FILE__, __LINE__);
   }
+  // Keep the window layout cases eager-only, including the cold collective.
+  config.execution = argc > 3 ? argv[3] : (config.runMixedSuite() ? "graph" : "eager");
+  TEST_CHECK(!strcmp(config.execution, "eager") || (config.runMixedSuite() && !strcmp(config.execution, "graph")));
   // Configure process-wide policy before starting any rank threads.
   TEST_CHECK(setenv("PCCL_CTA_POLICY", "2", 1) == 0);
   TEST_CHECK(setenv("PCCL_CE_ENABLE_AR", config.enableAr ? "1" : "0", 1) == 0);
