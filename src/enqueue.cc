@@ -658,21 +658,25 @@ ncclResult_t ncclLaunchFinish(ncclComm_t comm) {
   // Create dependency for deviceStream on launchStream. We know that deviceStream
   // hasn't been modified since launchStream waited on it (in ncclLaunchPrepare),
   // so we can say that launchStream subsumes it.
-  NCCLCHECKGOTO(ncclStrongStreamWaitStream(planner->capturingGraph, &comm->sharedRes->deviceStream, launchStream, /*b_subsumes_a=*/true), result, resume1);
-  resume1:
-    // Create dependency for other user streams (skip launch stream) on deviceStream.
-    // Again, the user streams haven't been touched since deviceStream waited on them
-    // so we can say they are subsumed by deviceStream.
-    struct ncclCudaStreamList* sl = planner->streams->next;
-    while (sl != nullptr) {
-      NCCLCHECKGOTO(ncclStrongStreamWaitStream(planner->capturingGraph, sl->stream, &comm->sharedRes->deviceStream, /*b_subsumes_a=*/true), result, resume2);
-    resume2:
-      sl = sl->next;
-    }
-    // Release device stream as acquired in ncclLaunchPrepare()
+  NCCLCHECKIGNORE(ncclStrongStreamWaitStream(planner->capturingGraph, &comm->sharedRes->deviceStream,
+                                            launchStream, /*b_subsumes_a=*/true), result);
+  for (struct ncclCudaStreamList* sl = planner->streams->next; sl != nullptr; sl = sl->next) {
+    NCCLCHECKIGNORE(ncclStrongStreamWaitStream(planner->capturingGraph, sl->stream,
+                                              &comm->sharedRes->deviceStream, /*b_subsumes_a=*/true), result);
+  }
 
-    NCCLCHECKGOTO(ncclStrongStreamRelease(planner->capturingGraph, &comm->sharedRes->deviceStream), result, resume3);
-  resume3:;
+  if (comm->context != nullptr) {
+    // Publish execution completion. HGGC does not provide a verified early
+    // launch notification for every kernel and graph path.
+    std::lock_guard<std::mutex> guard(comm->context->lock);
+    struct ncclStrongStream* order = &comm->context->launchOrder;
+    NCCLCHECKIGNORE(ncclStrongStreamWaitStream(planner->capturingGraph, order, launchStream,
+                                              /*b_subsumes_a=*/true), result);
+    NCCLCHECKIGNORE(ncclStrongStreamRelease(planner->capturingGraph, order), result);
+  }
+
+  // Preserve a launch race error even when the device stream releases cleanly.
+  NCCLCHECKIGNORE(ncclStrongStreamRelease(planner->capturingGraph, &comm->sharedRes->deviceStream), result);
   return result;
 }
 
@@ -1159,9 +1163,8 @@ static ncclResult_t uploadWork(ncclComm_t comm, struct ncclKernelPlan* plan) {
 }
 
 ncclResult_t ncclLaunchKernelBefore_NoUncapturedHggc(ncclComm_t comm, struct ncclKernelPlan* plan) {
-  // This code is called after we've checked in to the intra-process barrier
-  // but before launching the kernel. We are not allowed to call HGGC unless the
-  // kernel launch is captured.
+  // ACU range mode requires all plans in the group to be uploaded before
+  // the first launch. Only captured plans can make HGGC calls here.
   NCCLCHECK(uploadWork(comm, plan));
   return ncclSuccess;
 }
@@ -1922,14 +1925,16 @@ static ncclResult_t finishPlan(ncclComm_t comm, struct ncclKernelPlan* plan) {
 }
 
 PCCL_PARAM(SymOpAccPrecisionInc, "SYM_OP_ACC_PRECISION_INC", 0);
-ncclResult_t ncclLaunchPrepare(ncclComm_t comm) {
+PCCL_PARAM(LaunchOrderImplicit, "LAUNCH_ORDER_IMPLICIT", 0);
+
+// Build work for the entire group before establishing per-clique dependencies.
+ncclResult_t ncclLaunchPlan(ncclComm_t comm) {
   ncclResult_t result = ncclSuccess;
   struct ncclKernelPlanner* planner = &comm->planner;
   bool persistent = ncclCudaGraphValid(planner->capturingGraph);
   planner->persistent = persistent;
   planner->uploadKernelSeq = 0;
   int nPlans = 0;
-  hggcStream_t launchStream = planner->streams->stream;
   struct ncclKernelPlan* planHead = nullptr;
 
   if (planner->nTasksColl + planner->nTasksP2p != 0 ||
@@ -2058,6 +2063,43 @@ ncclResult_t ncclLaunchPrepare(ncclComm_t comm) {
   // Nothing enqueued: no kernel to launch and nothing persistent to reclaim.
   if (nPlans == 0) return ncclSuccess;
 
+  // A captured host node retains a plan pointer. Give the graph the entire
+  // list before adding any such node, including for mixed Symk/proxy groups.
+  if (persistent) {
+    // Creation transfers the list to the user object, even if moving it to the graph fails.
+    hggcUserObject_t object;
+    HGGCCHECKGOTO(hggcUserObjectCreate(&object, planHead, persistentDestructor, 1,
+                                       hggcUserObjectNoDestructorSync), result, failure);
+    comm->sharedRes->persistentRefs += nPlans;
+    comm->localPersistentRefs += nPlans;
+    hggcError_t retained = hggcGraphRetainUserObject(planner->capturingGraph.graph, object, 1,
+                                                     hggcGraphUserObjectMove);
+    if (retained != hggcSuccess) {
+      // Releasing the initial reference runs persistentDestructor. Never reclaim the list twice.
+      planner->unlaunchedPlansHead = nullptr;
+      HGGCCHECKIGNORE(hggcUserObjectRelease(object, 1));
+      HGGCCHECK(retained);
+    }
+  }
+  return ncclSuccess;
+
+failure:
+  // No host task or graph destructor owns these plans yet.
+  planner->unlaunchedPlansHead = ncclIntruQueueHead(&planner->planQueue);
+  if (persistent) {
+    for (struct ncclKernelPlan* plan = planner->unlaunchedPlansHead; plan != nullptr; plan = plan->next)
+      plan->persistent = false;
+  }
+  return result;
+}
+
+ncclResult_t ncclLaunchPrepare(ncclComm_t comm) {
+  ncclResult_t result = ncclSuccess;
+  struct ncclKernelPlanner* planner = &comm->planner;
+  struct ncclKernelPlan* planHead = planner->unlaunchedPlansHead;
+  if (planHead == nullptr) return ncclSuccess;
+  hggcStream_t launchStream = planner->streams->stream;
+
   // Semantically we want these dependencies for the kernels launched:
   //   1. Launch host task on hostStream.
   //   2. Launch kernel, depends on all of {deviceStream, hostStream, userStream[i]...}
@@ -2083,26 +2125,16 @@ ncclResult_t ncclLaunchPrepare(ncclComm_t comm) {
 
   NCCLCHECKGOTO(ncclStrongStreamWaitStream(planner->capturingGraph, launchStream, &comm->sharedRes->deviceStream), result, failure);
 
-  // A captured host node retains a plan pointer. Give the graph the entire
-  // list before adding any such node, including for mixed Symk/proxy groups.
-  if (persistent) {
-    // Creation transfers the list to the user object, even if moving it to the graph fails.
-    hggcUserObject_t object;
-    HGGCCHECKGOTO(hggcUserObjectCreate(&object, planHead, persistentDestructor, 1,
-                                       hggcUserObjectNoDestructorSync), result, failure);
-    comm->sharedRes->persistentRefs += nPlans;
-    comm->localPersistentRefs += nPlans;
-    hggcError_t retained = hggcGraphRetainUserObject(planner->capturingGraph.graph, object, 1,
-                                                     hggcGraphUserObjectMove);
-    if (retained != hggcSuccess) {
-      // Releasing the initial reference runs persistentDestructor. Never reclaim the list twice.
-      planner->unlaunchedPlansHead = nullptr;
-      HGGCCHECKIGNORE(hggcUserObjectRelease(object, 1));
-      HGGCCHECK(retained);
-    }
+  if (comm->context != nullptr) {
+    // The preceding clique has already published its completion. Protect
+    // the HGGC stream bookkeeping only while connecting the two streams.
+    std::lock_guard<std::mutex> guard(comm->context->lock);
+    struct ncclStrongStream* order = &comm->context->launchOrder;
+    NCCLCHECKGOTO(ncclStrongStreamAcquire(planner->capturingGraph, order), result, failure);
+    NCCLCHECKGOTO(ncclStrongStreamWaitStream(planner->capturingGraph, launchStream, order), result, failure);
   }
 
-  if (persistent || ncclCudaLaunchBlocking || comm->sharedRes->persistentRefs != 0) {
+  if (planner->persistent || ncclCudaLaunchBlocking || comm->sharedRes->persistentRefs != 0) {
     // We have to launch host tasks to push proxy args. We are careful to only
     // do this if necessary since host tasks impose a high performance cost in HGGC.
 
@@ -2118,15 +2150,7 @@ ncclResult_t ncclLaunchPrepare(ncclComm_t comm) {
     }
   }
 
-  return ncclSuccess;
-
 failure:
-  // No host task or graph destructor owns these plans yet.
-  planner->unlaunchedPlansHead = ncclIntruQueueHead(&planner->planQueue);
-  if (persistent) {
-    for (struct ncclKernelPlan* plan = planner->unlaunchedPlansHead; plan != nullptr; plan = plan->next)
-      plan->persistent = false;
-  }
   return result;
 }
 

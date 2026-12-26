@@ -12,6 +12,8 @@
 #include "pccl.h"
 #include "checks.h"
 
+#include <hggc.h>
+#include <mutex>
 #include <stdint.h>
 
 /* ncclCudaGraph: Wraps a hggcGraph_t so that we can support pre-graph CUDA runtimes
@@ -55,9 +57,10 @@ ncclResult_t ncclCudaGraphAddDestructor(struct ncclCudaGraph graph, hggcHostFn_t
  *   indicating the currently capturing graph (or none). This parameter must be
  *   the same for the entire sequence of {Acquire; ...; Release}.
  *
- * - An {Acquire; ...; Release} sequence must not be concurrent with any
- *   other operations against the strong stream including graph launches which
- *   reference this stream.
+ * - Ordinary strong streams require exclusive access from acquire to release.
+ *   The context's launchOrder stream protects the acquire/wait and wait/release
+ *   pairs separately. Independent captures keep their own graph tips. Concurrent
+ *   launches on the same live stream or capture are invalid even if undetected.
  */
 struct ncclStrongStream;
 
@@ -110,6 +113,7 @@ struct ncclStrongStreamGraph; // internal to ncclStrongStream
 struct ncclStrongStream {
   // Used when not graph capturing.
   hggcStream_t hggcStream;
+  void* liveAcquiredBy;
   // The event used to establish order between graphs and streams. During acquire
   // this event is waited on, during release it is recorded to.
   hggcEvent_t serialEvent;
@@ -119,5 +123,17 @@ struct ncclStrongStream {
   bool serialEventNeedsRecord;
   struct ncclStrongStreamGraph* graphHead;
 };
+
+// One ordering stream for all communicators using the same HGGC context.
+struct ncclHggcContext {
+  struct ncclHggcContext* next;
+  HGcontext hcontext;
+  int refCount;
+  std::mutex lock; // Protect HGGC graph tips and event updates, never a whole launch.
+  struct ncclStrongStream launchOrder;
+};
+
+ncclResult_t ncclHggcContextTrack(struct ncclHggcContext** context);
+ncclResult_t ncclHggcContextDrop(struct ncclHggcContext* context);
 
 #endif

@@ -496,6 +496,8 @@ static ncclResult_t commFree(ncclComm_t comm) {
 
   if (hasSharedRes) NCCLCHECK(ncclGinHostFinalize(comm));
 
+  if (comm->context) NCCLCHECK(ncclHggcContextDrop(comm->context));
+
   int sharedResRefCount = 0;
   if (comm->sharedRes) {
     sharedResRefCount = ncclAtomicRefCountDecrement(&comm->sharedRes->refCount);
@@ -729,6 +731,9 @@ static ncclResult_t commAlloc(ncclComm_t comm, ncclComm_t parentComm, int ndev, 
     comm->netPluginRetained = parentComm->netPluginRetained;
     NCCLCHECK(ncclGinInitFromParent(comm, parentComm));
   }
+
+  // A split communicator holds its own reference, even when sharing resources.
+  if (pcclParamLaunchOrderImplicit()) NCCLCHECK(ncclHggcContextTrack(&comm->context));
 
   if (comm->topParentRanks == NULL) {
     NCCLCHECK(ncclCalloc(&comm->topParentRanks, comm->nRanks));
