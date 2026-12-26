@@ -1,0 +1,21 @@
+{
+  "classification": {
+    "base_ref": "main",
+    "head_sha": "d6009db08d2b8a2c5ced0307cc5741601f655c68",
+    "input_fingerprint": "aac99d4e5f0d31b038273ad548766dcde8023420b1a98a57411e042b01c10997",
+    "omitted_patches": [],
+    "pr_number": 448,
+    "proposal": {
+      "additional_modules": [],
+      "modules": [
+        "copy-engine"
+      ],
+      "reason": "src/ce_coll.cc and src/include/symmetric.h implement the core behavior change: CE/OKI window sizing now omits reduction staging/tail/head when AR/RS are disabled, and ncclCeAvailable gates CE reduce dispatch on communicator provisioned reduction storage. src/ce_coll/ce_coll_oki.cc, src/p2p_dma.cc, and src/include/ce_coll.h update OKI epoch/gridSync and remote-fence addressing to keep CE/DMA synchronization correct across the new layouts, which is copy-engine ownership (CE/DMA transfer state, ltoki/OKI sync, and completion coordination)."
+    },
+    "run_number": 976
+  },
+  "pending_run_id": 51926163485,
+  "reviewers": {
+    "copy-engine": 341341178
+  }
+}
