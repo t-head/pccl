@@ -322,12 +322,14 @@ def sync_invitations(api, pr, record, roster):
         requested, automated, cancelled = review_request_history(history)
     rerequested = required_reviewers(fresh, roster, history) - pending - cancelled - (automated - defaults)
     if rerequested:
-        reviews = [review for review in api.pages(f"/pulls/{number}/reviews")
-                   if review["user"]["type"] == "User" and review["submitted_at"]]
+        raw_reviews = api.pages(f"/pulls/{number}/reviews")
+        retained, _, _, _ = retained_and_head_approvals(fresh, raw_reviews, history, roster_members(roster))
+        reviews = [review for review in raw_reviews
+                   if (review.get("user") or {}).get("type") == "User" and review.get("submitted_at")]
         reviewed = {review["user"]["id"] for review in reviews}
         reviewed_current = {review["user"]["id"] for review in reviews
-                            if review["commit_id"] == fresh["head"]["sha"]}
-        rerequested.intersection_update(reviewed - reviewed_current)
+                            if review.get("commit_id") == fresh["head"]["sha"]}
+        rerequested.intersection_update(reviewed - reviewed_current - retained)
     new_users = sorted((defaults - requested - pending - cancelled) | rerequested, key=api.login)
     logins = [api.login(user_id) for user_id in new_users]
     if new_users:
@@ -567,6 +569,48 @@ def latest_review_verdicts(pr, reviews):
                 review["state"] in {"APPROVED", "CHANGES_REQUESTED", "DISMISSED"}):
             decisions[user["id"]] = review
     return decisions
+
+
+def stale_dismissed_approvals(history):
+    """Return review IDs of approvals automatically dismissed by a push."""
+    stale = set()
+    for event in history:
+        if event.get("event") != "review_dismissed":
+            continue
+        dismissed = event.get("dismissed_review") or {}
+        review_id = dismissed.get("review_id")
+        commit_id = dismissed.get("dismissal_commit_id")
+        if (type(review_id) is int and review_id > 0 and
+                str(dismissed.get("state") or "").lower() == "approved" and
+                isinstance(commit_id, str) and re.fullmatch(r"[0-9a-f]{40}", commit_id)):
+            stale.add(review_id)
+    return stale
+
+
+def retained_and_head_approvals(pr, reviews, history, members):
+    """Return (retained_approvals, head_approvals, blocking_changes, prior_shas)."""
+    head_sha = pr["head"]["sha"]
+    stale_approved_ids = stale_dismissed_approvals(history)
+    verdicts = {user_id: review for user_id, review in latest_review_verdicts(pr, reviews).items()
+                if user_id in members}
+    blocking_changes = {user_id for user_id, review in verdicts.items()
+                        if review["state"] == "CHANGES_REQUESTED"}
+    retained, head = set(), set()
+    prior_commits = {}
+    for user_id, review in verdicts.items():
+        state = review["state"]
+        if state != "APPROVED" and not (state == "DISMISSED" and review["id"] in stale_approved_ids):
+            continue
+        retained.add(user_id)
+        commit_id = review.get("commit_id")
+        if commit_id == head_sha and state == "APPROVED":
+            head.add(user_id)
+        elif commit_id != head_sha and isinstance(commit_id, str) and re.fullmatch(r"[0-9a-f]{40}", commit_id):
+            key = (review.get("submitted_at") or "", review["id"])
+            if commit_id not in prior_commits or key < prior_commits[commit_id]:
+                prior_commits[commit_id] = key
+    prior_shas = [sha for sha, _ in sorted(prior_commits.items(), key=lambda item: item[1])]
+    return retained, head, blocking_changes, prior_shas
 
 
 # Actions entry points
