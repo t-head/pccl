@@ -215,15 +215,16 @@ ncclResult_t ncclCommGroupRegisterSymmetric(struct ncclAsyncJob* job_) {
   ncclResult_t ret = ncclSuccess;
 
   int savedDev;
-  bool hasSymmetricTasks = !ncclIntruQueueEmpty(&comm->devrState.regTaskQueue) ||
-                           !ncclIntruQueueEmpty(&comm->devrState.commCreateTaskQueue);
+  bool needsP2pDma = !ncclIntruQueueEmpty(&comm->devrState.commCreateTaskQueue);
   HGGCCHECK(hggcGetDevice(&savedDev));
   HGGCCHECKGOTO(hggcSetDevice(comm->hggcDev), ret, fail);
 
   while (!ncclIntruQueueEmpty(&comm->devrState.regTaskQueue)) {
     struct ncclDevrRegTask* task = ncclIntruQueueDequeue(&comm->devrState.regTaskQueue);
-    NCCLCHECKGOTO(ncclDevrWindowRegisterInGroup(comm, task->userPtr, task->userSize, task->winFlags, task->outWinDev), ret, fail);
+    needsP2pDma |= ncclDevrWinRegEnabled(task->winFlags, ncclDevrRegisterLsa);
+    ret = ncclDevrWindowRegisterInGroup(comm, task->userPtr, task->userSize, task->winFlags, task->outWinDev);
     ncclFree(task);
+    if (ret != ncclSuccess) goto fail;
   }
 
   // Lazily allocate the p2p-DMA mailbox window the first time this comm
@@ -231,21 +232,23 @@ ncclResult_t ncclCommGroupRegisterSymmetric(struct ncclAsyncJob* job_) {
   // (asyncJobLaunch), so the bootstrap exchange inside pcclP2pDmaInitOnce is
   // safe here -- it would deadlock if done later at launch time, where
   // doLaunches walks comms sequentially on a single thread.
-  if (hasSymmetricTasks && pcclP2pDmaEnabled(comm)) {
+  if (needsP2pDma && pcclP2pDmaEnabled(comm)) {
     NCCLCHECKGOTO(pcclP2pDmaInitOnce(comm), ret, fail);
   }
 
   while (!ncclIntruQueueEmpty(&comm->devrState.commCreateTaskQueue)) {
     struct ncclDevrCommCreateTask* task = ncclIntruQueueDequeue(&comm->devrState.commCreateTaskQueue);
-    NCCLCHECKGOTO(ncclDevrCommCreateInternal(comm, task->reqs, task->outDevComm, /*isInternal=*/false), ret, fail);
+    ret = ncclDevrCommCreateInternal(comm, task->reqs, task->outDevComm, /*isInternal=*/false);
     freeDevCommRequirements(task->reqs);
     ncclFree(task);
+    if (ret != ncclSuccess) goto fail;
   }
 
   while (!ncclIntruQueueEmpty(&comm->rmaCeInitTaskQueue)) {
     struct ncclRmaCeInitTask* task = ncclIntruQueueDequeue(&comm->rmaCeInitTaskQueue);
-    NCCLCHECKGOTO(ncclRmaCeInit(task->comm), ret, fail);
+    ret = ncclRmaCeInit(task->comm);
     ncclFree(task);
+    if (ret != ncclSuccess) goto fail;
   }
 
   while (!ncclIntruQueueEmpty(&comm->suspendTaskQueue)) {
@@ -407,6 +410,21 @@ static void groupCleanup(ncclComm_t* groupCommHeadPtr, struct ncclIntruQueue<str
       }
 
       if (type == ncclGroupTaskTypeSymRegister) {
+        // The failed group owns the remaining tasks. Replaying them could
+        // write stale user outputs or run CE initialization on only some ranks.
+        while (!ncclIntruQueueEmpty(&comm->devrState.regTaskQueue)) {
+          auto* task = ncclIntruQueueDequeue(&comm->devrState.regTaskQueue);
+          ncclFree(task);
+        }
+        while (!ncclIntruQueueEmpty(&comm->devrState.commCreateTaskQueue)) {
+          auto* task = ncclIntruQueueDequeue(&comm->devrState.commCreateTaskQueue);
+          freeDevCommRequirements(task->reqs);
+          ncclFree(task);
+        }
+        while (!ncclIntruQueueEmpty(&comm->rmaCeInitTaskQueue)) {
+          auto* task = ncclIntruQueueDequeue(&comm->rmaCeInitTaskQueue);
+          ncclFree(task);
+        }
         while (!ncclIntruQueueEmpty(&comm->suspendTaskQueue)) {
           struct ncclMemManagerTask* task = ncclIntruQueueDequeue(&comm->suspendTaskQueue);
           ncclFree(task);

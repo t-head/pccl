@@ -333,6 +333,9 @@ ncclResult_t ncclGinIbGdakiGetProperties(int dev, ncclNetProperties_v12_t* props
     return ncclInvalidUsage;
   }
   NCCLCHECK(ncclIbGetPhysProperties(ncclGinIbGdakiDevIndexes[dev], props));
+  // GDAKI registers DMA-BUFs directly for multi-segment GIN windows.
+  if (ncclParamDmaBufEnable() && ncclIbDmaBufSupport(ncclGinIbGdakiDevIndexes[dev]) == ncclSuccess)
+    props->ptrSupport |= NCCL_PTR_DMABUF;
   props->netDeviceType = NCCL_NET_DEVICE_GIN_GDAKI;
   props->vProps.ndevs = 1;
   props->vProps.devs[0] = dev;

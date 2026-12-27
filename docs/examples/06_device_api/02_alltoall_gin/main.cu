@@ -173,9 +173,9 @@ void* pureGinAlltoAll(int my_rank, int total_ranks, int local_device, int device
   // STEP 3: Register Memory Windows for Device-Side Access
   // ==========================================================================
 
-  // Register symmetric windows for GIN access
-  PCCLCHECK(pcclCommWindowRegister(comm, d_sendbuff, size_bytes, &send_win, PCCL_WIN_COLL_SYMMETRIC));
-  PCCLCHECK(pcclCommWindowRegister(comm, d_recvbuff, size_bytes, &recv_win, PCCL_WIN_COLL_SYMMETRIC));
+  // This kernel reaches every peer through GIN, so neither window needs peer LSA mappings.
+  PCCLCHECK(pcclCommWindowRegister(comm, d_sendbuff, size_bytes, &send_win, PCCL_WIN_GIN_ONLY));
+  PCCLCHECK(pcclCommWindowRegister(comm, d_recvbuff, size_bytes, &recv_win, PCCL_WIN_GIN_ONLY));
 
   // Initialize data: each rank sends unique values to each destination
   for (size_t i = 0; i < total_elements; i++) {

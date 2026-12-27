@@ -27,6 +27,7 @@
 #define NCCL_NET_DEVICE_GIN_PROXY                PCCL_NET_DEVICE_GIN_PROXY
 #define NCCL_NET_DEVICE_HOST                     PCCL_NET_DEVICE_HOST
 #define NCCL_WIN_STRICT_ORDERING                 PCCL_WIN_STRICT_ORDERING
+#define NCCL_WIN_GIN_ONLY                        PCCL_WIN_GIN_ONLY
 #define ncclCommProperties_t                     pcclCommProperties_t
 #define ncclCoopCta                              pcclCoopCta
 #define ncclDevComm                              pcclDevComm
