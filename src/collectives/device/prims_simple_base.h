@@ -54,6 +54,7 @@ class PrimitivesSimpleBase {
   int group;
   T* direct = NULL;
   struct ncclKernelComm* comm;
+  const uint8_t sendPaceKiB;
 
   T** dsts;
   int *realSizes;
@@ -142,7 +143,12 @@ class PrimitivesSimpleBase {
     if (Proto::Id == NCCL_PROTO_SIMPLE || Proto::Id == NCCL_PROTO_SIGNAL) {
       ReduceOrCopyMulti<UNROLL, FUNC, T, RECV+SRC, RECV*NRECV+SRC, SEND+DST, SEND*NSEND+DST>(tid, nworkers, redOp, SRC, postOp, RECV*nrecv+SRC, srcs, SEND*nsend+DST, dsts, realSize);
     } else {
-      ReduceOrCopyMultiBulk<UNROLL, FUNC, T, RECV+SRC, RECV*NRECV+SRC, SEND+DST, SEND*NSEND+DST, SRC, DST, Proto::RTMD, Proto::sendConnType, Proto::recvConnType>(tid, nworkers, redOp, SRC, postOp, RECV*nrecv+SRC, srcs, SEND*nsend+DST, dsts, realSize);
+      constexpr bool kCanPaceSend = P2P && SEND && Proto::Id == NCCL_PROTO_SIMPLE_BULK && Proto::sendConnType == CONN_ICN;
+      constexpr size_t kMinPaceSliceBytes = 64 * 1024;
+      const int paceKiB = kCanPaceSend && realSize * sizeof(T) >= kMinPaceSliceBytes ? sendPaceKiB : 0;
+      ReduceOrCopyMultiBulk<UNROLL, FUNC, T, RECV+SRC, RECV*NRECV+SRC, SEND+DST, SEND*NSEND+DST,
+        SRC, DST, Proto::RTMD, Proto::sendConnType, Proto::recvConnType>(
+        tid, nworkers, redOp, SRC, postOp, RECV*nrecv+SRC, srcs, SEND*nsend+DST, dsts, realSize, paceKiB);
     }
   }
 
@@ -336,6 +342,7 @@ class PrimitivesSimpleBase {
     // WR: fix potential double preOp for up/down tree.
     redOp(noRed ? RedOpIdentityArg<FUNC>::value() : redOpArg),
     comm(comm), tid(tid), nworkers(nworkers), stepSize(comm->buffSizes[NCCL_PROTO_SIMPLE]/NCCL_STEPS/sizeof(T)),
+    sendPaceKiB(P2P && NSEND && p2pWork ? p2pWork->sendPaceKiB : 0),
     srcs((const T**)ptrs[group].srcs), dsts((T**)ptrs[group].dsts), realSizes(ptrs[group].realSizes), group(group),
     totalSendSize(ptrs[group].totalSendSize), ncclSteps(ncclSteps) {
     nthreads = nworkers;

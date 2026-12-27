@@ -346,6 +346,8 @@ struct ncclKernelPlanner {
   bool persistent;
   bool isCeColl;
   bool isExtKernel;
+  enum class P2pGroup : uint8_t { Empty, Gather, Scatter, Paced } p2pGroup;
+  int p2pGroupRoot;
   // Sequential counter used to stamp a distinct kernelIdx per plan in uploadWork.
   // Reset to 0 at the start of each launch (ncclLaunchPrepare) and advanced once
   // per uploadWork call. A group is split into multiple plans (each plan == one
@@ -677,6 +679,10 @@ struct pcclComm {
 
   bool symmetricSupport;
   bool hostRmaSupport;
+
+  // SimpleBulk P2P send pacing
+  uint8_t p2pPaceKiB;
+  uint32_t p2pPaceMinKiB;
 
   struct ncclDevrState devrState;
   struct ncclSymkState symkState;

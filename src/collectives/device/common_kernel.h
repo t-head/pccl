@@ -1101,10 +1101,22 @@ inline __device__ void RemoteBulkStore128(void* p, Pack128& v) {
 template <typename T>
 __device__ int ptrAlign4B(T* ptr) { return (uint64_t)ptr % RMT_BULK_V4_ALIGN_4B; }
 
+__device__ __forceinline__ void pcclPaceBulkSend(int& issued, int stores, int paceKiB) {
+#if defined(__HGGC_ARCH__) && __HGGC_ARCH__ < 150
+  issued += stores; // Each warp writes 512 B per store.
+  if (paceKiB && issued >= 2 * paceKiB) {
+    __ppu_wait_remote_vstcnt(0);
+    issued = 0;
+  }
+#endif
+}
+
 template<class FUNC, typename T, int UNROLL, int MINSRCS, int MAXSRCS, int MINDSTS, int MAXDSTS,
   int SRC, int DST, int RTMD, ncclConn_t SENDCONNTYPE, ncclConn_t RECVCONNTYPE>
 __device__ __forceinline__ void ReduceCopy512BMultiBulk(int w, const int nw,
-    FUNC fn, bool preOpSrc0, bool postOp, int nsrcs, const T** s, int ndsts, T** d, const int elemOffset, const int Npack) {
+    FUNC fn, bool preOpSrc0, bool postOp, int nsrcs, const T** s, int ndsts, T** d,
+    const int elemOffset, const int Npack, int paceKiB = 0) {
+  int issued = 0;
   const int inc = nw * UNROLL * RMT_BULK_V4_ELEMS;
   int offset = w * UNROLL * RMT_BULK_V4_ELEMS;
   int nMainLoops = Npack - nw;
@@ -1206,6 +1218,7 @@ __device__ __forceinline__ void ReduceCopy512BMultiBulk(int w, const int nw,
         }
       }
 
+      pcclPaceBulkSend(issued, UNROLL, paceKiB);
       // calculate next of next round load
       for (int i=0; i<MAXSRCS; i++) srcs[i] += inc;
       for (int i=0; i<MAXDSTS; i++) dsts[i] += inc;
@@ -1260,6 +1273,7 @@ __device__ __forceinline__ void ReduceCopy512BMultiBulk(int w, const int nw,
       }
     }
 
+    pcclPaceBulkSend(issued, UNROLL, paceKiB);
     w += nw;
     if (w < Npack) {
       // calculate last round of load
@@ -1290,7 +1304,7 @@ template<int UNROLL, class FUNC, typename T, int MINSRCS, int MAXSRCS, int MINDS
   int SRC, int DST, int RTMD, ncclConn_t SENDCONNTYPE, ncclConn_t RECVCONNTYPE>
 __device__ __forceinline__ void ReduceOrCopyMultiBulk(const int tid, const int nthreads,
     FUNC fn, bool preOpSrc0, bool postOp, int nsrcs, const T** srcs, int ndsts, T** dsts,
-    int N) {
+    int N, int paceKiB = 0) {
   int Nrem = N;
   if (Nrem <= 0) return;
 
@@ -1318,7 +1332,8 @@ __device__ __forceinline__ void ReduceOrCopyMultiBulk(const int tid, const int n
 
     if (Npack>0) {
       ReduceCopy512BMultiBulk<FUNC, T, UNROLL, MINSRCS, MAXSRCS, MINDSTS, MAXDSTS,
-        SRC, DST, RTMD, SENDCONNTYPE, RECVCONNTYPE>(w, nw, fn, preOpSrc0, postOp, nsrcs, srcs, ndsts, dsts, offset, Npack);
+        SRC, DST, RTMD, SENDCONNTYPE, RECVCONNTYPE>(
+        w, nw, fn, preOpSrc0, postOp, nsrcs, srcs, ndsts, dsts, offset, Npack, paceKiB);
     }
 
     Nrem -= Nelem;

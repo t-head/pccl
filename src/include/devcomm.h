@@ -208,6 +208,7 @@ struct alignas(16) ncclDevWorkP2p {
   // Header
   struct ncclKernelComm* comm;
   uint8_t sendRegUsed:1, recvRegUsed:1, sendProtoLL:1, recvProtoLL:1, profilerEnabled:1;
+  uint8_t sendPaceKiB; // Per sending warp, 0 disables periodic waits.
 
   const void * sendbuff;
   void * recvbuff;
