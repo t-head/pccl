@@ -292,7 +292,9 @@ ncclResult_t ncclIbInitDevices(ncclDebugLogger_t logFunction, ncclProfilerCallba
     char* ncclIbBondIfName = NULL;
     {
       ncclNIbDevs = 0;
-      if (ncclFindInterfaces(ncclIbIfName, &ncclIbIfAddr, MAX_IF_NAME_SIZE, 1) != 1) {
+      int nIfs = 0;
+      NCCLCHECKGOTO(ncclFindInterfaces(ncclIbIfName, &ncclIbIfAddr, MAX_IF_NAME_SIZE, 1, &nIfs), res, exit);
+      if (nIfs != 1) {
         ERROR("NET/IB : No IP interface found.");
         res = ncclInternalError;
         goto exit;

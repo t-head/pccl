@@ -56,12 +56,13 @@ ncclResult_t ncclNetSocketInit(void** ctx, uint64_t /*commId*/, ncclNetCommConfi
     if (ncclNetIfs == -1) {
       char names[MAX_IF_NAME_SIZE*MAX_IFS];
       union ncclSocketAddress addrs[MAX_IFS];
-      ncclNetIfs = ncclFindInterfaces(names, addrs, MAX_IF_NAME_SIZE, MAX_IFS);
-      if (ncclNetIfs <= 0) {
-        ncclNetIfs = -1;
+      int nIfs = 0;
+      ncclResult_t ret = ncclFindInterfaces(names, addrs, MAX_IF_NAME_SIZE, MAX_IFS, &nIfs);
+      if (ret != ncclSuccess || nIfs <= 0) {
         ERROR("NET/Socket : no interface found");
-        return ncclInternalError;
+        return (ret != ncclSuccess) ? ret : ncclInternalError;
       } else {
+        ncclNetIfs = nIfs;
         #define MAX_LINE_LEN (2047)
         char line[MAX_LINE_LEN+1];
         char addrline[SOCKET_NAME_MAXLEN+1];
