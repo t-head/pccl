@@ -1,0 +1,32 @@
+{
+  "classification": {
+    "base_ref": "main",
+    "head_sha": "7f7894f829f173870090f1f6ca49268cf854ec61",
+    "input_fingerprint": "e8f8abef4f44efabe71ce6ba94e5f7b5fad5e0ca8afd1127a6b468fd6494e9d4",
+    "omitted_patches": [
+      {
+        "filename": ".github/xtest/test_lists/postsil_unit_test_810e.json",
+        "reason": "GitHub API did not provide a patch"
+      },
+      {
+        "filename": ".github/xtest/test_lists/postsil_unit_test_shm.json",
+        "reason": "GitHub API did not provide a patch"
+      }
+    ],
+    "pr_number": 450,
+    "proposal": {
+      "additional_modules": [],
+      "modules": [
+        "ci",
+        "build"
+      ],
+      "reason": "- ci: `.github/workflows/build-artifactory-ppu.yml`, `.github/workflows/pccl-daily-full.yml`, and `.github/xtest/test_lists/*.json` add new fulltest suite selection/scopes (RMA + GIN P2P), restore cross-rack/daily grouping behavior, and update case generation/coverage manifests, which is core CI test-matrix orchestration.\n- build: `.github/workflows/scripts/pccl_for_test_hggcrt13_ubuntu24_build.sh` plus `.github/xtest/for_test_bundle.py` change for-test bundle packaging/contract (new GIN executables and required `configure_eic_ipv6.sh`), an independent artifact-content/packaging change that needs build-system review."
+    },
+    "run_number": 981
+  },
+  "pending_run_id": 52068276162,
+  "reviewers": {
+    "build": 333277982,
+    "ci": 359605308
+  }
+}
