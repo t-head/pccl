@@ -109,6 +109,7 @@ class PerformanceReportTests(unittest.TestCase):
             "symetric_perf": ("symetric 性能", "SymetricDataCollector"),
             "device_api_perf": ("device-api 性能", "OpDataCollector"),
             "local_register_perf": ("local-register 性能", "Op/SymetricDataCollector"),
+            "rma_perf": ("RMA 性能", "OpDataCollector"),
         }
         self.assertEqual({entry[0]: entry[1:] for entry in performance_report.PERF_SUITE_REGISTRY},
                          expected)
@@ -122,6 +123,61 @@ class PerformanceReportTests(unittest.TestCase):
                 self.assertEqual(parsed["data_status"], "VALID")
                 self.assertEqual(len(parsed["rows"]), 64)
 
+    def test_gin_native_tables_stay_out_of_the_nccl_metric_workbook(self):
+        case = make_case("test_gin_p2p_perf_get_bw", "gin_p2p_perf_890P_multi_nodes2_suite")
+        self.assertIsNone(performance_report._category(case))
+
+    def test_rma_report_accepts_single_layout_without_relaxing_other_suites(self):
+        case = make_case("test_rma_D01_g2_alltoall_perf", "rma_perf_shm_single_node_suite",
+                         check="performance")
+        case["category"] = "RMA 性能"
+        log_path = self.root / "rma-single-layout.log"
+        log_path.write_text(HEADER + "\n64 8 float null -1 31.33 1.25 0.75 0\n" + "# Out of bounds values : 0 OK\n")
+        parsed = performance_report._parse_case(case, log_path, [])
+        self.assertEqual(parsed["data_status"], "VALID")
+        self.assertEqual(len(parsed["rows"]), 1)
+        self.assertEqual(parsed["rows"][0]["placement"], "out-of-place")
+        case["suite"] = "op_perf_shm_single_node_suite"
+        with self.assertRaisesRegex(ValueError, "Missing performance table"):
+            performance_report._parse_case(case, log_path, [])
+
+    def test_rma_size_list_completeness_checks_only_emitted_layouts(self):
+        case = make_case("test_rma_D01_g2_alltoall_perf", "rma_perf_shm_single_node_suite",
+                         check="performance")
+        case["category"] = "RMA 性能"
+        case["cmd"] = "alltoall_perf --sizelist 64,4K,1M"
+        expected = performance_report.expected_sizes(case["cmd"])
+        self.assertEqual(expected, [64, 4096, 1048576])
+        log_path = self.root / "rma-size-list.log"
+        log_path.write_text(HEADER + "64 8 float null -1 31.33 1.25 0.75 0\n"
+                            + "# Out of bounds values : 0 OK\n")
+        parsed = performance_report._parse_case(case, log_path, expected)
+        self.assertEqual(parsed["data_status"], "PARTIAL")
+        self.assertEqual(parsed["missing_out_of_place"], 2)
+        self.assertEqual(sum(row["metric_status"] == "MISSING_LOG_ROW" for row in parsed["rows"]), 2)
+        self.assertFalse(any(row["placement"] == "in-place" for row in parsed["rows"]))
+        log_path.write_text(HEADER + "\n".join([
+            "64 8 float null -1 31.33 1.25 0.75 0",
+            "4096 512 float null -1 29.54 1.25 0.75 0",
+            "1048576 131072 float null -1 30.27 1.25 0.75 0",
+        ]) + "\n# Out of bounds values : 0 OK\n")
+        parsed = performance_report._parse_case(case, log_path, expected)
+        self.assertEqual(parsed["data_status"], "VALID")
+        self.assertEqual(parsed["missing_out_of_place"], 0)
+        self.assertEqual(len(parsed["rows"]), 3)
+
+        log_path.write_text(HEADER + "\n".join([
+            "64 8 float null -1 31.33 1.25 0.75 0",
+            "4096 512 float null -1 29.54 1.25 0.75 0",
+            "1048576 131072 float null -1 30.27 1.25 0.75 0",
+            "64 8 float null -1 31.33 1.25 0.75 0",
+            "4096 512 float null -1 29.54 1.25 0.75 0",
+            "1048576 131072 float null -1 30.27 1.25 0.75 0",
+        ]) + "\n# Out of bounds values : 0 OK\n")
+        parsed = performance_report._parse_case(case, log_path, expected)
+        self.assertEqual(parsed["data_status"], "VALID")
+        self.assertEqual(len(parsed["rows"]), 6)
+
     def test_unregistered_perf_suite_does_not_fall_through_to_the_table_parser(self):
         with self.assertRaisesRegex(ValueError, "No performance parser registered"):
             performance_report._category({"suite": "unknown_perf_shm_single_node_suite",
@@ -133,6 +189,12 @@ class PerformanceReportTests(unittest.TestCase):
         case["cmd"] = "mpirun -np 32 -npernode 16 alltoall_perf -t 1 -g 1"
         self.assertEqual(performance_report._ranks(case), 32)
         case["cmd"] = "alltoall_perf -t 8 -g 1"
+        self.assertEqual(performance_report._ranks(case), 8)
+        case["cmd"] = "alltoall_perf -t 1 -g 8"
+        self.assertEqual(performance_report._ranks(case), 8)
+        case["cmd"] = "alltoall_perf -t 2 -g 2"
+        self.assertEqual(performance_report._ranks(case), 4)
+        case["cmd"] = "mpirun -np 8 alltoall_perf -t 1 -g 8"
         self.assertEqual(performance_report._ranks(case), 8)
         case["cmd"] = "alltoall_perf --num_gpus=16"
         self.assertEqual(performance_report._ranks(case), 16)
@@ -425,6 +487,14 @@ class PerformanceReportTests(unittest.TestCase):
         self.assertEqual(sizes[:4], [8, 16, 32, 64])
         self.assertEqual(sizes[-1], 16 * 1024 ** 3)
         self.assertEqual(performance_report.expected_sizes("true"), [])
+        self.assertEqual(performance_report.expected_sizes(
+            "sendrecv_perf --sizelist 64,4K,1M,32M,256M"),
+            [64, 4096, 1048576, 33554432, 268435456])
+        self.assertEqual(performance_report.expected_sizes(
+            "sendrecv_perf --sizelist=64,4K"), [64, 4096])
+        self.assertEqual(performance_report.expected_sizes(
+            "mpirun -np 3 all_gather_perf -d float --sizelist 64,4K,1M"),
+            [60, 4092, 1048572])
 
     def test_report_preserves_duplicates_unsupported_rows_and_interleaved_logs(self):
         zero = "0 0 half null -1 7.88 0.00 0.00 0 7.58 0.00 0.00 0\n"

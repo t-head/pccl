@@ -1,13 +1,13 @@
 {
-  "case_count": 1300,
-  "case_rows_sha256": "b62cf53a767fdb7cf0239b17e2247bb5d5f35210cbbd0e9c88e28866555af3ad",
+  "case_count": 583,
+  "case_rows_sha256": "c93817867b0f3dad80a639177e2038aa78ca40bda1efb333aa26498849d27c19",
   "exclusions": [
     {
       "case_count": 35,
       "reason": "Public build lacks alltoallvTest"
     },
     {
-      "case_count": 308,
+      "case_count": 84,
       "reason": "Public build lacks p2pBandwidthLatencyTest"
     },
     {
@@ -17,10 +17,10 @@
   ],
   "families": [
     {
-      "case_count": 1297,
-      "definition_sha256": "304bae9e19add6dc68e97c8ca469daab569da640f17dbc5d9fba6016c556a430",
+      "case_count": 580,
+      "definition_sha256": "070c003b041ca9247e774d504e3294aa3e7640fe7308b29a0c32b1024e1f7dab",
       "family": "postsil_unit_test_810e",
-      "source_rows_sha256": "2a93c7aedc8d0fea18f78c9185b8232776d89a9fa3b9b71abefd05fdd2fd0c96"
+      "source_rows_sha256": "6e35d6117e1d81878f8929cb1ce048bb158bba5a4acbf22e5c3367e636a1c7f0"
     },
     {
       "case_count": 3,
@@ -37,7 +37,7 @@
   ],
   "schema_version": 1,
   "selection": "dedicated-810e-native-unit",
-  "source_revision": "21acb78cd9086e42d9cd1f78a8dc0205ee4823af",
+  "source_revision": "1a6706a9d9f17f6aa1458dce51ce5291bc4dd93f",
   "suite_count": 2,
   "suites_sha256": "4956cb2b98d26dbbb105080db502392cb3e4242b084714d140034f6e98ab5778"
 }

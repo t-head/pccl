@@ -1,0 +1,383 @@
+{
+  "schema_version": 2,
+  "family": "rma_perf_shm",
+  "defaults": {
+    "check": "performance",
+    "case_name": "source_case"
+  },
+  "axes": {},
+  "layouts": {
+    "source": [
+      {
+        "name": "source",
+        "values": {}
+      }
+    ]
+  },
+  "bindings": {
+    "1": {
+      "plan": "pccl_shm_rma_perf_plan_single",
+      "suite": "rma_perf_shm_single_node_suite"
+    }
+  },
+  "groups": [],
+  "explicit_cases": [
+    {
+      "name": "test_rma_D01_g2_sendrecv_perf",
+      "check": "performance",
+      "cmd": "sendrecv_perf -H 1 -R 2 -t 1 -g 2 -k 1 -c 1 -d float -n 20 -w 5 -m 1 -N 1 -z 0 -p 0 --init_blocking 1 --sizelist 64,4K,1M,32M,256M -G 0 --elapsed_type 0",
+      "nodes": 1
+    },
+    {
+      "name": "test_rma_D01_g8_sendrecv_perf",
+      "check": "performance",
+      "cmd": "sendrecv_perf -H 1 -R 2 -t 1 -g 8 -k 1 -c 1 -d float -n 20 -w 5 -m 1 -N 1 -z 0 -p 0 --init_blocking 1 --sizelist 64,4K,1M,32M,256M -G 0 --elapsed_type 0",
+      "nodes": 1
+    },
+    {
+      "name": "test_rma_D01_g2_alltoall_perf",
+      "check": "performance",
+      "cmd": "alltoall_perf -H 1 -R 2 -t 1 -g 2 -k 1 -c 1 -d float -n 20 -w 5 -m 1 -N 1 -z 0 -p 0 --init_blocking 1 --sizelist 64,4K,1M,32M,256M -G 0 --elapsed_type 0",
+      "nodes": 1
+    },
+    {
+      "name": "test_rma_D01_g8_alltoall_perf",
+      "check": "performance",
+      "cmd": "alltoall_perf -H 1 -R 2 -t 1 -g 8 -k 1 -c 1 -d float -n 20 -w 5 -m 1 -N 1 -z 0 -p 0 --init_blocking 1 --sizelist 64,4K,1M,32M,256M -G 0 --elapsed_type 0",
+      "nodes": 1
+    },
+    {
+      "name": "test_rma_D01_g2_all_gather_perf",
+      "check": "performance",
+      "cmd": "all_gather_perf -H 1 -R 2 -t 1 -g 2 -k 2 -c 1 -d float -n 20 -w 5 -m 1 -N 1 -z 0 -p 0 --init_blocking 1 --sizelist 64,4K,1M,32M,256M -G 0 --elapsed_type 0",
+      "nodes": 1
+    },
+    {
+      "name": "test_rma_D01_g8_all_gather_perf",
+      "check": "performance",
+      "cmd": "all_gather_perf -H 1 -R 2 -t 1 -g 8 -k 2 -c 1 -d float -n 20 -w 5 -m 1 -N 1 -z 0 -p 0 --init_blocking 1 --sizelist 64,4K,1M,32M,256M -G 0 --elapsed_type 0",
+      "nodes": 1
+    },
+    {
+      "name": "test_rma_D01_g2_broadcast_perf",
+      "check": "performance",
+      "cmd": "broadcast_perf -H 1 -R 2 -t 1 -g 2 -k 2 -c 1 -d float -n 20 -w 5 -m 1 -N 1 -z 0 -p 0 --init_blocking 1 --sizelist 64,4K,1M,32M,256M -G 0 --elapsed_type 0",
+      "nodes": 1
+    },
+    {
+      "name": "test_rma_D01_g8_broadcast_perf",
+      "check": "performance",
+      "cmd": "broadcast_perf -H 1 -R 2 -t 1 -g 8 -k 2 -c 1 -d float -n 20 -w 5 -m 1 -N 1 -z 0 -p 0 --init_blocking 1 --sizelist 64,4K,1M,32M,256M -G 0 --elapsed_type 0",
+      "nodes": 1
+    },
+    {
+      "name": "test_rma_D01_g2_gather_perf",
+      "check": "performance",
+      "cmd": "gather_perf -H 1 -R 2 -t 1 -g 2 -k 2 -c 1 -d float -n 20 -w 5 -m 1 -N 1 -z 0 -p 0 --init_blocking 1 --sizelist 64,4K,1M,32M,256M -G 0 --elapsed_type 0",
+      "nodes": 1
+    },
+    {
+      "name": "test_rma_D01_g8_gather_perf",
+      "check": "performance",
+      "cmd": "gather_perf -H 1 -R 2 -t 1 -g 8 -k 2 -c 1 -d float -n 20 -w 5 -m 1 -N 1 -z 0 -p 0 --init_blocking 1 --sizelist 64,4K,1M,32M,256M -G 0 --elapsed_type 0",
+      "nodes": 1
+    },
+    {
+      "name": "test_rma_D01_g2_scatter_perf",
+      "check": "performance",
+      "cmd": "scatter_perf -H 1 -R 2 -t 1 -g 2 -k 2 -c 1 -d float -n 20 -w 5 -m 1 -N 1 -z 0 -p 0 --init_blocking 1 --sizelist 64,4K,1M,32M,256M -G 0 --elapsed_type 0",
+      "nodes": 1
+    },
+    {
+      "name": "test_rma_D01_g8_scatter_perf",
+      "check": "performance",
+      "cmd": "scatter_perf -H 1 -R 2 -t 1 -g 8 -k 2 -c 1 -d float -n 20 -w 5 -m 1 -N 1 -z 0 -p 0 --init_blocking 1 --sizelist 64,4K,1M,32M,256M -G 0 --elapsed_type 0",
+      "nodes": 1
+    },
+    {
+      "name": "test_rma_D02_np8_sendrecv_perf",
+      "check": "performance",
+      "cmd": "mpirun --allow-run-as-root --host localhost:8 --bind-to none -np 8 -x PATH -x LD_LIBRARY_PATH sendrecv_perf -H 1 -R 2 -t 1 -g 1 -k 1 -c 1 -d float -n 20 -w 5 -m 1 -N 1 -z 0 -p 0 --init_blocking 1 --sizelist 64,4K,1M,32M,256M -G 0 --elapsed_type 0",
+      "nodes": 1
+    },
+    {
+      "name": "test_rma_D02_np8_alltoall_perf",
+      "check": "performance",
+      "cmd": "mpirun --allow-run-as-root --host localhost:8 --bind-to none -np 8 -x PATH -x LD_LIBRARY_PATH alltoall_perf -H 1 -R 2 -t 1 -g 1 -k 1 -c 1 -d float -n 20 -w 5 -m 1 -N 1 -z 0 -p 0 --init_blocking 1 --sizelist 64,4K,1M,32M,256M -G 0 --elapsed_type 0",
+      "nodes": 1
+    },
+    {
+      "name": "test_rma_D02_np8_all_gather_perf",
+      "check": "performance",
+      "cmd": "mpirun --allow-run-as-root --host localhost:8 --bind-to none -np 8 -x PATH -x LD_LIBRARY_PATH all_gather_perf -H 1 -R 2 -t 1 -g 1 -k 2 -c 1 -d float -n 20 -w 5 -m 1 -N 1 -z 0 -p 0 --init_blocking 1 --sizelist 64,4K,1M,32M,256M -G 0 --elapsed_type 0",
+      "nodes": 1
+    },
+    {
+      "name": "test_rma_D02_np8_broadcast_perf",
+      "check": "performance",
+      "cmd": "mpirun --allow-run-as-root --host localhost:8 --bind-to none -np 8 -x PATH -x LD_LIBRARY_PATH broadcast_perf -H 1 -R 2 -t 1 -g 1 -k 2 -c 1 -d float -n 20 -w 5 -m 1 -N 1 -z 0 -p 0 --init_blocking 1 --sizelist 64,4K,1M,32M,256M -G 0 --elapsed_type 0",
+      "nodes": 1
+    },
+    {
+      "name": "test_rma_D02_np8_gather_perf",
+      "check": "performance",
+      "cmd": "mpirun --allow-run-as-root --host localhost:8 --bind-to none -np 8 -x PATH -x LD_LIBRARY_PATH gather_perf -H 1 -R 2 -t 1 -g 1 -k 2 -c 1 -d float -n 20 -w 5 -m 1 -N 1 -z 0 -p 0 --init_blocking 1 --sizelist 64,4K,1M,32M,256M -G 0 --elapsed_type 0",
+      "nodes": 1
+    },
+    {
+      "name": "test_rma_D02_np8_scatter_perf",
+      "check": "performance",
+      "cmd": "mpirun --allow-run-as-root --host localhost:8 --bind-to none -np 8 -x PATH -x LD_LIBRARY_PATH scatter_perf -H 1 -R 2 -t 1 -g 1 -k 2 -c 1 -d float -n 20 -w 5 -m 1 -N 1 -z 0 -p 0 --init_blocking 1 --sizelist 64,4K,1M,32M,256M -G 0 --elapsed_type 0",
+      "nodes": 1
+    },
+    {
+      "name": "test_rma_D03_single8_sendrecv_perf",
+      "check": "performance",
+      "cmd": "sendrecv_perf -H 1 -R 2 -t 1 -g 8 -k 1 -c 1 -d float -n 20 -w 5 -m 1 -N 1 -z 0 -p 0 --init_blocking 1 --sizelist 64,4K,1M,32M,256M -G 5 --elapsed_type 1",
+      "nodes": 1
+    },
+    {
+      "name": "test_rma_D03_mpi8_sendrecv_perf",
+      "check": "performance",
+      "cmd": "mpirun --allow-run-as-root --host localhost:8 --bind-to none -np 8 -x PATH -x LD_LIBRARY_PATH sendrecv_perf -H 1 -R 2 -t 1 -g 1 -k 1 -c 1 -d float -n 20 -w 5 -m 1 -N 1 -z 0 -p 0 --init_blocking 1 --sizelist 64,4K,1M,32M,256M -G 5 --elapsed_type 1",
+      "nodes": 1
+    },
+    {
+      "name": "test_rma_D03_single8_alltoall_perf",
+      "check": "performance",
+      "cmd": "alltoall_perf -H 1 -R 2 -t 1 -g 8 -k 1 -c 1 -d float -n 20 -w 5 -m 1 -N 1 -z 0 -p 0 --init_blocking 1 --sizelist 64,4K,1M,32M,256M -G 5 --elapsed_type 1",
+      "nodes": 1
+    },
+    {
+      "name": "test_rma_D03_mpi8_alltoall_perf",
+      "check": "performance",
+      "cmd": "mpirun --allow-run-as-root --host localhost:8 --bind-to none -np 8 -x PATH -x LD_LIBRARY_PATH alltoall_perf -H 1 -R 2 -t 1 -g 1 -k 1 -c 1 -d float -n 20 -w 5 -m 1 -N 1 -z 0 -p 0 --init_blocking 1 --sizelist 64,4K,1M,32M,256M -G 5 --elapsed_type 1",
+      "nodes": 1
+    },
+    {
+      "name": "test_rma_D03_single8_all_gather_perf",
+      "check": "performance",
+      "cmd": "all_gather_perf -H 1 -R 2 -t 1 -g 8 -k 2 -c 1 -d float -n 20 -w 5 -m 1 -N 1 -z 0 -p 0 --init_blocking 1 --sizelist 64,4K,1M,32M,256M -G 5 --elapsed_type 1",
+      "nodes": 1
+    },
+    {
+      "name": "test_rma_D03_mpi8_all_gather_perf",
+      "check": "performance",
+      "cmd": "mpirun --allow-run-as-root --host localhost:8 --bind-to none -np 8 -x PATH -x LD_LIBRARY_PATH all_gather_perf -H 1 -R 2 -t 1 -g 1 -k 2 -c 1 -d float -n 20 -w 5 -m 1 -N 1 -z 0 -p 0 --init_blocking 1 --sizelist 64,4K,1M,32M,256M -G 5 --elapsed_type 1",
+      "nodes": 1
+    },
+    {
+      "name": "test_rma_D03_single8_broadcast_perf",
+      "check": "performance",
+      "cmd": "broadcast_perf -H 1 -R 2 -t 1 -g 8 -k 2 -c 1 -d float -n 20 -w 5 -m 1 -N 1 -z 0 -p 0 --init_blocking 1 --sizelist 64,4K,1M,32M,256M -G 5 --elapsed_type 1",
+      "nodes": 1
+    },
+    {
+      "name": "test_rma_D03_mpi8_broadcast_perf",
+      "check": "performance",
+      "cmd": "mpirun --allow-run-as-root --host localhost:8 --bind-to none -np 8 -x PATH -x LD_LIBRARY_PATH broadcast_perf -H 1 -R 2 -t 1 -g 1 -k 2 -c 1 -d float -n 20 -w 5 -m 1 -N 1 -z 0 -p 0 --init_blocking 1 --sizelist 64,4K,1M,32M,256M -G 5 --elapsed_type 1",
+      "nodes": 1
+    },
+    {
+      "name": "test_rma_D03_single8_gather_perf",
+      "check": "performance",
+      "cmd": "gather_perf -H 1 -R 2 -t 1 -g 8 -k 2 -c 1 -d float -n 20 -w 5 -m 1 -N 1 -z 0 -p 0 --init_blocking 1 --sizelist 64,4K,1M,32M,256M -G 5 --elapsed_type 1",
+      "nodes": 1
+    },
+    {
+      "name": "test_rma_D03_mpi8_gather_perf",
+      "check": "performance",
+      "cmd": "mpirun --allow-run-as-root --host localhost:8 --bind-to none -np 8 -x PATH -x LD_LIBRARY_PATH gather_perf -H 1 -R 2 -t 1 -g 1 -k 2 -c 1 -d float -n 20 -w 5 -m 1 -N 1 -z 0 -p 0 --init_blocking 1 --sizelist 64,4K,1M,32M,256M -G 5 --elapsed_type 1",
+      "nodes": 1
+    },
+    {
+      "name": "test_rma_D03_single8_scatter_perf",
+      "check": "performance",
+      "cmd": "scatter_perf -H 1 -R 2 -t 1 -g 8 -k 2 -c 1 -d float -n 20 -w 5 -m 1 -N 1 -z 0 -p 0 --init_blocking 1 --sizelist 64,4K,1M,32M,256M -G 5 --elapsed_type 1",
+      "nodes": 1
+    },
+    {
+      "name": "test_rma_D03_mpi8_scatter_perf",
+      "check": "performance",
+      "cmd": "mpirun --allow-run-as-root --host localhost:8 --bind-to none -np 8 -x PATH -x LD_LIBRARY_PATH scatter_perf -H 1 -R 2 -t 1 -g 1 -k 2 -c 1 -d float -n 20 -w 5 -m 1 -N 1 -z 0 -p 0 --init_blocking 1 --sizelist 64,4K,1M,32M,256M -G 5 --elapsed_type 1",
+      "nodes": 1
+    },
+    {
+      "name": "test_rma_D04_t2g2eager_alltoall_perf",
+      "check": "performance",
+      "cmd": "alltoall_perf -H 1 -R 2 -t 2 -g 2 -k 1 -c 1 -d float -n 20 -w 5 -m 1 -N 1 -z 0 -p 0 --init_blocking 1 --sizelist 64,4K,1M,32M -G 0 --elapsed_type 0",
+      "nodes": 1
+    },
+    {
+      "name": "test_rma_D04_t2g2graph_alltoall_perf",
+      "check": "performance",
+      "cmd": "alltoall_perf -H 1 -R 2 -t 2 -g 2 -k 1 -c 1 -d float -n 20 -w 5 -m 1 -N 1 -z 0 -p 0 --init_blocking 1 --sizelist 64,4K,1M,32M -G 5 --elapsed_type 0",
+      "nodes": 1
+    },
+    {
+      "name": "test_rma_D04_t2g2eager_all_gather_perf",
+      "check": "performance",
+      "cmd": "all_gather_perf -H 1 -R 2 -t 2 -g 2 -k 2 -c 1 -d float -n 20 -w 5 -m 1 -N 1 -z 0 -p 0 --init_blocking 1 --sizelist 64,4K,1M,32M -G 0 --elapsed_type 0",
+      "nodes": 1
+    },
+    {
+      "name": "test_rma_D04_t2g2graph_all_gather_perf",
+      "check": "performance",
+      "cmd": "all_gather_perf -H 1 -R 2 -t 2 -g 2 -k 2 -c 1 -d float -n 20 -w 5 -m 1 -N 1 -z 0 -p 0 --init_blocking 1 --sizelist 64,4K,1M,32M -G 5 --elapsed_type 0",
+      "nodes": 1
+    },
+    {
+      "name": "test_rma_D05_np3eager_all_gather_perf",
+      "check": "performance",
+      "cmd": "mpirun --allow-run-as-root --host localhost:3 --bind-to none -np 3 -x PATH -x LD_LIBRARY_PATH all_gather_perf -H 1 -R 2 -t 1 -g 1 -k 2 -c 1 -d float -n 20 -w 5 -m 1 -N 1 -z 0 -p 0 --init_blocking 1 --sizelist 64,4K,1M -G 0 --elapsed_type 0",
+      "nodes": 1
+    },
+    {
+      "name": "test_rma_D05_np3graph_all_gather_perf",
+      "check": "performance",
+      "cmd": "mpirun --allow-run-as-root --host localhost:3 --bind-to none -np 3 -x PATH -x LD_LIBRARY_PATH all_gather_perf -H 1 -R 2 -t 1 -g 1 -k 2 -c 1 -d float -n 20 -w 5 -m 1 -N 1 -z 0 -p 0 --init_blocking 1 --sizelist 64,4K,1M -G 3 --elapsed_type 0",
+      "nodes": 1
+    },
+    {
+      "name": "test_rma_D06_np8_broadcast_perf",
+      "check": "performance",
+      "cmd": "mpirun --allow-run-as-root --host localhost:8 --bind-to none -np 8 -x PATH -x LD_LIBRARY_PATH broadcast_perf -H 1 -R 2 -t 1 -g 1 -k 2 -r -1 -c 1 -d float -n 20 -w 5 -m 1 -N 1 -z 0 -p 0 --init_blocking 1 --sizelist 64,1M,32M -G 3 --elapsed_type 0",
+      "nodes": 1
+    },
+    {
+      "name": "test_rma_D06_np8_gather_perf",
+      "check": "performance",
+      "cmd": "mpirun --allow-run-as-root --host localhost:8 --bind-to none -np 8 -x PATH -x LD_LIBRARY_PATH gather_perf -H 1 -R 2 -t 1 -g 1 -k 2 -r -1 -c 1 -d float -n 20 -w 5 -m 1 -N 1 -z 0 -p 0 --init_blocking 1 --sizelist 64,1M,32M -G 3 --elapsed_type 0",
+      "nodes": 1
+    },
+    {
+      "name": "test_rma_D06_np8_scatter_perf",
+      "check": "performance",
+      "cmd": "mpirun --allow-run-as-root --host localhost:8 --bind-to none -np 8 -x PATH -x LD_LIBRARY_PATH scatter_perf -H 1 -R 2 -t 1 -g 1 -k 2 -r -1 -c 1 -d float -n 20 -w 5 -m 1 -N 1 -z 0 -p 0 --init_blocking 1 --sizelist 64,1M,32M -G 3 --elapsed_type 0",
+      "nodes": 1
+    },
+    {
+      "name": "test_rma_D07_np4_alltoall_perf",
+      "check": "performance",
+      "cmd": "mpirun --allow-run-as-root --host localhost:4 --bind-to none -np 4 -x PATH -x LD_LIBRARY_PATH alltoall_perf -H 1 -R 2 -t 1 -g 1 -k 1 -c 1 -d all -n 20 -w 5 -m 1 -N 1 -z 0 -p 0 --init_blocking 1 --sizelist 64,4K,1M -G 3 --elapsed_type 0",
+      "nodes": 1
+    },
+    {
+      "name": "test_rma_D08_g2_sendrecv_perf",
+      "check": "performance",
+      "cmd": "sendrecv_perf -H 1 -R 2 -t 1 -g 2 -k 1 -c 1 -d float -n 2 -w 1 -m 1 -N 1 -z 0 -p 0 --init_blocking 1 --sizelist 1073741808,1073741824,1073741840 -G 5 --elapsed_type 1",
+      "nodes": 1
+    },
+    {
+      "name": "test_rma_D08_np2_sendrecv_perf",
+      "check": "performance",
+      "cmd": "mpirun --allow-run-as-root --host localhost:2 --bind-to none -np 2 -x PATH -x LD_LIBRARY_PATH sendrecv_perf -H 1 -R 2 -t 1 -g 1 -k 1 -c 1 -d float -n 2 -w 1 -m 1 -N 1 -z 0 -p 0 --init_blocking 1 --sizelist 1073741808,1073741824,1073741840 -G 5 --elapsed_type 1",
+      "nodes": 1
+    },
+    {
+      "name": "test_rma_D08_g2_alltoall_perf",
+      "check": "performance",
+      "cmd": "alltoall_perf -H 1 -R 2 -t 1 -g 2 -k 1 -c 1 -d float -n 2 -w 1 -m 1 -N 1 -z 0 -p 0 --init_blocking 1 --sizelist 2147483616,2147483648,2147483680 -G 5 --elapsed_type 1",
+      "nodes": 1
+    },
+    {
+      "name": "test_rma_D08_np2_alltoall_perf",
+      "check": "performance",
+      "cmd": "mpirun --allow-run-as-root --host localhost:2 --bind-to none -np 2 -x PATH -x LD_LIBRARY_PATH alltoall_perf -H 1 -R 2 -t 1 -g 1 -k 1 -c 1 -d float -n 2 -w 1 -m 1 -N 1 -z 0 -p 0 --init_blocking 1 --sizelist 2147483616,2147483648,2147483680 -G 5 --elapsed_type 1",
+      "nodes": 1
+    },
+    {
+      "name": "test_rma_D09_np3eager_all_gather_perf",
+      "check": "performance",
+      "cmd": "mpirun --allow-run-as-root --host localhost:3 --bind-to none -np 3 -x PATH -x LD_LIBRARY_PATH all_gather_perf -H 1 -R 2 -t 1 -g 1 -k 2 -w 0 -s 1 -n 5 -c 1 -d float -m 1 -N 1 -z 0 -p 0 --init_blocking 1 --sizelist 96,4K,1M -G 0 --elapsed_type 0",
+      "nodes": 1
+    },
+    {
+      "name": "test_rma_D09_np3graph_all_gather_perf",
+      "check": "performance",
+      "cmd": "mpirun --allow-run-as-root --host localhost:3 --bind-to none -np 3 -x PATH -x LD_LIBRARY_PATH all_gather_perf -H 1 -R 2 -t 1 -g 1 -k 2 -w 0 -s 1 -n 5 -c 1 -d float -m 1 -N 1 -z 0 -p 0 --init_blocking 1 --sizelist 96,4K,1M -G 3 --elapsed_type 0",
+      "nodes": 1
+    },
+    {
+      "name": "test_rma_D09_np3eager_gather_perf",
+      "check": "performance",
+      "cmd": "mpirun --allow-run-as-root --host localhost:3 --bind-to none -np 3 -x PATH -x LD_LIBRARY_PATH gather_perf -H 1 -R 2 -t 1 -g 1 -k 2 -w 0 -s 1 -n 5 -c 1 -d float -m 1 -N 1 -z 0 -p 0 --init_blocking 1 --sizelist 96,4K,1M -G 0 --elapsed_type 0",
+      "nodes": 1
+    },
+    {
+      "name": "test_rma_D09_np3graph_gather_perf",
+      "check": "performance",
+      "cmd": "mpirun --allow-run-as-root --host localhost:3 --bind-to none -np 3 -x PATH -x LD_LIBRARY_PATH gather_perf -H 1 -R 2 -t 1 -g 1 -k 2 -w 0 -s 1 -n 5 -c 1 -d float -m 1 -N 1 -z 0 -p 0 --init_blocking 1 --sizelist 96,4K,1M -G 3 --elapsed_type 0",
+      "nodes": 1
+    },
+    {
+      "name": "test_rma_D10_np8_sendrecv_perf",
+      "check": "performance",
+      "cmd": "mpirun --allow-run-as-root --host localhost:8 --bind-to none -np 8 -x PATH -x LD_LIBRARY_PATH sendrecv_perf -H 1 -R 2 -t 1 -g 1 -k 1 -n 100 -w 5 -N 3 -c 1 -d float -m 1 -z 0 -p 0 --init_blocking 1 --sizelist 64,4K,1M,32M -G 5 --elapsed_type 0",
+      "nodes": 1
+    },
+    {
+      "name": "test_rma_D10_np8_alltoall_perf",
+      "check": "performance",
+      "cmd": "mpirun --allow-run-as-root --host localhost:8 --bind-to none -np 8 -x PATH -x LD_LIBRARY_PATH alltoall_perf -H 1 -R 2 -t 1 -g 1 -k 1 -n 100 -w 5 -N 3 -c 1 -d float -m 1 -z 0 -p 0 --init_blocking 1 --sizelist 64,4K,1M,32M -G 5 --elapsed_type 0",
+      "nodes": 1
+    },
+    {
+      "name": "test_rma_D10_np8_all_gather_perf",
+      "check": "performance",
+      "cmd": "mpirun --allow-run-as-root --host localhost:8 --bind-to none -np 8 -x PATH -x LD_LIBRARY_PATH all_gather_perf -H 1 -R 2 -t 1 -g 1 -k 2 -n 100 -w 5 -N 3 -c 1 -d float -m 1 -z 0 -p 0 --init_blocking 1 --sizelist 64,4K,1M,32M -G 5 --elapsed_type 0",
+      "nodes": 1
+    },
+    {
+      "name": "test_rma_D11_s2_sendrecv_perf",
+      "check": "performance",
+      "cmd": "sendrecv_perf -R 2 -t 1 -g 2 -k 1 -c 1 -d float -n 20 -w 5 -m 1 -N 1 -z 0 -p 0 --init_blocking 1 --sizelist 64,1M,32M -G 0 --elapsed_type 1",
+      "nodes": 1
+    },
+    {
+      "name": "test_rma_D11_s2_alltoall_perf",
+      "check": "performance",
+      "cmd": "alltoall_perf -R 2 -t 1 -g 2 -k 1 -c 1 -d float -n 20 -w 5 -m 1 -N 1 -z 0 -p 0 --init_blocking 1 --sizelist 64,1M,32M -G 0 --elapsed_type 1",
+      "nodes": 1
+    },
+    {
+      "name": "test_rma_D11_s2_all_gather_perf",
+      "check": "performance",
+      "cmd": "all_gather_perf -R 2 -t 1 -g 2 -k 2 -c 1 -d float -n 20 -w 5 -m 1 -N 1 -z 0 -p 0 --init_blocking 1 --sizelist 64,1M,32M -G 0 --elapsed_type 1",
+      "nodes": 1
+    },
+    {
+      "name": "test_rma_D11_s2_broadcast_perf",
+      "check": "performance",
+      "cmd": "broadcast_perf -R 2 -t 1 -g 2 -k 2 -c 1 -d float -n 20 -w 5 -m 1 -N 1 -z 0 -p 0 --init_blocking 1 --sizelist 64,1M,32M -G 0 --elapsed_type 1",
+      "nodes": 1
+    },
+    {
+      "name": "test_rma_D11_s2_gather_perf",
+      "check": "performance",
+      "cmd": "gather_perf -R 2 -t 1 -g 2 -k 2 -c 1 -d float -n 20 -w 5 -m 1 -N 1 -z 0 -p 0 --init_blocking 1 --sizelist 64,1M,32M -G 0 --elapsed_type 1",
+      "nodes": 1
+    },
+    {
+      "name": "test_rma_D11_s2_scatter_perf",
+      "check": "performance",
+      "cmd": "scatter_perf -R 2 -t 1 -g 2 -k 2 -c 1 -d float -n 20 -w 5 -m 1 -N 1 -z 0 -p 0 --init_blocking 1 --sizelist 64,1M,32M -G 0 --elapsed_type 1",
+      "nodes": 1
+    }
+  ],
+  "profiles": {
+    "full": {
+      "include_explicit": true
+    }
+  },
+  "provenance": {
+    "source_revision": "1a6706a9d9f17f6aa1458dce51ce5291bc4dd93f",
+    "source_selection": "csv/rma_perf/pccl_shm_rma_perf_plan_single.csv",
+    "source_case_count": 57,
+    "source_suites": [
+      "pccl_shm_rma_perf_plan_single/rma_perf_shm_single_node_suite"
+    ],
+    "validation": "source-command-adaptation",
+    "source_rows_sha256": "2384e77e452999bbf38ce16737b795e103b8ea6223053ce3cdb774ac0fb3cdf5"
+  }
+}

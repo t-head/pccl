@@ -1,0 +1,119 @@
+{
+  "schema_version": 2,
+  "family": "gin_p2p_perf_810e",
+  "defaults": {
+    "check": "exit_code",
+    "case_name": "source_case"
+  },
+  "axes": {},
+  "layouts": {
+    "source": [
+      {
+        "name": "source",
+        "values": {}
+      }
+    ]
+  },
+  "bindings": {
+    "2": {
+      "plan": "pccl_810e_gin_p2p_perf_multi_node2_plan",
+      "suite": "gin_p2p_perf_810e_multi_nodes2_suite"
+    }
+  },
+  "groups": [],
+  "explicit_cases": [
+    {
+      "name": "test_gin_p2p_perf_get_bw_ranks_2_nnodes2_810E",
+      "check": "exit_code",
+      "cmd": "mpirun --allow-run-as-root -np 2 -npernode 1 -x LD_LIBRARY_PATH={ld_library_path} -mca btl_tcp_if_include bond1 -mca btl ^openib -mca btl_openib_warn_no_device_params_found 0 -x PCCL_STATE_MONITOR_DISABLE=1 -x NCCL_GIN_TYPE=17 --hostfile {hostfile} -x PCCL_GIN_TYPE=17 ginGetBW_perf -b 4 -e 2G -f 2 -c 4 -t 1 -w 5 -n 30",
+      "nodes": 2
+    },
+    {
+      "name": "test_gin_p2p_perf_get_latency_ping_ranks_2_nnodes2_810E",
+      "check": "exit_code",
+      "cmd": "mpirun --allow-run-as-root -np 2 -npernode 1 -x LD_LIBRARY_PATH={ld_library_path} -mca btl_tcp_if_include bond1 -mca btl ^openib -mca btl_openib_warn_no_device_params_found 0 -x PCCL_STATE_MONITOR_DISABLE=1 -x NCCL_GIN_TYPE=17 --hostfile {hostfile} -x PCCL_GIN_TYPE=17 ginGetLatency_ping_perf -c 1 -t 1 -b 4 -e 2G -f 2 -w 100 -n 2000",
+      "nodes": 2
+    },
+    {
+      "name": "test_gin_p2p_perf_put_bw_put_ranks_2_nnodes2_810E",
+      "check": "exit_code",
+      "cmd": "mpirun --allow-run-as-root -np 2 -npernode 1 -x LD_LIBRARY_PATH={ld_library_path} -mca btl_tcp_if_include bond1 -mca btl ^openib -mca btl_openib_warn_no_device_params_found 0 -x PCCL_STATE_MONITOR_DISABLE=1 -x NCCL_GIN_TYPE=17 --hostfile {hostfile} -x PCCL_GIN_TYPE=17 ginPutBW_perf -b 4 -e 2G -f 2 -c 4 -t 1 --gin_op put -w 5 -n 30",
+      "nodes": 2
+    },
+    {
+      "name": "test_gin_p2p_perf_put_bw_put_counter_ranks_2_nnodes2_810E",
+      "check": "exit_code",
+      "cmd": "mpirun --allow-run-as-root -np 2 -npernode 1 -x LD_LIBRARY_PATH={ld_library_path} -mca btl_tcp_if_include bond1 -mca btl ^openib -mca btl_openib_warn_no_device_params_found 0 -x PCCL_STATE_MONITOR_DISABLE=1 -x NCCL_GIN_TYPE=17 --hostfile {hostfile} -x PCCL_GIN_TYPE=17 ginPutBW_perf -b 4 -e 2G -f 2 -c 4 -t 1 --gin_op put_counter -w 5 -n 30",
+      "nodes": 2
+    },
+    {
+      "name": "test_gin_p2p_perf_put_bw_put_signal_ranks_2_nnodes2_810E",
+      "check": "exit_code",
+      "cmd": "mpirun --allow-run-as-root -np 2 -npernode 1 -x LD_LIBRARY_PATH={ld_library_path} -mca btl_tcp_if_include bond1 -mca btl ^openib -mca btl_openib_warn_no_device_params_found 0 -x PCCL_STATE_MONITOR_DISABLE=1 -x NCCL_GIN_TYPE=17 --hostfile {hostfile} -x PCCL_GIN_TYPE=17 ginPutBW_perf -b 4 -e 2G -f 2 -c 4 -t 1 --gin_op put_signal -w 5 -n 30",
+      "nodes": 2
+    },
+    {
+      "name": "test_gin_p2p_perf_put_latency_ping_pong_put_ranks_2_nnodes2_810E",
+      "check": "exit_code",
+      "cmd": "mpirun --allow-run-as-root -np 2 -npernode 1 -x LD_LIBRARY_PATH={ld_library_path} -mca btl_tcp_if_include bond1 -mca btl ^openib -mca btl_openib_warn_no_device_params_found 0 -x PCCL_STATE_MONITOR_DISABLE=1 -x NCCL_GIN_TYPE=17 --hostfile {hostfile} -x PCCL_GIN_TYPE=17 ginPutLatency_pingPong_perf -c 1 -t 1 -b 4 -e 2G -f 2 --gin_op put -w 100 -n 2000",
+      "nodes": 2
+    },
+    {
+      "name": "test_gin_p2p_perf_put_latency_ping_pong_put_signal_ranks_2_nnodes2_810E",
+      "check": "exit_code",
+      "cmd": "mpirun --allow-run-as-root -np 2 -npernode 1 -x LD_LIBRARY_PATH={ld_library_path} -mca btl_tcp_if_include bond1 -mca btl ^openib -mca btl_openib_warn_no_device_params_found 0 -x PCCL_STATE_MONITOR_DISABLE=1 -x NCCL_GIN_TYPE=17 --hostfile {hostfile} -x PCCL_GIN_TYPE=17 ginPutLatency_pingPong_perf -c 1 -t 1 -b 4 -e 2G -f 2 --gin_op put_signal -w 100 -n 2000",
+      "nodes": 2
+    },
+    {
+      "name": "test_gin_p2p_perf_put_latency_ping_put_ranks_2_nnodes2_810E",
+      "check": "exit_code",
+      "cmd": "mpirun --allow-run-as-root -np 2 -npernode 1 -x LD_LIBRARY_PATH={ld_library_path} -mca btl_tcp_if_include bond1 -mca btl ^openib -mca btl_openib_warn_no_device_params_found 0 -x PCCL_STATE_MONITOR_DISABLE=1 -x NCCL_GIN_TYPE=17 --hostfile {hostfile} -x PCCL_GIN_TYPE=17 ginPutLatency_ping_perf -c 1 -t 1 -b 4 -e 2G -f 2 --gin_op put -w 100 -n 2000",
+      "nodes": 2
+    },
+    {
+      "name": "test_gin_p2p_perf_put_latency_ping_put_counter_ranks_2_nnodes2_810E",
+      "check": "exit_code",
+      "cmd": "mpirun --allow-run-as-root -np 2 -npernode 1 -x LD_LIBRARY_PATH={ld_library_path} -mca btl_tcp_if_include bond1 -mca btl ^openib -mca btl_openib_warn_no_device_params_found 0 -x PCCL_STATE_MONITOR_DISABLE=1 -x NCCL_GIN_TYPE=17 --hostfile {hostfile} -x PCCL_GIN_TYPE=17 ginPutLatency_ping_perf -c 1 -t 1 -b 4 -e 2G -f 2 --gin_op put_counter -w 100 -n 2000",
+      "nodes": 2
+    },
+    {
+      "name": "test_gin_p2p_perf_put_latency_ping_put_signal_ranks_2_nnodes2_810E",
+      "check": "exit_code",
+      "cmd": "mpirun --allow-run-as-root -np 2 -npernode 1 -x LD_LIBRARY_PATH={ld_library_path} -mca btl_tcp_if_include bond1 -mca btl ^openib -mca btl_openib_warn_no_device_params_found 0 -x PCCL_STATE_MONITOR_DISABLE=1 -x NCCL_GIN_TYPE=17 --hostfile {hostfile} -x PCCL_GIN_TYPE=17 ginPutLatency_ping_perf -c 1 -t 1 -b 4 -e 2G -f 2 --gin_op put_signal -w 100 -n 2000",
+      "nodes": 2
+    },
+    {
+      "name": "test_gin_p2p_perf_signal_bw_ranks_2_nnodes2_810E",
+      "check": "exit_code",
+      "cmd": "mpirun --allow-run-as-root -np 2 -npernode 1 -x LD_LIBRARY_PATH={ld_library_path} -mca btl_tcp_if_include bond1 -mca btl ^openib -mca btl_openib_warn_no_device_params_found 0 -x PCCL_STATE_MONITOR_DISABLE=1 -x NCCL_GIN_TYPE=17 --hostfile {hostfile} -x PCCL_GIN_TYPE=17 ginSignalBW_perf -b 4 -e 2G -f 2 -c 4 -t 32 --gin_ag -n 10000",
+      "nodes": 2
+    },
+    {
+      "name": "test_gin_p2p_perf_signal_latency_ping_ranks_2_nnodes2_810E",
+      "check": "exit_code",
+      "cmd": "mpirun --allow-run-as-root -np 2 -npernode 1 -x LD_LIBRARY_PATH={ld_library_path} -mca btl_tcp_if_include bond1 -mca btl ^openib -mca btl_openib_warn_no_device_params_found 0 -x PCCL_STATE_MONITOR_DISABLE=1 -x NCCL_GIN_TYPE=17 --hostfile {hostfile} -x PCCL_GIN_TYPE=17 ginSignalLatency_ping_perf -c 1 -t 1 -b 4 -e 2G -f 2 -w 100 -n 2000",
+      "nodes": 2
+    },
+    {
+      "name": "test_gin_p2p_perf_signal_latency_ping_pong_ranks_2_nnodes2_810E",
+      "check": "exit_code",
+      "cmd": "mpirun --allow-run-as-root -np 2 -npernode 1 -x LD_LIBRARY_PATH={ld_library_path} -mca btl_tcp_if_include bond1 -mca btl ^openib -mca btl_openib_warn_no_device_params_found 0 -x PCCL_STATE_MONITOR_DISABLE=1 -x NCCL_GIN_TYPE=17 --hostfile {hostfile} -x PCCL_GIN_TYPE=17 ginSignalLatency_pingPong_perf -c 1 -t 1 -b 4 -e 2G -f 2 -w 100 -n 2000",
+      "nodes": 2
+    }
+  ],
+  "profiles": {
+    "full": {
+      "include_explicit": true
+    }
+  },
+  "provenance": {
+    "source_revision": "1a6706a9d9f17f6aa1458dce51ce5291bc4dd93f",
+    "source_selection": "csv/gin_p2p_perf_810E/pccl_810E_gin_p2p_perf_multi_node2_plan.csv",
+    "source_case_count": 13,
+    "source_suites": [
+      "pccl_810E_gin_p2p_perf_multi_node2_plan/gin_p2p_perf_810E_multi_nodes2_suite"
+    ],
+    "validation": "source-command-adaptation",
+    "source_rows_sha256": "1809a5bed25633eb804ac59dc28fe1e278a20d632f4f802b6519dfb0d183f23a"
+  }
+}

@@ -1,6 +1,26 @@
 {
-  "selected_cases": 10233,
+  "selected_cases": 9618,
   "selected_suites": [
+    {
+      "plan": "pccl_890P_gin_p2p_func_multi_node2_plan",
+      "suite": "gin_p2p_func_890P_multi_nodes2_suite",
+      "nodes": 2,
+      "cards_per_node": 8,
+      "cases": 32,
+      "runner_types": [
+        "pccl_perf.OpPerfMultiRunner"
+      ]
+    },
+    {
+      "plan": "pccl_890P_gin_p2p_perf_multi_node2_plan",
+      "suite": "gin_p2p_perf_890P_multi_nodes2_suite",
+      "nodes": 2,
+      "cards_per_node": 8,
+      "cases": 13,
+      "runner_types": [
+        "pccl_perf.OpPerfMultiRunner"
+      ]
+    },
     {
       "cards_per_node": 8,
       "cases": 8,
@@ -20,106 +40,6 @@
         "pccl_perf.MpiCommabortSingleRunner"
       ],
       "suite": "commabort_test_shm_single_node_suite"
-    },
-    {
-      "cards_per_node": 8,
-      "cases": 26,
-      "nodes": 2,
-      "plan": "pccl_shm_device_api_multi_node2_plan",
-      "runner_types": [
-        "pccl_perf.OpPerfMultiRunner"
-      ],
-      "suite": "device_api_shm_multi_nodes2_suite"
-    },
-    {
-      "cards_per_node": 8,
-      "cases": 26,
-      "nodes": 1,
-      "plan": "pccl_shm_device_api_single_node1_plan",
-      "runner_types": [
-        "pccl_perf.DeviceApiSingleRunner"
-      ],
-      "suite": "device_api_shm_single_node_single_process_suite"
-    },
-    {
-      "cards_per_node": 8,
-      "cases": 20,
-      "nodes": 1,
-      "plan": "pccl_shm_f8_test_plan",
-      "runner_types": [
-        "pccl_perf.MpiF8SingleRunner"
-      ],
-      "suite": "f8_test_shm_single_node_suite"
-    },
-    {
-      "cards_per_node": 8,
-      "cases": 1775,
-      "nodes": 2,
-      "plan": "pccl_shm_pccl_fun_rdma_plan",
-      "runner_types": [
-        "pccl_perf.OpPerfMultiRunner"
-      ],
-      "suite": "pccl_fun_rdma_shm_multi_nodes2_suite"
-    },
-    {
-      "cards_per_node": 8,
-      "cases": 1648,
-      "nodes": 4,
-      "plan": "pccl_shm_pccl_fun_rdma_plan",
-      "runner_types": [
-        "pccl_perf.OpPerfMultiRunner"
-      ],
-      "suite": "pccl_fun_rdma_shm_multi_nodes4_suite"
-    },
-    {
-      "cards_per_node": 8,
-      "cases": 667,
-      "nodes": 8,
-      "plan": "pccl_shm_pccl_fun_rdma_plan",
-      "runner_types": [
-        "pccl_perf.OpPerfMultiRunner"
-      ],
-      "suite": "pccl_fun_rdma_shm_multi_nodes8_suite"
-    },
-    {
-      "cards_per_node": 8,
-      "cases": 3940,
-      "nodes": 1,
-      "plan": "pccl_shm_postsil_daily_single_node1_plan",
-      "runner_types": [
-        "pccl_perf.OpPerfSingleRunner"
-      ],
-      "suite": "postsil_daily_shm_single_node_suite"
-    },
-    {
-      "cards_per_node": 8,
-      "cases": 57,
-      "nodes": 2,
-      "plan": "pccl_shm_register_test_multi_node2_plan",
-      "runner_types": [
-        "pccl_perf.MpiRegisterMultiRunner"
-      ],
-      "suite": "register_test_shm_multi_nodes2_suite"
-    },
-    {
-      "cards_per_node": 8,
-      "cases": 297,
-      "nodes": 1,
-      "plan": "pccl_shm_register_test_single_node1_plan",
-      "runner_types": [
-        "pccl_perf.MpiRegisterSingleRunner"
-      ],
-      "suite": "register_test_shm_single_node_suite"
-    },
-    {
-      "cards_per_node": 8,
-      "cases": 127,
-      "nodes": 1,
-      "plan": "pccl_shm_sym_test_plan",
-      "runner_types": [
-        "pccl_perf.MpiSymSingleRunner"
-      ],
-      "suite": "sym_test_shm_single_node_suite"
     },
     {
       "cards_per_node": 8,
@@ -160,6 +80,36 @@
         "pccl_perf.OpPerfSingleRunner"
       ],
       "suite": "copyengine_perf_shm_single_node_suite"
+    },
+    {
+      "cards_per_node": 8,
+      "cases": 26,
+      "nodes": 2,
+      "plan": "pccl_shm_device_api_multi_node2_plan",
+      "runner_types": [
+        "pccl_perf.OpPerfMultiRunner"
+      ],
+      "suite": "device_api_shm_multi_nodes2_suite"
+    },
+    {
+      "cards_per_node": 8,
+      "cases": 26,
+      "nodes": 1,
+      "plan": "pccl_shm_device_api_single_node1_plan",
+      "runner_types": [
+        "pccl_perf.DeviceApiSingleRunner"
+      ],
+      "suite": "device_api_shm_single_node_single_process_suite"
+    },
+    {
+      "cards_per_node": 8,
+      "cases": 20,
+      "nodes": 1,
+      "plan": "pccl_shm_f8_test_plan",
+      "runner_types": [
+        "pccl_perf.MpiF8SingleRunner"
+      ],
+      "suite": "f8_test_shm_single_node_suite"
     },
     {
       "cards_per_node": 8,
@@ -293,6 +243,96 @@
     },
     {
       "cards_per_node": 8,
+      "cases": 1775,
+      "nodes": 2,
+      "plan": "pccl_shm_pccl_fun_rdma_plan",
+      "runner_types": [
+        "pccl_perf.OpPerfMultiRunner"
+      ],
+      "suite": "pccl_fun_rdma_shm_multi_nodes2_suite"
+    },
+    {
+      "cards_per_node": 8,
+      "cases": 1648,
+      "nodes": 4,
+      "plan": "pccl_shm_pccl_fun_rdma_plan",
+      "runner_types": [
+        "pccl_perf.OpPerfMultiRunner"
+      ],
+      "suite": "pccl_fun_rdma_shm_multi_nodes4_suite"
+    },
+    {
+      "cards_per_node": 8,
+      "cases": 667,
+      "nodes": 8,
+      "plan": "pccl_shm_pccl_fun_rdma_plan",
+      "runner_types": [
+        "pccl_perf.OpPerfMultiRunner"
+      ],
+      "suite": "pccl_fun_rdma_shm_multi_nodes8_suite"
+    },
+    {
+      "cards_per_node": 8,
+      "cases": 3940,
+      "nodes": 1,
+      "plan": "pccl_shm_postsil_daily_single_node1_plan",
+      "runner_types": [
+        "pccl_perf.OpPerfSingleRunner"
+      ],
+      "suite": "postsil_daily_shm_single_node_suite"
+    },
+    {
+      "cards_per_node": 8,
+      "cases": 578,
+      "nodes": 1,
+      "plan": "pccl_shm_postsil_unit_test_single_node1_plan",
+      "runner_types": [
+        "pccl_perf.OpPerfSingleRunner"
+      ],
+      "suite": "postsil_unit_test_shm_single_node_suite"
+    },
+    {
+      "cards_per_node": 8,
+      "cases": 57,
+      "nodes": 2,
+      "plan": "pccl_shm_register_test_multi_node2_plan",
+      "runner_types": [
+        "pccl_perf.MpiRegisterMultiRunner"
+      ],
+      "suite": "register_test_shm_multi_nodes2_suite"
+    },
+    {
+      "cards_per_node": 8,
+      "cases": 297,
+      "nodes": 1,
+      "plan": "pccl_shm_register_test_single_node1_plan",
+      "runner_types": [
+        "pccl_perf.MpiRegisterSingleRunner"
+      ],
+      "suite": "register_test_shm_single_node_suite"
+    },
+    {
+      "plan": "pccl_shm_rma_perf_plan_single",
+      "suite": "rma_perf_shm_single_node_suite",
+      "nodes": 1,
+      "cards_per_node": 8,
+      "cases": 57,
+      "runner_types": [
+        "pccl_perf.OpPerfSingleRunner"
+      ]
+    },
+    {
+      "cards_per_node": 8,
+      "cases": 127,
+      "nodes": 1,
+      "plan": "pccl_shm_sym_test_plan",
+      "runner_types": [
+        "pccl_perf.MpiSymSingleRunner"
+      ],
+      "suite": "sym_test_shm_single_node_suite"
+    },
+    {
+      "cards_per_node": 8,
       "cases": 20,
       "nodes": 2,
       "plan": "pccl_shm_symetric_perf_multi_node2_plan",
@@ -340,19 +380,9 @@
         "pccl_perf.MpiRegisterSingleRunner"
       ],
       "suite": "sanity_m890p_register_suite"
-    },
-    {
-      "cards_per_node": 8,
-      "cases": 1295,
-      "nodes": 1,
-      "plan": "pccl_shm_postsil_unit_test_single_node1_plan",
-      "runner_types": [
-        "pccl_perf.OpPerfSingleRunner"
-      ],
-      "suite": "postsil_unit_test_shm_single_node_suite"
     }
   ],
-  "skipped_cases": 2097,
+  "skipped_cases": 1873,
   "skipped_suites": [
     {
       "cards_per_node": 8,
@@ -473,11 +503,11 @@
     },
     {
       "cards_per_node": 8,
-      "cases": 346,
+      "cases": 122,
       "nodes": 1,
       "plan": "pccl_shm_postsil_unit_test_single_node1_plan",
       "reasons": [
-        "308 p2pBandwidthLatencyTest combinations are outside the reviewed PCCL daily scope",
+        "84 p2pBandwidthLatencyTest combinations are unavailable in the public build",
         "35 alltoallvTest combinations are unavailable in the public build",
         "3 use_ext_kernel configurations are unsupported by public hggcGraphUnitTest"
       ],

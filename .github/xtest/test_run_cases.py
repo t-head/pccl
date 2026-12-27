@@ -394,6 +394,20 @@ class CsvRunnerTests(unittest.TestCase):
             rows, SUMMARY, '# Avg bus bandwidth : 0.9', 'NO_BASELINE sample_spread=200%']) + '\n')
         return f'cat {log}'
 
+    def test_gin_binaries_stage_rank_local_device_wrappers(self):
+        expected = {
+            'ginGetBW_perf', 'ginGetLatency_ping_perf', 'ginPutBW_perf',
+            'ginPutLatency_ping_perf', 'ginPutLatency_pingPong_perf', 'ginSignalBW_perf',
+            'ginSignalLatency_ping_perf', 'ginSignalLatency_pingPong_perf',
+        }
+        self.assertLessEqual(expected, set(run_cases.DEVICE_WRAPPER_BINARIES))
+        directory = run_cases._stage_device_wrappers(self.test_root)
+        for name in expected:
+            with self.subTest(binary=name):
+                wrapper = directory / name
+                self.assertTrue(wrapper.is_symlink())
+                self.assertEqual(wrapper.resolve(), run_cases.Path(__file__).with_name('device_map_exec.sh').resolve())
+
     def test_performance_is_recorded_without_baseline_or_stability_gate(self):
         rows = self.execute(self.inputs([{'cmd': self.performance_command(), 'check': 'performance'}]))
         self.assertEqual(rows[0]['status'], 'PASSED')
@@ -406,6 +420,23 @@ class CsvRunnerTests(unittest.TestCase):
         raw = (self.root / 'output-1/plan/suite/case_0/raw.log').read_text()
         self.assertIn('NCCL WARN this warning must stay verbatim', raw)
         self.assertIn('NO_BASELINE sample_spread=200%', raw)
+
+    def test_rma_single_layout_is_scoped_away_from_other_performance_suites(self):
+        log = self.test_root / 'rma-single-layout.log'
+        measurement = '64 8 float null -1 31.33 1.25 0.75 0'
+        log.write_text('\n'.join([HEADER, measurement, SUMMARY]) + '\n')
+        rma_case = {'suite': 'rma_perf_shm_single_node_suite', 'check': 'performance'}
+        rows = run_cases._check_result(rma_case, 0, log)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]['placement'], 'out-of-place')
+        self.assertEqual(rows[0]['size'], '64')
+        self.assertEqual(rows[0]['algbw'], '1.25')
+        with self.assertRaisesRegex(ValueError, 'Truncated or malformed performance table row'):
+            run_cases._check_result(
+                {'suite': 'op_perf_shm_single_node_suite', 'check': 'performance'}, 0, log)
+        log.write_text('\n'.join([HEADER, '64 8 float null', SUMMARY]) + '\n')
+        with self.assertRaisesRegex(ValueError, 'Truncated or malformed performance table row'):
+            run_cases._check_result(rma_case, 0, log)
 
     def test_performance_requires_measurements_and_valid_data(self):
         rows = self.execute(self.inputs([{'cmd': f"printf '%s\\n' '{SUMMARY}'", 'check': 'performance'}]))
@@ -521,6 +552,8 @@ class CsvRunnerTests(unittest.TestCase):
         for suite, name, expect_tuning in (
             ('device_api_perf_810e_single_node_single_process_suite', 'alltoall_D3', False),
             ('device_api_perf_810e_multi_nodes2_suite', 'alltoall_D4', False),
+            ('gin_p2p_func_810e_multi_nodes2_suite', 'gin_func_D3', False),
+            ('gin_p2p_perf_810e_multi_nodes2_suite', 'gin_perf_D3', False),
             ('copyengine_perf_shm_single_node_suite', 'test_op_copyengine_broadcast_perf_ranks_2_nnodes1', False),
             ('copyengine_perf_shm_single_node_suite', 'test_op_copyengine_alltoall_perf_ranks_2_nnodes1', True),
         ):

@@ -21,12 +21,16 @@ BINARIES = (
     "collPcclUnitTest", "hggcGraphUnitTest", "pcclCommAbortTest", "pcclCommGrowTest",
     "pcclCommRevokeTest", "pcclCommShrinkTest", "pcclCommMemManagerTest",
     "pcclSymkGroupTest", "graphSearchTest",
+    "ginGetBW_perf", "ginGetLatency_ping_perf", "ginPutBW_perf",
+    "ginPutLatency_ping_perf", "ginPutLatency_pingPong_perf", "ginSignalBW_perf",
+    "ginSignalLatency_ping_perf", "ginSignalLatency_pingPong_perf",
 )
 REQUIRED_FILES = (
     "comm-internal-testbox/tests/pccl-tests/run_test.py",
     "comm-internal-testbox/tests/pccl-tests/run_test_config.py",
     "pccl/.github/xtest/run_cases.py", "pccl/.github/xtest/artifact_cache.py",
     "pccl/.github/xtest/requirements.txt", "pccl/.github/xtest/remote_recovery.py",
+    "pccl/.github/workflows/scripts/configure_eic_ipv6.sh",
 )
 REQUIRED_EXECUTABLES = tuple(f"{BINARY_DIR}/{name}" for name in BINARIES) + (
     "pccl/.github/xtest/device_map_exec.sh", "pccl/.github/xtest/cluster-bin/cluster-ssh",

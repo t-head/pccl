@@ -253,6 +253,10 @@ jobs:
               --definition .github/xtest/test_lists/copyengine_perf_shm.json
               --definition .github/xtest/test_lists/copyengine_broadcast_shm.json
               --definition .github/xtest/test_lists/op_perf_rdma_shm.json
+              --definition .github/xtest/test_lists/op_perf_shm_2_rack.json
+              --definition .github/xtest/test_lists/rma_perf_shm.json
+              --definition .github/xtest/test_lists/gin_p2p_func_890p.json
+              --definition .github/xtest/test_lists/gin_p2p_perf_890p.json
               --definition .github/xtest/test_lists/commabort_test_shm.json
               --definition .github/xtest/test_lists/comm_lifecycle_shm.json
             )
@@ -285,6 +289,9 @@ jobs:
               --definition .github/xtest/test_lists/op_perf_rdma_shm.json
               --definition .github/xtest/test_lists/commabort_test_shm.json
               --definition .github/xtest/test_lists/comm_lifecycle_shm.json
+              --definition .github/xtest/test_lists/copyengine_broadcast_810e.json
+              --definition .github/xtest/test_lists/gin_p2p_func_810e.json
+              --definition .github/xtest/test_lists/gin_p2p_perf_810e.json
             )
           fi
           python3 -S -B .github/xtest/generate_cases.py \

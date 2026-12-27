@@ -26,6 +26,7 @@ ALL_FAMILIES = (
     "sanity_m890p_register", "sym_test_shm", "f8_test_shm", "device_api_shm",
     "local_register_perf_shm", "symetric_perf_shm", "copyengine_perf_shm",
     "op_perf_shm_2_rack", "op_perf_rdma_shm", "commabort_test_shm", "postsil_unit_test_shm",
+    "rma_perf_shm", "gin_p2p_func_890p", "gin_p2p_perf_890p",
 )
 def canonical_sha256(value):
     encoded = json.dumps(value, ensure_ascii=False, sort_keys=True,
@@ -74,16 +75,16 @@ class PublicGeneratorTests(unittest.TestCase):
         rows = self.bundle("postsil_daily_shm")["rows"]
         self.assertEqual(sum(row["name"].startswith("all_reduce_ranks_") for row in rows), 2)
 
-    def test_native_unit_matches_all_1295_committed_rows(self):
-        self.assert_matches_source_export("postsil_unit_test_shm", 1295)
+    def test_native_unit_matches_all_578_committed_rows(self):
+        self.assert_matches_source_export("postsil_unit_test_shm", 578)
         rows = self.bundle("postsil_unit_test_shm")["rows"]
-        self.assertEqual(sum("build/collPcclUnitTest" in row["cmd"] for row in rows), 1252)
-        self.assertEqual(sum("build/hggcGraphUnitTest" in row["cmd"] for row in rows), 42)
+        self.assertEqual(sum("build/collPcclUnitTest" in row["cmd"] for row in rows), 557)
+        self.assertEqual(sum("build/hggcGraphUnitTest" in row["cmd"] for row in rows), 20)
         self.assertEqual(sum("build/pcclCommMemManagerTest" in row["cmd"] for row in rows), 1)
         self.assertTrue(all("unit_test.py" not in row["cmd"] for row in rows))
         self.assertTrue(all("--auto-detect" not in row["cmd"] for row in rows))
         self.assertTrue(all("--devices=" not in row["cmd"] for row in rows))
-        self.assertEqual(sum("HGGC_VISIBLE_DEVICES=" in row["cmd"] for row in rows), 717)
+        self.assertEqual(sum("HGGC_VISIBLE_DEVICES=" in row["cmd"] for row in rows), 0)
         allowed = {
             "collPcclUnitTest": {"coll_type", "dtype", "num_gpus", "num_iterations",
                                   "max_num_elems", "min_num_elems", "num_elems"},
@@ -109,10 +110,10 @@ class PublicGeneratorTests(unittest.TestCase):
             self.assertEqual(bundle["generation"]["definition_sha256"], expected["definition_sha256"])
             self.assertEqual(canonical_sha256(bundle["rows"]), expected["source_rows_sha256"])
         combined = generate_cases.combine_bundles(list(bundles.values()))
-        self.assertEqual(len(combined["rows"]), 1300)
+        self.assertEqual(len(combined["rows"]), 583)
         self.assertEqual(canonical_sha256(combined["rows"]), manifest["case_rows_sha256"])
         self.assertEqual(canonical_sha256(combined["suites"]), manifest["suites_sha256"])
-        self.assertEqual(sum(record["case_count"] for record in manifest["exclusions"]), 346)
+        self.assertEqual(sum(record["case_count"] for record in manifest["exclusions"]), 122)
         for row in combined["rows"]:
             self.assertNotIn("unit_test.py", row["cmd"])
             self.assertNotIn("--auto-detect", row["cmd"])
@@ -131,11 +132,11 @@ class PublicGeneratorTests(unittest.TestCase):
         output = self.root / "native-rank-groups"
         generate_cases.write_bundle(combined, output, DEFINITIONS / "envs")
         plan = group_cases.build_plan(output, 500)
-        self.assertEqual(sum(len(group["cases"]) for group in plan["groups"]), 1300)
+        self.assertEqual(sum(len(group["cases"]) for group in plan["groups"]), 583)
         allocations = {}
         for group in plan["groups"]:
             allocations[group["cards_per_node"]] = allocations.get(group["cards_per_node"], 0) + len(group["cases"])
-        self.assertEqual(allocations, {1: 6, 2: 130, 4: 562, 8: 602})
+        self.assertEqual(allocations, {1: 6, 2: 130, 4: 316, 8: 131})
         group_cases.write_plan(plan, self.root / "native-rank-group-output", output)
 
     def test_810e_dedicated_gin_definitions_are_deferred(self):
@@ -152,12 +153,13 @@ class PublicGeneratorTests(unittest.TestCase):
             "f8_test_shm": 20, "device_api_shm": 52, "local_register_perf_shm": 60,
             "symetric_perf_shm": 120, "copyengine_perf_shm": 33,
             "op_perf_shm_2_rack": 36, "op_perf_rdma_shm": 27, "commabort_test_shm": 16,
+            "rma_perf_shm": 57, "gin_p2p_func_890p": 32, "gin_p2p_perf_890p": 13,
         }
         for family, expected_count in expected_counts.items():
             with self.subTest(family=family):
                 self.assert_matches_source_export(family, expected_count)
 
-    def test_all_families_match_the_complete_10233_case_export_and_execution_plan(self):
+    def test_all_families_match_the_complete_9618_case_export_and_execution_plan(self):
         combined = generate_cases.combine_bundles([self.bundle(family) for family in ALL_FAMILIES])
         manifest = json.loads((DEFINITIONS / "source-export.json").read_text())
         self.assertEqual(canonical_sha256(combined["rows"]), manifest["case_rows_sha256"])
@@ -166,7 +168,7 @@ class PublicGeneratorTests(unittest.TestCase):
         generate_cases.write_bundle(combined, output, DEFINITIONS / "envs")
         performance_selection = performance_report.write_selection(
             output, "standard", self.root / "performance-cases.json")
-        self.assertEqual(len(performance_selection["cases"]), 382)
+        self.assertEqual(len(performance_selection["cases"]), 439)
         two_node_selection = performance_report.write_selection(
             output, "standard", self.root / "performance-cases-2.json", nodes=2)
         self.assertEqual(len(two_node_selection["cases"]), 92)
@@ -175,10 +177,10 @@ class PublicGeneratorTests(unittest.TestCase):
             suite="op_perf_shm_single_node_suite")
         self.assertEqual(len(single_suite_selection["cases"]), 27)
         plan = group_cases.build_plan(output, 500, allowed_nodes=(1, 2, 4, 8))
-        self.assertEqual(len(combined["rows"]), 10233)
-        self.assertEqual(len(combined["suites"]), 35)
-        self.assertEqual(sum(len(group["cases"]) for group in plan["groups"]), 10224)
-        self.assertEqual(len(plan["groups"]), 28)
+        self.assertEqual(len(combined["rows"]), 9618)
+        self.assertEqual(len(combined["suites"]), 38)
+        self.assertEqual(sum(len(group["cases"]) for group in plan["groups"]), 9609)
+        self.assertEqual(len(plan["groups"]), 27)
         self.assertEqual(sum(record["case_count"] for record in plan["exclusions"]), 9)
 
     def test_profiles_filter_before_generating_combinations(self):
@@ -306,11 +308,11 @@ class PublicGeneratorTests(unittest.TestCase):
         manifest = json.loads((DEFINITIONS / "source-export.json").read_text())
         combined = generate_cases.combine_bundles([self.bundle(family) for family in ALL_FAMILIES])
         self.assertEqual(manifest["source_revision"],
-                         "dc22fabb4dc788730cc2a7457fbac168b7449693")
-        self.assertEqual(manifest["case_count"], 10233)
-        self.assertEqual(manifest["suite_count"], 35)
+                         "1a6706a9d9f17f6aa1458dce51ce5291bc4dd93f")
+        self.assertEqual(manifest["case_count"], 9618)
+        self.assertEqual(manifest["suite_count"], 38)
         self.assertEqual(manifest["additional_source_revisions"]["postsil_unit_test_shm"],
-                         "dc22fabb4dc788730cc2a7457fbac168b7449693")
+                         "1a6706a9d9f17f6aa1458dce51ce5291bc4dd93f")
         self.assertEqual(manifest["case_rows_sha256"], canonical_sha256(combined["rows"]))
         self.assertEqual(manifest["suites_sha256"], canonical_sha256(combined["suites"]))
         self.assertFalse(manifest["csv_inputs_used"])
@@ -324,7 +326,13 @@ class PublicGeneratorTests(unittest.TestCase):
                 self.assertEqual(provenance["source_case_count"], len(bundle["rows"]))
                 self.assertEqual(provenance["source_rows_sha256"],
                                  canonical_sha256(bundle["rows"]))
-                self.assertEqual(provenance["validation"], "exact-real-runner-capture")
+                expected_validation = {
+                    "postsil_unit_test_shm": "latest-source-redundant-device-filter",
+                    "rma_perf_shm": "source-command-adaptation",
+                    "gin_p2p_func_890p": "source-command-adaptation",
+                    "gin_p2p_perf_890p": "source-command-adaptation",
+                }.get(family, "exact-real-runner-capture")
+                self.assertEqual(provenance["validation"], expected_validation)
                 self.assertEqual(records[family]["definition_sha256"],
                                  sha256((DEFINITIONS / f"{family}.json").read_bytes()).hexdigest())
         smoke = generate_cases.combine_bundles([
@@ -349,10 +357,7 @@ class PublicGeneratorTests(unittest.TestCase):
         self.assertIn('--definition .github/xtest/test_lists/op_perf_shm.json', workflow)
         self.assertIn('--definition .github/xtest/test_lists/postsil_daily_shm.json', workflow)
         for family in ALL_FAMILIES:
-            if family == "op_perf_shm_2_rack":
-                self.assertNotIn(f'.github/xtest/test_lists/{family}.json', workflow)
-            else:
-                self.assertIn(f'.github/xtest/test_lists/{family}.json', workflow)
+            self.assertIn(f'.github/xtest/test_lists/{family}.json', workflow)
         self.assertIn('if [[ "$DATASET" == full ]]', workflow)
         self.assertIn("--output generated-case-input", workflow)
         self.assertIn("case-groups/generation.json", workflow)

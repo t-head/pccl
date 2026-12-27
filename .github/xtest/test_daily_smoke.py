@@ -24,6 +24,7 @@ ALL_FAMILIES = (
     "sanity_m890p_register", "sym_test_shm", "f8_test_shm", "device_api_shm",
     "local_register_perf_shm", "symetric_perf_shm", "copyengine_perf_shm",
     "op_perf_shm_2_rack", "op_perf_rdma_shm", "commabort_test_shm", "postsil_unit_test_shm",
+    "rma_perf_shm", "gin_p2p_func_890p", "gin_p2p_perf_890p",
 )
 FULL_INPUT = None
 SMOKE_INPUT = None
@@ -98,11 +99,11 @@ class DailySmokeTests(unittest.TestCase):
 
     def test_full_daily_commands_cover_expected_suites_and_resources(self):
         selected = run_cases.load_inputs(FULL_INPUT, 'standard', nodes=1)
-        self.assertEqual(len(selected['cases']), 5875)
-        self.assertEqual(len({(row['plan'], row['suite']) for row in selected['cases']}), 12)
+        self.assertEqual(len(selected['cases']), 5215)
+        self.assertEqual(len({(row['plan'], row['suite']) for row in selected['cases']}), 13)
         cluster = run_cases.load_inputs(FULL_INPUT, 'standard', nodes=2)
-        self.assertEqual(len(cluster['cases']), 1932)
-        self.assertEqual(len({(row['plan'], row['suite']) for row in cluster['cases']}), 10)
+        self.assertEqual(len(cluster['cases']), 1977)
+        self.assertEqual(len({(row['plan'], row['suite']) for row in cluster['cases']}), 12)
         self.assertTrue(all(row['suite_spec']['nodes'] == 2 for row in cluster['cases']))
         register = next(row for row in cluster['cases']
                         if row['suite'] == 'register_test_shm_multi_nodes2_suite')
@@ -116,11 +117,16 @@ class DailySmokeTests(unittest.TestCase):
         self.assertIn('-npernode 8', copyengine['cmd'])
         self.assertIn('--hostfile {hostfile}', copyengine['cmd'])
         direct_multi = [row for row in cluster['cases'] if row['cmd'].startswith('mpirun ')]
-        self.assertEqual(len(direct_multi), 100)
+        self.assertEqual(len(direct_multi), 145)
         for row in direct_multi:
             if row['suite'] == 'commabort_test_shm_multi_nodes2_suite':
                 self.assertIn('-np 4', row['cmd'])
                 self.assertIn('-npernode 2', row['cmd'])
+            elif 'gin_p2p' in row['suite']:
+                self.assertIn('-np 2', row['cmd'])
+                self.assertIn('-npernode 1', row['cmd'])
+                self.assertNotIn('{binary_dir}/', row['cmd'])
+                self.assertRegex(row['cmd'], r'\bgin(?:Get|Put|Signal)\w+_perf\b')
             else:
                 self.assertIn('-np 16', row['cmd'])
                 self.assertIn('-npernode 8', row['cmd'])
@@ -145,10 +151,10 @@ class DailySmokeTests(unittest.TestCase):
             self.assertIn('-mca btl ^openib', case['cmd'])
         sanity = next(row for row in selected['cases'] if row['suite'] == 'sanity_m890p_register_suite')
         self.assertIn('--register 1', sanity['cmd'])
-        self.assertEqual(sum(row['check'] == 'performance' for row in selected['cases']), 45)
-        self.assertEqual(sum(row['check'] == 'exit_code' for row in selected['cases']), 5830)
+        self.assertEqual(sum(row['check'] == 'performance' for row in selected['cases']), 102)
+        self.assertEqual(sum(row['check'] == 'exit_code' for row in selected['cases']), 5113)
         self.assertTrue(all(row['suite_spec']['nodes'] == 1 for row in selected['cases']))
-        self.assertEqual({row['suite_spec']['timeout'] for row in selected['cases']}, {300, 3600, 7200})
+        self.assertEqual({row['suite_spec']['timeout'] for row in selected['cases']}, {300, 1200, 3600, 7200})
 
     def test_daily_commands_use_only_documented_runtime_bindings(self):
         with (FULL_INPUT / 'standard.csv').open(newline='') as stream:
@@ -161,8 +167,8 @@ class DailySmokeTests(unittest.TestCase):
         self.assertEqual(sum('{python_env}' in row['cmd'] for row in rows), 8028)
         self.assertEqual(sum(row['cmd'].startswith('python3 run_test.py') for row in rows), 510)
         single_node_rows = run_cases.load_inputs(FULL_INPUT, 'standard', nodes=1)['cases']
-        self.assertEqual(sum(row['cmd'].startswith('mpirun ') for row in single_node_rows), 163)
-        self.assertEqual(sum(row['cmd'].startswith('mpirun ') for row in rows), 374)
+        self.assertEqual(sum(row['cmd'].startswith('mpirun ') for row in single_node_rows), 190)
+        self.assertEqual(sum(row['cmd'].startswith('mpirun ') for row in rows), 446)
 
     def test_daily_metadata_and_empty_notsm_are_explicit(self):
         metadata = json.loads((SMOKE_INPUT / 'export.json').read_text())
@@ -175,21 +181,21 @@ class DailySmokeTests(unittest.TestCase):
 
     def test_full_export_is_runner_scoped_and_available_as_an_explicit_dataset(self):
         coverage = json.loads(SOURCE_COVERAGE.read_text())
-        self.assertEqual(coverage['selected_cases'], 10233)
-        self.assertEqual(coverage['skipped_cases'], 2097)
-        self.assertEqual(len(coverage['selected_suites']), 35)
+        self.assertEqual(coverage['selected_cases'], 9618)
+        self.assertEqual(coverage['skipped_cases'], 1873)
+        self.assertEqual(len(coverage['selected_suites']), 38)
         self.assertEqual(len(coverage['skipped_suites']), 10)
         skipped = {record['suite']: record['reasons'] for record in coverage['skipped_suites']}
         self.assertIn('outside PCCL scope', skipped['sailucx_test_shm_single_node_suite'][0])
         self.assertIn('outside PCCL scope', skipped['sailbandwidth_perf_shm_multi_nodes2_suite'][0])
         self.assertIn('PCCL composite_test binary', skipped['composite_test_shm_single_node_suite'][0])
-        expected = {1: 5875, 2: 1932, 4: 1699, 8: 718, 16: 9}
+        expected = {1: 5215, 2: 1977, 4: 1699, 8: 718, 16: 9}
         for nodes, count in expected.items():
             selected = run_cases.load_inputs(FULL_INPUT, 'standard', nodes=nodes)
             self.assertEqual(len(selected['cases']), count)
         with (FULL_INPUT / 'standard.csv').open(newline='') as stream:
             rows = list(csv.DictReader(stream))
-        self.assertEqual(len(rows), 10233)
+        self.assertEqual(len(rows), 9618)
         self.assertEqual(sum('pcclCommAbortTest' in row['cmd'] for row in rows), 16)
         self.assertFalse((ROOT / '.github/xtest/daily-full-csv').exists())
         self.assertFalse((ROOT / '.github/xtest/daily-minimal-csv').exists())
@@ -202,17 +208,17 @@ class DailySmokeTests(unittest.TestCase):
 
     def test_manual_resource_policy_keeps_larger_nodes_available(self):
         plan = group_cases.build_plan(FULL_INPUT, 500, allowed_nodes=(1, 2, 4, 8))
-        self.assertEqual(sum(len(group['cases']) for group in plan['groups']), 10224)
-        self.assertEqual(len(plan['groups']), 28)
+        self.assertEqual(sum(len(group['cases']) for group in plan['groups']), 9609)
+        self.assertEqual(len(plan['groups']), 27)
         self.assertEqual({nodes: sum(len(group['cases']) for group in plan['groups']
                                      if group['nodes'] == nodes)
                           for nodes in (1, 2, 4, 8)},
-                         {1: 5875, 2: 1932, 4: 1699, 8: 718})
+                         {1: 5215, 2: 1977, 4: 1699, 8: 718})
         self.assertEqual([(record['nodes'], record['case_count']) for record in plan['exclusions']],
                          [(16, 9)])
         manual = group_cases.build_plan(FULL_INPUT, 500, allowed_nodes=(1, 2, 4, 8, 16))
-        self.assertEqual(sum(len(group['cases']) for group in manual['groups']), 10233)
-        self.assertEqual(len(manual['groups']), 29)
+        self.assertEqual(sum(len(group['cases']) for group in manual['groups']), 9618)
+        self.assertEqual(len(manual['groups']), 28)
         self.assertEqual(manual['exclusions'], [])
         self.assertEqual(next(group for group in manual['groups'] if group['nodes'] == 16)['rack_policy'],
                          'spread')
@@ -226,9 +232,9 @@ class DailySmokeTests(unittest.TestCase):
         selected = {(case['plan'], case['suite'], case['name'])
                     for group in plan['groups'] for case in group['cases']}
         excluded = {tuple(key) for key in sum((record['case_keys'] for record in plan['exclusions']), [])}
-        self.assertEqual(coverage['total_cases'], 10233)
+        self.assertEqual(coverage['total_cases'], 9618)
         self.assertEqual(coverage['excluded_cases'], 9)
-        self.assertEqual(len(selected | excluded), 10233)
+        self.assertEqual(len(selected | excluded), 9618)
         self.assertTrue(selected.isdisjoint(excluded))
         eight_nodes = group_cases.build_plan(FULL_INPUT, 500, nodes=8, allowed_nodes=(1, 2, 4, 8))
         self.assertEqual(sum(len(group['cases']) for group in eight_nodes['groups']), 718)
@@ -243,8 +249,8 @@ class DailySmokeTests(unittest.TestCase):
     def test_scheduled_daily_resource_policy_includes_eight_nodes_and_excludes_sixteen(self):
         plan = group_cases.build_plan(FULL_INPUT, 500, allowed_nodes=(1, 2, 4, 8))
         self.assertEqual({group['nodes'] for group in plan['groups']}, {1, 2, 4, 8})
-        self.assertEqual(len(plan['groups']), 28)
-        self.assertEqual(sum(len(group['cases']) for group in plan['groups']), 10224)
+        self.assertEqual(len(plan['groups']), 27)
+        self.assertEqual(sum(len(group['cases']) for group in plan['groups']), 9609)
         eight_node_groups = [group for group in plan['groups'] if group['nodes'] == 8]
         self.assertEqual(len(eight_node_groups), 3)
         self.assertEqual(sum(len(group['cases']) for group in eight_node_groups), 718)
@@ -264,7 +270,7 @@ class DailySmokeTests(unittest.TestCase):
     def test_friday_weekly_schedule_includes_every_daily_case(self):
         plan = group_cases.build_plan(FULL_INPUT, 500, allowed_nodes=(1, 2, 4, 8, 16))
         self.assertEqual({group['nodes'] for group in plan['groups']}, {1, 2, 4, 8, 16})
-        self.assertEqual(sum(len(group['cases']) for group in plan['groups']), 10233)
+        self.assertEqual(sum(len(group['cases']) for group in plan['groups']), 9618)
         self.assertEqual(plan['exclusions'], [])
 
     def test_native_unit_binaries_are_built_into_the_existing_artifact(self):
@@ -306,7 +312,7 @@ class DailySmokeTests(unittest.TestCase):
         self.assertNotIn('  push:', text)
         self.assertNotIn('  schedule:', text)
         self.assertIn('options: [smoke, full]', text)
-        self.assertNotIn('--definition .github/xtest/test_lists/op_perf_shm_2_rack.json', text)
+        self.assertIn('--definition .github/xtest/test_lists/op_perf_shm_2_rack.json', text)
         self.assertIn('description: Optional node-count debug filter', text)
         self.assertIn('options: [all, m890p, oam810e_eic]', text)
         self.assertIn("PLATFORM: ${{ inputs.platform || 'all' }}", text)
@@ -465,13 +471,18 @@ class DailySmokeTests(unittest.TestCase):
         self.assertIn("scheduledDay === 0 || scheduledDay === 6", dispatch)
         self.assertIn("weeklyFriday = scheduledDay === 5", dispatch)
         self.assertIn("const dailyAllowedNodes = scheduledDay === null ? '1,2,4' : '1,2,4,8'", dispatch)
-        self.assertIn("allowed_nodes: deviceApiOnly ? '1,2' : weeklyFriday ? '1,2,4,8,16' : dailyAllowedNodes",
+        self.assertIn("allowed_nodes: scopedOnly ? '1,2' : weeklyFriday ? '1,2,4,8,16' : dailyAllowedNodes",
                       dispatch)
-        self.assertIn('options: [all, 810e_eic_device_api]', build)
-        self.assertIn('if test_scope == "810e_eic_device_api" and not for_test:', build)
-        self.assertIn("platform: deviceApiOnly ? 'oam810e_eic' : 'all'", dispatch)
-        self.assertIn("...(deviceApiOnly ? {suite: deviceApiSuites.join(',')} : {})", dispatch)
+        self.assertIn('options: [all, 810e_eic_device_api, rma_gin_p2p_perf, 810e_gin_p2p_perf]', build)
+        self.assertIn('if test_scope != "all" and not for_test:', build)
+        self.assertIn("platform: deviceApiOnly || eicGinP2POnly ? 'oam810e_eic' : 'all'", dispatch)
+        self.assertIn("eicGinP2POnly ? {suite: eicGinP2PSuites.join(',')} : {}", dispatch)
         self.assertIn("execution_timeout_minutes: weeklyFriday ? '2880' : '1440'", dispatch)
+        for suite in ('rma_perf_shm_single_node_suite', 'gin_p2p_perf_890P_multi_nodes2_suite',
+                      'gin_p2p_perf_810e_multi_nodes2_suite'):
+            self.assertIn(suite, dispatch)
+        self.assertIn('eicGinP2PSuites', dispatch)
+        self.assertIn("process.env.TEST_SCOPE === '810e_gin_p2p_perf'", dispatch)
         self.assertIn('needs: [prepare, build]', build.split('\n  upload:\n', 1)[1])
         self.assertEqual(text.count('ALLOWED_NODES:'), 1)
         self.assertIn("ALLOWED_NODES: ${{ inputs.allowed_nodes || '1,2,4,8' }}", text)
@@ -532,11 +543,17 @@ class ForTestBundleTests(unittest.TestCase):
                 bundle = generate_cases.generate_bundle(ROOT / definition, DEFINITIONS / 'suites.json',
                                                         '1' * 40, '2' * 40, 'full', platform=platform)
                 for row in bundle['rows']:
-                    required.update(re.findall(r'\b(?:[a-z0-9_]+_perf|\w+Test)\b', row['cmd']))
+                    required.update(re.findall(r'\b(?:[A-Za-z0-9_]+_perf|\w+Test)\b', row['cmd']))
         self.assertTrue({'pcclCommShrinkTest', 'pcclCommGrowTest', 'pcclCommRevokeTest', 'pcclSymkGroupTest'} <= required)
+        self.assertTrue({
+            'ginGetBW_perf', 'ginGetLatency_ping_perf', 'ginPutBW_perf',
+            'ginPutLatency_ping_perf', 'ginPutLatency_pingPong_perf', 'ginSignalBW_perf',
+            'ginSignalLatency_ping_perf', 'ginSignalLatency_pingPong_perf',
+        } <= required)
         self.assertLessEqual(required, set(for_test_bundle.BINARIES))
         for binary in required:
             self.assertRegex(script, rf'\b{re.escape(binary)}\b')
+        self.assertIn('configure_eic_ipv6.sh', script)
         self.assertIn('PCCL_HOME="${source_home}/pccl/build" MPI=1', script)
         self.assertNotIn('PPU_ARCHS=', script)
         self.assertEqual(workflow.count('--binary-dir "$build_output/pccl_build/multi_process"'), 3)
@@ -582,11 +599,19 @@ class ForTestBundleTests(unittest.TestCase):
             self.assertTrue((runtime / 'lib/libpccl.so').is_file())
             self.assertEqual(run_cases._runner_root(runtime), runtime / 'pccl-tests')
             self.assertTrue((runtime / for_test_bundle.BINARY_DIR / 'pcclCommGrowTest').is_file())
+            self.assertTrue((runtime / 'pccl/.github/workflows/scripts/configure_eic_ipv6.sh').is_file())
 
     def test_missing_native_test_is_rejected_before_hardware_allocation(self):
         with tempfile.TemporaryDirectory() as temp:
             archive = self.make_bundle(Path(temp), missing=(f'{for_test_bundle.BINARY_DIR}/pcclCommGrowTest',))
             with self.assertRaisesRegex(ValueError, 'missing: .*pcclCommGrowTest'):
+                for_test_bundle.read_bundle(archive)
+
+    def test_missing_eic_ipv6_helper_is_rejected_before_hardware_allocation(self):
+        with tempfile.TemporaryDirectory() as temp:
+            archive = self.make_bundle(
+                Path(temp), missing=('pccl/.github/workflows/scripts/configure_eic_ipv6.sh',))
+            with self.assertRaisesRegex(ValueError, 'missing: .*configure_eic_ipv6.sh'):
                 for_test_bundle.read_bundle(archive)
 
     def test_restore_rejects_replaced_bundle_bytes(self):

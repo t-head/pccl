@@ -262,6 +262,30 @@
       "plan": "pccl_810e_all_gather_unit_test_single_node1_plan",
       "suite": "all_gather_unit_test_810e_single_node_suite",
       "nodes": 1, "cards_per_node": 16, "timeout": 3600, "env": "op_perf.env"
+    },
+    {
+      "plan": "pccl_810e_copyengine_perf_single_node1_plan", "suite": "copyengine_perf_810e_single_node_suite",
+      "nodes": 1, "cards_per_node": 16, "timeout": 300, "env": "op_perf.env"
+    },
+    {
+      "plan": "pccl_shm_rma_perf_plan_single", "suite": "rma_perf_shm_single_node_suite",
+      "nodes": 1, "cards_per_node": 8, "timeout": 1200, "env": "op_perf.env"
+    },
+    {
+      "plan": "pccl_890P_gin_p2p_func_multi_node2_plan", "suite": "gin_p2p_func_890P_multi_nodes2_suite",
+      "nodes": 2, "cards_per_node": 8, "timeout": 1800, "env": "op_perf.env"
+    },
+    {
+      "plan": "pccl_890P_gin_p2p_perf_multi_node2_plan", "suite": "gin_p2p_perf_890P_multi_nodes2_suite",
+      "nodes": 2, "cards_per_node": 8, "timeout": 1800, "env": "op_perf.env"
+    },
+    {
+      "plan": "pccl_810e_gin_p2p_func_multi_node2_plan", "suite": "gin_p2p_func_810e_multi_nodes2_suite",
+      "nodes": 2, "cards_per_node": 16, "timeout": 1800, "env": "op_perf.env"
+    },
+    {
+      "plan": "pccl_810e_gin_p2p_perf_multi_node2_plan", "suite": "gin_p2p_perf_810e_multi_nodes2_suite",
+      "nodes": 2, "cards_per_node": 16, "timeout": 1800, "env": "op_perf.env"
     }
   ]
 }
