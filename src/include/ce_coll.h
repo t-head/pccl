@@ -39,6 +39,16 @@ struct ncclCeColl {
   uint8_t* ceSyncBase;
   size_t ceSyncSize;
   struct ncclSymDevComm symDevComm;
+
+  // Both layouts end with the same OKI synchronization fields. Use the
+  // registered size so P2P and collectives always address the same epoch.
+  size_t remoteFenceOffset(int nRanks) const {
+    return ceSyncSize - ncclSymDevBase::remoteFenceSize(nRanks);
+  }
+
+  ncclCeGridSyncMem* gridSync(int nRanks) const {
+    return (ncclCeGridSyncMem*)(ceSyncBase + remoteFenceOffset(nRanks) - pcclCeReduceGridSyncBufSize());
+  }
 };
 
 struct alignas(16) ncclCeCollArgs {

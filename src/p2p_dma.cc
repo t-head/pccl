@@ -431,9 +431,7 @@ static ncclResult_t p2pDmaLaunchOki(struct pcclComm* comm, struct pcclP2pDmaPlan
   ltOkiQP_t* qps = comm->okiQps;
   // Symmetric window registration initializes CE storage before P2P admission.
   // Share the execution-time CQ epoch with OKI reduce graph replays.
-  auto* sync = (struct ncclCeGridSyncMem*)ncclSymDevBase_getGridSyncBase(
-      (struct ncclSymDevBase*)comm->ceColl.ceSyncBase, comm->nRanks);
-  uint64_t* stepDev = &sync->okiStep;
+  uint64_t* stepDev = &comm->ceColl.gridSync(comm->nRanks)->okiStep;
   void* pargs[] = { &pa->devArgs, &qps, &stepDev };
   struct dispatchStrategyExAD launchConfig = {1, 1, 1, -2, /*cooperative=*/1};
   dim3 grid = {1, 1, 1};

@@ -80,62 +80,31 @@ struct alignas(16) ncclSymDevBase {
            alignUp(ncclSymMaxBlocks*nRanks*sizeof(uint32_t), 16) +
            ncclSymMaxBlocks * /*epochs=*/2 * ncclSymLLEpochSize(nRanks);
   }
-  // Full layout including CE-private tail (sta/tail/head/gridSync), indexed
-  // by the get* accessors below.
-  static constexpr size_t size(int nRanks) {
+
+  // CE window: symmetric prefix, optional reduction staging/tail/head,
+  // then the grid counters and remote fences shared with other OKI users.
+  static constexpr size_t remoteFenceSize(int nRanks) {
+    return alignUp(sizeof(uint64_t) * nRanks * PCCL_CE_MAX_DIE_NUM, 16);
+  }
+
+  static constexpr size_t size(int nRanks, bool withReduce) {
     return size_symk(nRanks) +
-           pcclCeReduceStaBufSize(nRanks) +
-           pcclCeReduceSyncBufSize(nRanks) + // tail mem
-           pcclCeReduceSyncBufSize(nRanks) + // head mem
-           pcclCeReduceGridSyncBufSize() +
-           alignUp(sizeof(uint64_t) * nRanks * PCCL_CE_MAX_DIE_NUM, 16); // oki remote fence
+           (withReduce ? pcclCeReduceStaBufSize(nRanks) + 2 * pcclCeReduceSyncBufSize(nRanks) : 0) +
+           pcclCeReduceGridSyncBufSize() + remoteFenceSize(nRanks);
   }
 };
 
+// These three offsets are only valid in a window provisioned for CE reductions.
 static void* ncclSymDevBase_getStaBuf(struct ncclSymDevBase* base, int nRanks) {
-  // Get pointer to buffer trailing the header struct.
-  char* ans = (char*)(base + 1);
-  ans += (alignUp(ncclSymMaxBlocks*nRanks*sizeof(uint32_t), 16) +
-         ncclSymMaxBlocks * /*epochs=*/2 * ncclSymLLEpochSize(nRanks));
-  return (void*)ans;
+  return (char*)base + ncclSymDevBase::size_symk(nRanks);
 }
 
 static void* ncclSymDevBase_getCeTailBase(struct ncclSymDevBase* base, int nRanks) {
-  char* ans = (char*)(base + 1);
-  ans += (alignUp(ncclSymMaxBlocks*nRanks*sizeof(uint32_t), 16) +
-         ncclSymMaxBlocks * /*epochs=*/2 * ncclSymLLEpochSize(nRanks) +
-         pcclCeReduceStaBufSize(nRanks));
-  return (void*)ans;
+  return (char*)ncclSymDevBase_getStaBuf(base, nRanks) + pcclCeReduceStaBufSize(nRanks);
 }
 
 static void* ncclSymDevBase_getCeHeadBase(struct ncclSymDevBase* base, int nRanks) {
-  char* ans = (char*)(base + 1);
-  ans += (alignUp(ncclSymMaxBlocks*nRanks*sizeof(uint32_t), 16) +
-         ncclSymMaxBlocks * /*epochs=*/2 * ncclSymLLEpochSize(nRanks) +
-         pcclCeReduceStaBufSize(nRanks) +
-         pcclCeReduceSyncBufSize(nRanks));
-  return (void*)ans;
-}
-
-static void* ncclSymDevBase_getGridSyncBase(struct ncclSymDevBase* base, int nRanks) {
-  char* ans = (char*)(base + 1);
-  ans += (alignUp(ncclSymMaxBlocks*nRanks*sizeof(uint32_t), 16) +
-         ncclSymMaxBlocks * /*epochs=*/2 * ncclSymLLEpochSize(nRanks) +
-         pcclCeReduceStaBufSize(nRanks) +
-         pcclCeReduceSyncBufSize(nRanks) +  // tail mem
-         pcclCeReduceSyncBufSize(nRanks));  // head mem
-  return (void*)ans;
-}
-
-static void* ncclSymDevBase_getKuiRemoteFenceAddr(struct ncclSymDevBase* base, int nRanks) {
-  char* ans = (char*)(base + 1);
-  ans += (alignUp(ncclSymMaxBlocks*nRanks*sizeof(uint32_t), 16) +
-         ncclSymMaxBlocks * /*epochs=*/2 * ncclSymLLEpochSize(nRanks) +
-         pcclCeReduceStaBufSize(nRanks) +
-         pcclCeReduceSyncBufSize(nRanks) +  // tail mem
-         pcclCeReduceSyncBufSize(nRanks)) +  // head mem
-         pcclCeReduceGridSyncBufSize(); // head mem
-  return (void*)ans;
+  return (char*)ncclSymDevBase_getCeTailBase(base, nRanks) + pcclCeReduceSyncBufSize(nRanks);
 }
 
 struct ncclSymDevComm {
