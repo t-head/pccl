@@ -104,7 +104,6 @@ namespace {
     int root = work->root;
 
     int nthreads = (work->nWarps * WARP_SIZE), nworkers = (work->nWarps * WARP_SIZE);
-#ifndef NO_EXTRA_WARP
     if (Proto::Id != NCCL_PROTO_LL && Proto::Id != NCCL_PROTO_LL128) {
       // root sends only, its nthreads will increase later
       // nthreads: total threads per block including standalone sync warp
@@ -112,7 +111,6 @@ namespace {
       nthreads = (rank == root) ? (nthreads - WARP_SIZE) : nthreads;
       nworkers -= WARP_SIZE;
     }
-#endif
 
     int stepSize;
     ssize_t chunkSize;
