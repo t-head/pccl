@@ -46,6 +46,11 @@ struct rasDiagnosticsContext {
   int nLegTimeouts;
 };
 
+// Only init diagnostics target a communicator without requesting a local dump.
+static inline bool rasDiagnosticsFromInit(const struct rasDiagnosticsContext* ctx) {
+  return ctx->hasCommFilter && !ctx->triggerLocalDump;
+}
+
 struct rasDiagnosticsLocalData {
   char* records;
   int recordsBytes;

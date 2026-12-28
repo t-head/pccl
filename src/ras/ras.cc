@@ -195,7 +195,18 @@ ncclResult_t ncclRasAddRanks(struct rasRankInit* ranks, int nranks) {
   return ncclSuccess;
 }
 
-// Requests the RAS thread to run RAS diagnostics for this communicator.
+// RAS diagnostics triggered asynchronously by rank 0 during initialization.
+//
+// Checked
+//   - PPU model and count
+//   - Driver and runtime versions
+//   - ICN links
+//   - Environment variables
+//   - Topology paths
+//
+// Skipped
+//   - CommState
+//   - Local dump
 ncclResult_t ncclRunRasDiagnostics(ncclComm_t comm) {
   struct rasNotification msg;
   ncclResult_t ret = ncclSuccess;

@@ -102,8 +102,8 @@ ncclResult_t rasDiagnosticsPathsCollectLocal(const struct rasDiagnosticsContext*
     return ncclInternalError;
   }
 
-  // Init diagnostics follow the topology AllGather. Monitor requests also filter by comm but request a dump.
-  const bool requireCommInitialized = !ctx->hasCommFilter || ctx->triggerLocalDump;
+  // Init diagnostics follow the topology AllGather.
+  const bool requireCommInitialized = !rasDiagnosticsFromInit(ctx);
 
   // topo is read below, so the whole probe runs under ncclCommsMutex (see comment above).
   {
