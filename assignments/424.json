@@ -1,0 +1,21 @@
+{
+  "classification": {
+    "base_ref": "main",
+    "head_sha": "5d04a4b6b9f17ab4167b5bf2e6f1619ca5f295ce",
+    "input_fingerprint": "9fdbe3da6803ec4f673ef091e8bbedd74a95c915831078bca3d797ee31a509eb",
+    "omitted_patches": [],
+    "pr_number": 424,
+    "proposal": {
+      "additional_modules": [],
+      "modules": [
+        "ras"
+      ],
+      "reason": "src/ras/diagnostics_ppu_snap.cc implements the core behavior change: a new RAS diagnostic check that submits per-device PPU snapshot capture requests, reports status/paths per comm/rank, and handles busy/unavailable/error cases; src/ras/diagnostics.cc/.h wires the new check ID into dispatch. Supporting monitor/thread updates in src/ras/monitor.cc and src/ras/ras.cc (deferred trigger queue, progress loop, pending-cancel cleanup) are part of RAS hang-dump/diagnostic flow, so RAS is the primary and sufficient module over others."
+    },
+    "run_number": 995
+  },
+  "pending_run_id": 52233715739,
+  "reviewers": {
+    "ras": 341751581
+  }
+}
