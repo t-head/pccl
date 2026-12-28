@@ -1,0 +1,23 @@
+{
+  "classification": {
+    "base_ref": "main",
+    "head_sha": "7d3f42aacb29d93c5b179cdb5d54caa90223b456",
+    "input_fingerprint": "acc470169edfd1835ff09ef4a66ba548810d60a6283b0eb8ad6b2ed664389c7c",
+    "omitted_patches": [],
+    "pr_number": 458,
+    "proposal": {
+      "additional_modules": [],
+      "modules": [
+        "kernels",
+        "build"
+      ],
+      "reason": "- kernels: `src/collectives/device/all_reduce.h`, `all_gather.h`, `broadcast.h`, `reduce.h`, `sendrecv.h`, and `prims_simple_base.h` remove `NO_EXTRA_WARP` branches and harden the default sync-warp thread model for Simple-family protocols, which is the core behavioral implementation change.\n- build: `build.sh` and `makefiles/common.mk` remove the `--no_extra_warp`/`NO_EXTRA_WARP` toggle and `-DNO_EXTRA_WARP` wiring, changing the build interface and compile-time contract that enabled the removed kernel path."
+    },
+    "run_number": 1035
+  },
+  "pending_run_id": 52314687544,
+  "reviewers": {
+    "build": 341355176,
+    "kernels": 341371372
+  }
+}
