@@ -1,0 +1,21 @@
+{
+  "classification": {
+    "base_ref": "release/v2.3.0",
+    "head_sha": "c34e608414c0bd4779a59a5bd5d2c00ab4813fee",
+    "input_fingerprint": "de52b3fc923714e629179eacc3c89672db60e12259c73077dda97ebd6ddb61fe",
+    "omitted_patches": [],
+    "pr_number": 454,
+    "proposal": {
+      "additional_modules": [],
+      "modules": [
+        "enqueue"
+      ],
+      "reason": "src/enqueue.cc adds supportsVariableKernelArgs() and updates finishPlan() to gate plan->kernelArgsSize by HGGC driver version, changing runtime kernel-plan argument sizing/fallback behavior during enqueue/launch preparation; this is the core functional change and is owned by enqueue rather than other modules."
+    },
+    "run_number": 1005
+  },
+  "pending_run_id": 52250951554,
+  "reviewers": {
+    "enqueue": 341355176
+  }
+}
