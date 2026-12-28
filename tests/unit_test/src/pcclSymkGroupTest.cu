@@ -16,6 +16,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <set>
 #include <string>
 #include <unistd.h>
 #include <vector>
@@ -36,6 +37,7 @@ static const CeCase ceCases[] = {
     {"--ce-shm=kernel",   "0", "0", 0},
     {"--ce-shm=write64",  "1", "1", 64},
     {"--ce-shm=memcpy",   "2", "2", 32},
+    {"--ce-shm=mixed",    "0", "1", 0},
     {"--ce-shm=mismatch", "1", "2", 0},
 };
 
@@ -45,7 +47,18 @@ static void checkCeBarriers(hggcGraph_t graph, const CeCase& ce, int rank, int r
   HGGCCHECK(hggcGraphGetNodes(graph, nullptr, &count));
   std::vector<hggcGraphNode_t> nodes(count);
   HGGCCHECK(hggcGraphGetNodes(graph, nodes.data(), &count));
-  int kernelCount = 0, waits32 = 0, waits64 = 0, signals = 0;
+  int kernelCount = 0, copies = 0;
+  const bool wide = ce.waitBits == 64;
+  const auto waitOp = wide ? HG_STREAM_MEM_OP_WAIT_VALUE_64 : HG_STREAM_MEM_OP_WAIT_VALUE_32;
+  const auto writeOp = wide ? HG_STREAM_MEM_OP_WRITE_VALUE_64 : HG_STREAM_MEM_OP_WRITE_VALUE_32;
+  const size_t alignment = wide ? sizeof(uint64_t) : sizeof(uint32_t);
+  // Graph node enumeration need not follow stream order. Match flags by address.
+  std::set<HGdeviceptr> waits, resets, sends;
+  auto fail = [&](const char* reason) {
+    fprintf(stderr, "rank %d %s %s: %s (kernels=%d waits=%zu resets=%zu sends=%zu flagCopies=%d)\n",
+            rank, opNames[op], ce.option, reason, kernelCount, waits.size(), resets.size(), sends.size(), copies);
+    MPI_Abort(MPI_COMM_WORLD, 1);
+  };
   for (auto node : nodes) {
     HGgraphNodeType type;
     HGCHECK(hgGraphNodeGetType((HGgraphNode)node, &type));
@@ -54,27 +67,37 @@ static void checkCeBarriers(hggcGraph_t graph, const CeCase& ce, int rank, int r
       HGGC_MEMCPY3D copy = {};
       HGCHECK(hgGraphMemcpyNodeGetParams((HGgraphNode)node, &copy));
       // All payloads in this fixture are larger than a single flag.
-      if (copy.WidthInBytes == sizeof(uint32_t) && copy.Height == 1 && copy.Depth == 1) ++signals;
+      if (copy.WidthInBytes == sizeof(uint32_t) && copy.Height == 1 && copy.Depth == 1) ++copies;
     }
     if (type != HG_GRAPH_NODE_TYPE_BATCH_MEM_OP) continue;
     HGGC_BATCH_MEM_OP_NODE_PARAMS params = {};
     HGCHECK(hgGraphBatchMemOpNodeGetParams((HGgraphNode)node, &params));
-    if (params.count && !params.paramArray) {
-      fprintf(stderr, "rank %d %s: missing graph memory operations\n", rank, opNames[op]);
-      MPI_Abort(MPI_COMM_WORLD, 1);
-    }
+    if (params.count && !params.paramArray) fail("missing graph memory operations");
     for (unsigned i = 0; i < params.count; ++i) {
-      waits32 += params.paramArray[i].operation == HG_STREAM_MEM_OP_WAIT_VALUE_32;
-      waits64 += params.paramArray[i].operation == HG_STREAM_MEM_OP_WAIT_VALUE_64;
+      const auto& memOp = params.paramArray[i];
+      if (memOp.operation == waitOp) {
+        const auto& wait = memOp.waitValue;
+        if (wait.flags != HG_STREAM_WAIT_VALUE_EQ || (wide ? wait.value64 : wait.value) != 1 ||
+            wait.address % alignment || !waits.insert(wait.address).second) fail("invalid or duplicate wait");
+      } else if (memOp.operation == writeOp) {
+        const auto& write = memOp.writeValue;
+        const uint64_t value = wide ? write.value64 : write.value;
+        if (write.flags != HG_STREAM_WRITE_VALUE_DEFAULT || write.address % alignment) fail("invalid flag write");
+        if (value == 0) {
+          if (!resets.insert(write.address).second) fail("duplicate reset");
+        } else if (!wide || value != 1 || !sends.insert(write.address).second) {
+          fail("invalid or duplicate signal");
+        }
+      } else {
+        fail("unexpected graph memory operation");
+      }
     }
   }
   const int phases = op == Broadcast && ranks > 2 ? 3 : 2;
-  const int waits = phases * (ranks - 1);
-  if (kernelCount != (ce.waitBits == 0 ? phases : 0) || waits32 != (ce.waitBits == 32 ? waits : 0) ||
-      waits64 != (ce.waitBits == 64 ? waits : 0) || signals != waits32) {
-    fprintf(stderr, "rank %d %s %s: unexpected barriers (kernels=%d waits32=%d waits64=%d flagCopies=%d)\n",
-            rank, opNames[op], ce.option, kernelCount, waits32, waits64, signals);
-    MPI_Abort(MPI_COMM_WORLD, 1);
+  const size_t flags = ce.waitBits ? phases * (ranks - 1) : 0;
+  if (kernelCount != (ce.waitBits ? 0 : phases) || waits.size() != flags || waits != resets ||
+      sends.size() != (wide ? flags : 0) || copies != (ce.waitBits == 32 ? (int)flags : 0)) {
+    fail("unexpected barriers");
   }
 }
 
@@ -143,7 +166,8 @@ static void checkPlans(FILE* log, const char* kernel, int works, int limit) {
 
 // Distinguish work, peer, replay and position with exact FP32 sums.
 static float value(int w, int rank, int replay, int i) {
-  return 1 + 8192*w + 1024*rank + 128*replay + i%127;
+  // Reserve 128 passes and eight ranks per work.
+  return 1 + ((w*128 + replay)*8 + rank)*128 + i%127;
 }
 
 struct GroupTest {
@@ -153,10 +177,12 @@ struct GroupTest {
   FILE* log;
   const CeCase* ce;
 
-  void check(Op op, bool inPlace, const std::vector<int>& counts, int limit = 1, const char* kernel = nullptr) const;
+  void check(const std::vector<Op>& ops, bool inPlace, const std::vector<int>& counts,
+             int limit = 1, const char* kernel = nullptr) const;
 };
 
-void GroupTest::check(Op op, bool inPlace, const std::vector<int>& counts, int limit, const char* kernel) const {
+void GroupTest::check(const std::vector<Op>& ops, bool inPlace, const std::vector<int>& counts,
+                      int limit, const char* kernel) const {
   const int root = ranks - 1;
   std::vector<int> offsets;
   const int works = std::count_if(counts.begin(), counts.end(), [](int n) { return n != 0; });
@@ -175,17 +201,17 @@ void GroupTest::check(Op op, bool inPlace, const std::vector<int>& counts, int l
     MPI_Abort(MPI_COMM_WORLD, 1);
   }
   float* buffer = static_cast<float*>(allocation);
-  auto input = [&](int w) {
+  auto input = [&](Op op, int w) {
     return offsets[w] + (inPlace && op == AllGather ? rank*counts[w] : 0);
   };
-  auto output = [&](int w) {
+  auto output = [&](Op op, int w) {
     return offsets[w] + (inPlace ? (op == ReduceScatter ? rank*counts[w] : 0) : capacity);
   };
-  auto submit = [&]() {
+  auto submit = [&](Op op) {
     PCCLCHECK(pcclGroupStart());
     for (int w = 0; w < (int)counts.size(); ++w) {
-      float* src = buffer + input(w);
-      float* dst = buffer + output(w);
+      float* src = buffer + input(op, w);
+      float* dst = buffer + output(op, w);
       if (op == AllGather) {
         PCCLCHECK(pcclAllGather(src, dst, counts[w], pcclFloat32, comm, stream));
       } else if (op == AllReduce) {
@@ -205,29 +231,37 @@ void GroupTest::check(Op op, bool inPlace, const std::vector<int>& counts, int l
     PCCLCHECK(pcclGroupEnd());
   };
 
-  hggcGraph_t graph;
-  hggcGraphExec_t exec;
-  const bool fullInput = op == ReduceScatter || op == Broadcast || op == AlltoAll || op == Scatter;
-  // Reuse the same graph after switching back to eager, with a different late rank each pass.
-  for (int pass = 0; pass < (ce ? 6 : 3); ++pass) {
+  struct Capture {
+    hggcGraph_t graph = nullptr;
+    hggcGraphExec_t exec = nullptr;
+  };
+  std::vector<Capture> captures(ops.size());
+  // Run each collective twice before switching. Every third launch is eager,
+  // so each captured graph sees both consecutive replays and other collectives.
+  const int passes = ce ? 100 : 3;
+  for (int pass = 0; pass < passes; ++pass) {
+    const size_t index = (pass / 2) % ops.size();
+    const Op op = ops[index];
+    auto& capture = captures[index];
+    const bool fullInput = op == ReduceScatter || op == Broadcast || op == AlltoAll || op == Scatter;
     if (ce && rank == pass % ranks) usleep(1000);
     std::vector<float> expected(2*capacity, -1), got(2*capacity);
     for (int w = 0; w < (int)counts.size(); ++w) {
       for (int i = 0; i < counts[w]*(fullInput ? ranks : 1); ++i)
-        expected[input(w)+i] = value(w, rank, pass, i);
+        expected[input(op, w)+i] = value(w, rank, pass, i);
     }
     HGGCCHECK(hggcMemcpy(buffer, expected.data(), bytes, hggcMemcpyHostToDevice));
     if (pass % 3 == 0) {
-      submit();
+      submit(op);
     } else {
-      if (pass == 1) {
+      if (!capture.exec) {
         HGGCCHECK(hggcStreamBeginCapture(stream, hggcStreamCaptureModeThreadLocal));
-        submit();
-        HGGCCHECK(hggcStreamEndCapture(stream, &graph));
-        if (ce) checkCeBarriers(graph, *ce, rank, ranks, op);
-        HGGCCHECK(hggcGraphInstantiate(&exec, graph, nullptr, nullptr, 0));
+        submit(op);
+        HGGCCHECK(hggcStreamEndCapture(stream, &capture.graph));
+        if (ce) checkCeBarriers(capture.graph, *ce, rank, ranks, op);
+        HGGCCHECK(hggcGraphInstantiate(&capture.exec, capture.graph, nullptr, nullptr, 0));
       }
-      HGGCCHECK(hggcGraphLaunch(exec, stream));
+      HGGCCHECK(hggcGraphLaunch(capture.exec, stream));
     }
     HGGCCHECK(hggcStreamSynchronize(stream));
     // Eager and capture each schedule once. Replay reuses the captured plans.
@@ -239,7 +273,7 @@ void GroupTest::check(Op op, bool inPlace, const std::vector<int>& counts, int l
         for (int i = 0; i < counts[w]; ++i) {
           float sum = 0;
           for (int peer = 0; peer < ranks; ++peer) sum += value(w, peer, pass, offset+i);
-          expected[output(w)+i] = sum;
+          expected[output(op, w)+i] = sum;
         }
         continue;
       }
@@ -249,7 +283,7 @@ void GroupTest::check(Op op, bool inPlace, const std::vector<int>& counts, int l
         const int source = op == Broadcast || op == Scatter ? root : chunk;
         const int part = op == Broadcast ? chunk : (op == AlltoAll || op == Scatter ? rank : 0);
         for (int i = 0; i < counts[w]; ++i)
-          expected[output(w)+chunk*counts[w]+i] = value(w, source, pass, part*counts[w]+i);
+          expected[output(op, w)+chunk*counts[w]+i] = value(w, source, pass, part*counts[w]+i);
       }
     }
     for (int i = 0; i < 2*capacity; ++i) {
@@ -259,10 +293,13 @@ void GroupTest::check(Op op, bool inPlace, const std::vector<int>& counts, int l
         MPI_Abort(MPI_COMM_WORLD, 1);
       }
     }
-    MPICHECK(MPI_Barrier(MPI_COMM_WORLD));
+    // Let CE barriers protect buffer reuse without a host rendezvous between launches.
+    if (!ce || pass == passes - 1) MPICHECK(MPI_Barrier(MPI_COMM_WORLD));
   }
-  HGGCCHECK(hggcGraphExecDestroy(exec));
-  HGGCCHECK(hggcGraphDestroy(graph));
+  for (auto& capture : captures) {
+    HGGCCHECK(hggcGraphExecDestroy(capture.exec));
+    HGGCCHECK(hggcGraphDestroy(capture.graph));
+  }
   PCCLCHECK(pcclCommWindowDeregister(comm, window));
   PCCLCHECK(pcclMemFree(allocation));
 }
@@ -317,7 +354,8 @@ int main(int argc, char** argv) {
   if (help || (argc != 1 && !test2D && !autoLL && !ce)) {
     if (rank == 0) printf("Usage: mpirun -np 4 ./build/pcclSymkGroupTest [--auto-ll]\n"
                           "       mpirun -np 8 ./build/pcclSymkGroupTest --st-2d\n"
-                          "       mpirun -np 4 ./build/pcclSymkGroupTest --ce-shm=kernel|write64|memcpy|mismatch\n");
+                          "       mpirun -np 4 ./build/pcclSymkGroupTest "
+                          "--ce-shm=kernel|write64|memcpy|mixed|mismatch\n");
     MPICHECK(MPI_Finalize());
     return help ? 0 : 1;
   }
@@ -352,12 +390,10 @@ int main(int argc, char** argv) {
   HGGCCHECK(hggcStreamCreate(&stream));
   const GroupTest test{comm, stream, rank, ranks, log, ce};
   if (ce) {
-    for (Op op : {AllGather, Broadcast, AlltoAll, Scatter, Gather}) {
-      test.check(op, false, {4093});
-    }
+    test.check({AllGather, Broadcast, AlltoAll, Scatter, Gather}, false, {4093});
   } else if (autoLL) {
     // Two independent 32 KiB FP32 sums must each keep the automatic LL choice.
-    test.check(AllReduce, false, {8192, 8192}, 1, "AllReduce_AGxLL_R");
+    test.check({AllReduce}, false, {8192, 8192}, 1, "AllReduce_AGxLL_R");
   } else if (test2D) {
     checkGather2D(comm, stream, rank, ranks);
     checkPlans(log, "AllGather_ST_2D", 1, 1);
@@ -370,9 +406,9 @@ int main(int argc, char** argv) {
       for (bool inPlace : {false, true}) {
         // Four CTAs share 4 + 16 + 4 cells. Both edges of the middle work
         // share channels with a neighbor. Leave partial packs in each work.
-        test.check(op, inPlace, {1023, 0, 4093, 1021}, limit);
+        test.check({op}, inPlace, {1023, 0, 4093, 1021}, limit);
         // Reserving all channel entries leaves room for seven works in 1 KiB.
-        test.check(op, inPlace, {1, 9, 257, 17, 1024, 5, 259, 3, 515}, limit);
+        test.check({op}, inPlace, {1, 9, 257, 17, 1024, 5, 259, 3, 515}, limit);
       }
     }
   }
