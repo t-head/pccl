@@ -1227,6 +1227,18 @@ static ncclResult_t ncclP2pSchedule(ncclComm_t comm) {
   return ncclSuccess;
 }
 
+int64_t ncclParamLl128Nthreads();
+
+// A layout hint, never a launch constraint. Use a divisor of every worker
+// width reachable by the built-in tuner's thread-halving rule. This also
+// covers both default LL128 widths (640 and 320 threads).
+static int ll128RingQuantum(int64_t nt) {
+  if (nt <= 0) nt = NCCL_LL128_MAX_NTHREADS;
+  if (nt < NCCL_LL128_MAX_NTHREADS/4 || nt > NCCL_LL128_MAX_NTHREADS || nt % WARP_SIZE) return 1;
+  while (nt % 128 == 0) nt /= 2;
+  return nt / WARP_SIZE;
+}
+
 static ncclResult_t initTransportsRank(ncclComm_t comm, ncclComm_t parent, uint64_t timers[TIMERS_INIT_COUNT]) {
   ncclResult_t res = ncclSuccess;
   int rank = comm->rank;
@@ -1251,6 +1263,8 @@ static ncclResult_t initTransportsRank(ncclComm_t comm, ncclComm_t parent, uint6
     int p2pMaxPeers;
     int localNetDeviceCount;
     int ceAutoAllGatherEligible;
+    uint8_t ll128RingQuantum;
+    bool ll128HalfWidth;
     struct graphInfo graphInfo[NCCL_ALGO_RING + 1];
     struct ncclTopoRanks topoRanks;
     int ignoreNetMismatch;
@@ -1498,6 +1512,12 @@ static ncclResult_t initTransportsRank(ncclComm_t comm, ncclComm_t parent, uint6
 
   allGather3Data[rank].nChannels = comm->nChannels;
   allGather3Data[rank].nGraphChannels = comm->nGraphChannels;
+  {
+    const int64_t nt = ncclParamLl128Nthreads();
+    allGather3Data[rank].ll128RingQuantum = ll128RingQuantum(nt);
+    allGather3Data[rank].ll128HalfWidth = nt > 0 ? nt == NCCL_LL128_MAX_NTHREADS / 2
+                                                : ncclPreferFewerWarps(comm, nNodes);
+  }
   allGather3Data[rank].ceAutoAllGatherEligible =
       minCompCap >= 89 && algoStr == nullptr &&
       pcclGetEnvWithDualPrefix("PCCL_SYM_KERNEL") == nullptr && pcclParamSymKernelId() < 0 &&
@@ -1507,7 +1527,12 @@ static ncclResult_t initTransportsRank(ncclComm_t comm, ncclComm_t parent, uint6
 
   // All ranks must agree before any collective can switch between CE and kernels.
   comm->ceAutoAllGatherEligible = true;
+  comm->ll128RingQuantum = allGather3Data[0].ll128RingQuantum;
+  comm->ll128HalfWidth = true;
   for (int r = 0; r < nranks; r++) {
+    // A local tuner override must never change the boundaries independently.
+    if (allGather3Data[r].ll128RingQuantum != comm->ll128RingQuantum) comm->ll128RingQuantum = 1;
+    comm->ll128HalfWidth &= allGather3Data[r].ll128HalfWidth;
     comm->ceAutoAllGatherEligible &= allGather3Data[r].ceAutoAllGatherEligible != 0;
     minLocalNetCount = std::min(minLocalNetCount, allGather3Data[r].localNetDeviceCount);
     maxLocalNetCount = std::max(maxLocalNetCount, allGather3Data[r].localNetDeviceCount);

@@ -218,7 +218,7 @@ struct ncclTaskColl {
   void** recvNetHandles;
   void** srecvNetHandles;
   uint32_t isSymLast:1;  // last task in multi-task symmetric group
-  int nMaxChannels;      // kernel-selected max channels for this task group
+  int nMaxChannels;      // tuned channel budget for a task or symmetric task group
   int nWarps;            // kernel-selected warp count for this task group
 };
 
@@ -335,7 +335,6 @@ struct ncclKernelPlanner {
     struct ncclIntruQueue<struct ncclTaskP2p, &ncclTaskP2p::next> recvQueue;
   };
 
-  size_t collBytesTotal;
   struct Peer* peers/*[nRanks]*/;
   int nTasksColl;
   int nTasksP2p;
@@ -457,6 +456,8 @@ struct pcclComm {
   int minCompCap, maxCompCap; // min/max compute capability in the communicator
   // All-rank agreement on SM89+, ICNS presence and no explicit algorithm/kernel selection.
   bool ceAutoAllGatherEligible;
+  uint8_t ll128RingQuantum; // Common number of payload grains for Ring AllReduce tails.
+  bool ll128HalfWidth; // All ranks use the half-width LL128 thread budget.
   PPU_TYPE ppuType; // PPU model type
   pcclICNRemoteDeviceType_t icnRmtType; // ICN remote device type
   int64_t busId;   // my PCI bus ID in int format
@@ -562,7 +563,6 @@ struct pcclComm {
   struct ncclInfo* asyncOps;
   int asyncOpCount;
   size_t asyncTotalSize;
-  int lastChannel;
 
   int localPersistentRefs;
 
@@ -807,6 +807,8 @@ inline ncclResult_t ncclCommSetAsyncError(ncclComm_t comm, ncclResult_t nextStat
   __atomic_store_n(&comm->asyncResult, nextState, __ATOMIC_RELEASE);
   return ncclSuccess;
 }
+
+bool ncclPreferFewerWarps(ncclComm_t comm, int nNodes);
 
 bool pcclEnableGlobalIcnP2pThroughSwitchOpt(ncclComm_t comm);
 

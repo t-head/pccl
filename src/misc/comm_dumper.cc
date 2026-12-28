@@ -91,14 +91,17 @@ ncclResult_t dumpP2pWorkToFile(FILE* file, struct ncclDevWorkP2p* work, uint16_t
 }
 
 ncclResult_t dumpCollWorkToFile(FILE* file, struct ncclDevWorkColl* work, uint16_t index, int indentLevel) {
-
   const char* indentStr = getIndentStr(indentLevel);
   fprintf(file, "%s%d: ", indentStr, index);
   fprintf(file, "work nWarps:%d ", work->nWarps);
   fprintf(file, "sendRegUsed:%d, recvRegUsed:%d sendbuff %p recvbuff %p ",
     work->sendRegUsed, work->recvRegUsed, work->sendbuff, work->recvbuff);
-  fprintf(file, "coll, count:%ld, lastChunkSize:%ld, root:%d, startChannelId:%d, nChannels:%d, commNChannels:%d, ",
-    work->count, work->lastChunkSize, work->root, work->startChannelId, work->nChannels, work->commNChannels);
+  fprintf(file, "coll, countLo:%zu, countMid:%zu, countHi:%zu, chunkGrainsLo/Mid/Hi:%u/%u/%u, root:%u, channelLo:%u, channelHi:%u, ",
+    work->cbd.countLo,
+    work->cbd.countMid, work->cbd.countHi,
+    unsigned(work->cbd.chunkGrainsLo),
+    unsigned(work->cbd.chunkGrainsMid),
+    unsigned(work->cbd.chunkGrainsHi), work->root, work->channelLo, work->channelHi);
   fprintf(file, "\n");
 
   return ncclSuccess;
@@ -500,8 +503,8 @@ ncclResult_t dumpRawComm(ncclComm_t comm, char* commDumpRawFile, pcclCommDumpMas
   char* recvbuffDump = NULL;
   struct ncclKernelComm devCommDump;
   constexpr int dumpProtoNum = 3;
-  // Revision 3: collective work stores an 8-bit warp count in place of the 16-bit thread count.
-  const uint64_t commDumpVersion = (static_cast<uint64_t>(PCCL_VERSION_CODE) << 32) | 0x00000003;
+  // Revision 4: collective work stores a channel range and per-region CBD counts and chunk sizes.
+  const uint64_t commDumpVersion = (static_cast<uint64_t>(PCCL_VERSION_CODE) << 32) | 0x00000004;
 
   hggcEitInterface& hggcEit = hggcEitInterface::getInstance();
 
