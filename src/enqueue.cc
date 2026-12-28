@@ -19,6 +19,7 @@
 #include "sym_kernels.h"
 #include "ce_coll.h"
 #include "comm_dumper.h"
+#include "cudawrap.h"
 #include "rma/rma.h"
 
 // Only generate inline kernels for LL
@@ -1733,6 +1734,17 @@ static ncclResult_t scheduleCollTasksToPlan(ncclComm_t comm, struct ncclKernelPl
   return ncclSuccess;
 }
 
+static bool supportsVariableKernelArgs() {
+  // Variable-length kernel arguments require HGGC driver 7.1 or later.
+  static const bool supported = [] {
+    uint version = PCCL_UNDEF_DRIVER_VERSION;
+    return ncclHggcDriverVersion(&version) == ncclSuccess &&
+           version != PCCL_UNDEF_DRIVER_VERSION &&
+           version >= PCCL_HGGC_DRIVER_VERSION(7, 1, 0);
+  }();
+  return supported;
+}
+
 static ncclResult_t finishPlan(ncclComm_t comm, struct ncclKernelPlan* plan) {
   ncclKernelPlanner::WipPlan::Channel* wipChannels = comm->planner.wipPlan.channels;
   size_t workBytes = plan->workBytes;
@@ -1770,6 +1782,7 @@ static ncclResult_t finishPlan(ncclComm_t comm, struct ncclKernelPlan* plan) {
   plan->kernelArgsSize = sizeof(struct ncclDevKernelArgs) + batchBytes;
   plan->kernelArgsSize += (plan->workStorageType == ncclDevWorkStorageTypeArgs) ? workBytes : 0;
   plan->kernelArgsSize = alignUp(plan->kernelArgsSize, 16);
+  if (!supportsVariableKernelArgs()) plan->kernelArgsSize = kMaxKernelArgsBytes;
   plan->kernelArgs = (struct ncclDevKernelArgs*)ncclMemoryStackAlloc(&comm->memScoped, plan->kernelArgsSize, /*align=*/16);
   plan->kernelArgs->comm = comm->devComm;
   plan->kernelArgs->channelMask = plan->channelMask;
