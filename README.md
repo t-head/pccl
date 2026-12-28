@@ -113,6 +113,9 @@ same order at capture and replay and keep the default graph mixing support
 when alternating graphs and ordinary launches. The single-rank local copy
 shortcut does not go through the grouped launcher.
 
+See the [launch ordering tests](tests/unit_test/README.md#launch-ordering-tests)
+for GTest filters and standalone sanitizer runs.
+
 ## Testing
 
 For performance benchmarking and functional validation, use [pccl-tests](https://github.com/t-head/pccl-tests). With the T-Head SAIL SDK and PCCL environments configured, run:

@@ -384,3 +384,24 @@ register it in `checkin_tests.cc` or `daily_tests.cc` using the
 `Checkin_Coll_4Card`, `Daily_Graph_8Card`); CI picks it up automatically via
 fixed `--gtest_filter` entries without editing `.github/` test lists.
 Multi-node tests remain standalone.
+
+### Launch ordering tests
+
+Run the following commands from the repository root after building with
+`./build.sh --enable_tests`. The host test uses HGGC doubles and runs the
+70 combinations of ordering, launch mode and race diagnostics in separate
+processes so that cached parameters do not leak between cases.
+
+```sh
+build/pcclUnitTest --gtest_filter='LaunchRace_Host.*' --verbose
+```
+
+The GTest runner uses the prebuilt `pcclLaunchRaceTest` and its Python 3
+driver in the same directory. For a standalone host run, only Python 3,
+the source tree and a C++17 compiler are required.
+
+```sh
+python3 tests/launch_race_test.py
+python3 tests/launch_race_test.py --sanitize address,undefined
+python3 tests/launch_race_test.py --sanitize thread
+```

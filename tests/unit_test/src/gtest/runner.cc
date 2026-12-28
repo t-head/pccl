@@ -785,6 +785,7 @@ int main(int argc, char** argv) {
 
   pccl_ut::RegisterCheckinSuites();
   pccl_ut::RegisterDailySuites();
+  pccl_ut::RegisterLaunchSuites();
 
   const int rc = RUN_ALL_TESTS();
   if (pccl_ut::g_device_wedged) return pccl_ut::kExitDeviceWedged;
