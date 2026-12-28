@@ -71,6 +71,23 @@ Sixteen ranks also exercise forwarding between groups. The existing
 mpirun -np 8 ./build/pcclSymkGroupTest --st-2d
 ```
 
+### SHM CE collectives
+
+Build with `--use_mpi` and select four local PPU 1.5 devices on a switched ICN
+with symmetric window support. Run all barrier modes or select one by name.
+
+```sh
+./build/pcclUnitTest --cards=4 --gtest_filter='Daily_CeShm_4Card.*'
+```
+
+The cases reuse `pcclSymkGroupTest` with the zero-CTA policy. `Kernel`, `Write64`
+and `Memcpy` request modes 0, 1 and 2. `MismatchedModes` requests mode 1 on
+rank zero and mode 2 on the other ranks and expects the kernel fallback.
+Each case checks AllGather, two-stage Broadcast, AlltoAll, Scatter and Gather
+with changing inputs, staggered ranks, repeated graph launches and a return
+to eager execution. The captured barriers are checked on every rank so an
+unexpected fallback fails even when the results match.
+
 ### Single Process PCCL Collective Kernel Test
 
 #### Examples

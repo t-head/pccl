@@ -179,7 +179,14 @@ exit 0
         list_res = self._run(self.bin_mpi, ["--gtest_list_tests"])
         self.assertEqual(list_res.returncode, 0, list_res.stderr)
         names = [line.strip() for line in list_res.stdout.splitlines() if line.startswith("  ")]
-        self.assertEqual(len(names), 1357)
+        self.assertEqual(len(names), 1361)
+
+        ce = self._run(self.bin_mpi, ["--gtest_list_tests", "--gtest_filter=Daily_CeShm_4Card.*"])
+        self.assertEqual(ce.returncode, 0, ce.stderr)
+        self.assertCountEqual(
+            [line.strip() for line in ce.stdout.splitlines() if line.startswith("  ")],
+            ["Kernel", "Write64", "Memcpy", "MismatchedModes"],
+        )
 
         # Listing an empty filter still exits 0 without running anything.
         empty_list = self._run(
