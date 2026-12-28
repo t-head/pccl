@@ -83,6 +83,18 @@ buffer even when P2P DMA is enabled. Changing the flags later via `PCCL_NO_CACHE
 before the first symmetric window registration, leaves that communicator on a non-CE
 reduction path. Create a new communicator with the desired flags to use CE reductions.
 
+## Collective argument checks
+
+Set `PCCL_CHECK_MODE` before creating the communicator. Extra checks are off by default.
+
+- `DEBUG_LOCAL` checks device pointers locally. The legacy `PCCL_CHECK_POINTERS=1` now selects
+  local checks only.
+- `DEBUG_GLOBAL` also compares symmetric buffer registrations, windows and applicable offsets
+  across ranks before launch. Enable it on every rank. Each checked collective adds a bootstrap
+  exchange, even for unregistered buffers. Set `PCCL_DEBUG=WARN` to see mismatches on rank 0.
+
+For grouped calls, check the result of `pcclGroupEnd()` or the asynchronous communicator status.
+
 ## Testing
 
 For performance benchmarking and functional validation, use [pccl-tests](https://github.com/t-head/pccl-tests). With the T-Head SAIL SDK and PCCL environments configured, run:
