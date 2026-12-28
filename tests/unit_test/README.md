@@ -405,3 +405,18 @@ python3 tests/launch_race_test.py
 python3 tests/launch_race_test.py --sanitize address,undefined
 python3 tests/launch_race_test.py --sanitize thread
 ```
+
+For the two-device tests, source the SDK environment and select two idle
+devices. The runner maps logical devices 0 and 1 to the first two entries
+of `HGGC_VISIBLE_DEVICES` and runs each case in a new process.
+
+```sh
+export LD_LIBRARY_PATH="$PWD/build/lib:$LD_LIBRARY_PATH"
+HGGC_VISIBLE_DEVICES=0,1 build/pcclUnitTest --cards=2 --gtest_filter='LaunchOrder_2Card.*'
+```
+
+`GraphOff` holds the first stream and checks that the second can finish
+independently within 250 ms. Verify that this control passes on the same
+devices before interpreting `GraphOn` (ordered graph replay and ordinary
+launches) and `MixedOn` (ordered AllReduce and Send/Recv). Run both the
+host and device suites with `--gtest_filter='Launch*'`.

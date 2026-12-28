@@ -69,6 +69,7 @@ define build_func_rdc
 endef
 
 BIN_FILES_LIST := collPcclUnit sendRecvPcclUnit hggcGraphUnit pcclCommAbort pcclGroupSimulateEnd pcclCommMemManager
+BIN_FILES_LIST += pcclLaunchOrder
 ifeq ($(MPI), 1)
 BIN_FILES_LIST += pcclCommShrink pcclCommGrow pcclCommRevoke pcclSymkGroup
 BIN_FILES_LIST += pcclGinWindow
