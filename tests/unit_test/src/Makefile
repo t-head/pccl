@@ -69,6 +69,7 @@ define build_func_rdc
 endef
 
 BIN_FILES_LIST := collPcclUnit sendRecvPcclUnit hggcGraphUnit pcclCommAbort pcclGroupSimulateEnd pcclCommMemManager
+BIN_FILES_LIST += pcclLaunchOrder
 ifeq ($(MPI), 1)
 BIN_FILES_LIST += pcclCommShrink pcclCommGrow pcclCommRevoke pcclSymkGroup
 BIN_FILES_LIST += pcclGinWindow
@@ -150,4 +151,17 @@ $(GTEST_BIN): $(wildcard gtest/*.cc gtest/*.h) $(GTEST_LIB) $(GTEST_FLAGS_STAMP)
 	@mkdir -p $(BUILDDIR)
 	$(HOST_CXX) $(GTEST_CXXFLAGS) $(wildcard gtest/*.cc) -o $@ $(GTEST_LIB) $(HOST_LDFLAGS) -lpthread
 
-build: $(GTEST_BIN)
+# Extract the production helpers at build time. The host matrix only needs
+# Python and its sibling worker at run time, including in a relocated build.
+LAUNCH_RACE_INPUTS := $(addprefix $(PCCL_ROOT)/src/,group.cc enqueue.cc init.cc misc/param.cc misc/strongstream.cc \
+                      include/comm.h include/group.h include/param.h include/strongstream.h include/utils.h)
+$(BUILDDIR)/pcclLaunchRaceTest: ../../launch_race_test.py ../../launch_race_test.cc $(LAUNCH_RACE_INPUTS) \
+                               $(GTEST_FLAGS_STAMP) Makefile
+	@mkdir -p $(BUILDDIR)
+	CXX="$(HOST_CXX)" python3 $< --build-only $@
+
+$(BUILDDIR)/launch_race_test.py: ../../launch_race_test.py
+	@mkdir -p $(BUILDDIR)
+	install -m 755 $< $@
+
+build: $(GTEST_BIN) $(BUILDDIR)/pcclLaunchRaceTest $(BUILDDIR)/launch_race_test.py

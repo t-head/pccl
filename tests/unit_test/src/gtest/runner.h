@@ -65,6 +65,7 @@ RunSpec MakeGraphSpec(const std::string& config_rel_path,
 
 void RegisterCheckinSuites();
 void RegisterDailySuites();
+void RegisterLaunchSuites();
 
 }  // namespace pccl_ut
 

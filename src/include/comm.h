@@ -420,6 +420,7 @@ struct pcclComm {
   struct ncclMemoryStack memPermanent;
   struct ncclMemoryStack memScoped;
   struct ncclSharedResources* sharedRes;
+  struct ncclHggcContext* context; // Shared across independent communicators when implicit ordering is enabled.
   /* map to top parent ranks. */
   int* topParentRanks;
   int* topParentLocalRanks;

@@ -179,13 +179,45 @@ exit 0
         list_res = self._run(self.bin_mpi, ["--gtest_list_tests"])
         self.assertEqual(list_res.returncode, 0, list_res.stderr)
         names = [line.strip() for line in list_res.stdout.splitlines() if line.startswith("  ")]
-        self.assertEqual(len(names), 1357)
+        self.assertEqual(len(names), 1361)
 
         # Listing an empty filter still exits 0 without running anything.
         empty_list = self._run(
             self.bin_mpi, ["--gtest_list_tests", "--gtest_filter=Checkin_Typo_*"]
         )
         self.assertEqual(empty_list.returncode, 0, empty_list.stderr)
+
+    def test_launch_host_uses_prebuilt_worker(self) -> None:
+        _write_executable(
+            self.mock_dir / "launch_race_test.py",
+            "#!/bin/sh\ntest \"$*\" = '--run-only pcclLaunchRaceTest'\n",
+        )
+        res = self._run(self.bin_nompi, [f"--bin_dir={self.mock_dir}", "--gtest_filter=LaunchRace_Host.*"])
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertIn("[       OK ] LaunchRace_Host.EnvMatrix", res.stdout)
+
+    def test_launch_order_maps_devices_and_overrides_inherited_settings(self) -> None:
+        _write_executable(
+            self.mock_dir / "pcclLaunchOrderTest",
+            """#!/bin/sh
+set -eu
+test "$HGGC_VISIBLE_DEVICES" = 4,6
+test "$PCCL_LAUNCH_ORDER_IMPLICIT" = "$1"
+test "$NCCL_LAUNCH_ORDER_IMPLICIT" = "$1"
+test "$PCCL_GRAPH_MIXING_SUPPORT" = 1
+echo "LAUNCH_ARGS=$*"
+""",
+        )
+        for name, args in (("GraphOff", "0 graph"), ("GraphOn", "1 graph"), ("MixedOn", "1 mixed")):
+            with self.subTest(name=name):
+                res = self._run(
+                    self.bin_nompi,
+                    self._base_args(2) + ["--verbose", f"--gtest_filter=LaunchOrder_2Card.{name}"],
+                    env_extra={"HGGC_VISIBLE_DEVICES": "4,6", "PCCL_LAUNCH_ORDER_IMPLICIT": "0",
+                               "NCCL_LAUNCH_ORDER_IMPLICIT": "1", "PCCL_GRAPH_MIXING_SUPPORT": "0"},
+                )
+                self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+                self.assertIn(f"LAUNCH_ARGS={args}", res.stdout)
 
     def test_zero_matched_tests_fails_run(self) -> None:
         xml_path = self.root / "typo.xml"
