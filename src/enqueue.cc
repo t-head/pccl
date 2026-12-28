@@ -1331,13 +1331,13 @@ static ncclResult_t addP2pToPlan(
   struct ncclDevWorkP2p* work = (struct ncclDevWorkP2p*)(workNode+1);
   work->comm = comm->devComm;
   work->sendbuff = sendAddr;
-  work->sendChunkSize = chunkSize[1];
+  work->sendChunkSize = chunkDataSize[1];
   work->sendCount = sendBytes;
   work->sendRegUsed = ipcRegistered[1];
   work->sendProtoLL = protoLL[1];
   work->sendRank = sendRank;
   work->recvbuff = recvAddr;
-  work->recvChunkSize = chunkSize[0];
+  work->recvChunkSize = chunkDataSize[0];
   work->recvCount = recvBytes;
   work->recvRank = recvRank;
   work->recvRegUsed = ipcRegistered[0];
