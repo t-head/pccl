@@ -216,6 +216,7 @@ jobs:
           python3 -S -B -m unittest discover -s .github/xtest -p 'test_workflow_contract.py' -v
           python3 -S -B -m unittest discover -s .github/xtest -p 'test_platform_cases.py' -v
           python3 -S -B -m unittest discover -s .github/xtest -p 'test_export_810e_unit_cases.py' -v
+          python3 -S -B -m unittest discover -s .github/xtest -p 'test_ai_review_gate.py' -v
           python3 -S -B - <<'PY'
           import hashlib
           import json

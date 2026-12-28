@@ -15,6 +15,7 @@ Maintained by the `workflow` module. See the [workflow overview](../WORKFLOWS.md
 - **Minimum coverage**: at least **2 distinct listed members**, including a Maintainer or the Lead Maintainer.
 - **Author Maintainer credit**: a Maintainer author of an affected module fills one slot (noted in **Review modules**); at least one non-author must still approve.
 - **Follow-up pushes**: prior **Approve** verdicts carry over unless manually dismissed or replaced by `CHANGES_REQUESTED`. Current HEAD still needs an active **Approve** on that SHA from a non-author Maintainer (or any non-author member with author Maintainer credit).
+- **High-risk AI review findings**: if the latest automated AI review overview (such as GitHub Copilot) reports High or Critical findings whose conversation threads are still unresolved, the gate stays pending until those findings are fixed or their threads are resolved after human review (then refreshed by a new review, push, or manual workflow dispatch). If the AI review check itself encounters an API error, it fails open with a warning so human approval gating is not disrupted.
 
 ### Squash commit message preview
 
