@@ -1,0 +1,21 @@
+{
+  "classification": {
+    "base_ref": "main",
+    "head_sha": "91a7759a906b0d032b4bd64784e32c096d1af41c",
+    "input_fingerprint": "f0e6633329af029005b679524b415e806614172a681aaecef689f947ca8138f9",
+    "omitted_patches": [],
+    "pr_number": 453,
+    "proposal": {
+      "additional_modules": [],
+      "modules": [
+        "ci"
+      ],
+      "reason": ".github/workflows/gotag-test-request.yml adds a new pull_request_target label-triggered GitHub Actions workflow that gates on repo/label conditions and validates PR metadata (number and head SHA) to record an opt-in test request; this is CI workflow orchestration behavior, so ci owns the main change."
+    },
+    "run_number": 994
+  },
+  "pending_run_id": 52222311076,
+  "reviewers": {
+    "ci": 333302477
+  }
+}
