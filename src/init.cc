@@ -1251,6 +1251,7 @@ static ncclResult_t initTransportsRank(ncclComm_t comm, ncclComm_t parent, uint6
     int p2pMaxPeers;
     int localNetDeviceCount;
     int ceAutoAllGatherEligible;
+    pcclCeShmMode ceShmMode;
     struct graphInfo graphInfo[NCCL_ALGO_RING + 1];
     struct ncclTopoRanks topoRanks;
     int ignoreNetMismatch;
@@ -1498,6 +1499,7 @@ static ncclResult_t initTransportsRank(ncclComm_t comm, ncclComm_t parent, uint6
 
   allGather3Data[rank].nChannels = comm->nChannels;
   allGather3Data[rank].nGraphChannels = comm->nGraphChannels;
+  allGather3Data[rank].ceShmMode = pcclCeShmRequestedMode(comm);
   allGather3Data[rank].ceAutoAllGatherEligible =
       minCompCap >= 89 && algoStr == nullptr &&
       pcclGetEnvWithDualPrefix("PCCL_SYM_KERNEL") == nullptr && pcclParamSymKernelId() < 0 &&
@@ -1507,8 +1509,10 @@ static ncclResult_t initTransportsRank(ncclComm_t comm, ncclComm_t parent, uint6
 
   // All ranks must agree before any collective can switch between CE and kernels.
   comm->ceAutoAllGatherEligible = true;
+  comm->ceColl.shmMode = allGather3Data[0].ceShmMode;
   for (int r = 0; r < nranks; r++) {
     comm->ceAutoAllGatherEligible &= allGather3Data[r].ceAutoAllGatherEligible != 0;
+    if (allGather3Data[r].ceShmMode != comm->ceColl.shmMode) comm->ceColl.shmMode = ceShmKernel;
     minLocalNetCount = std::min(minLocalNetCount, allGather3Data[r].localNetDeviceCount);
     maxLocalNetCount = std::max(maxLocalNetCount, allGather3Data[r].localNetDeviceCount);
     ignoreNetMismatch &= allGather3Data[r].ignoreNetMismatch != 0;
@@ -1821,6 +1825,8 @@ static ncclResult_t initTransportsRank(ncclComm_t comm, ncclComm_t parent, uint6
   // One-sided RMA capability. Peers are reached through CE, so every rank must
   // be in a single LSA team.
   comm->hostRmaSupport = globalRmaPlatformSupport && comm->symmetricSupport && ncclDevrIsOneLsaTeam(comm);
+  if (comm->nNodes != 1 || !comm->symmetricSupport || !ncclDevrIsOneLsaTeam(comm))
+    comm->ceColl.shmMode = ceShmKernel;
   // Automatic AllGather needs the same streams/events and strategy resources as
   // explicit ZERO policy. Keep OKI and P2P DMA on their existing ZERO-only gate.
   INFO(NCCL_INIT, "CE AllGather auto support %d minCompCap %d architecture / ICNS / algorithm eligibility %d",

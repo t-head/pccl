@@ -219,9 +219,9 @@ void RegisterDailyGraphSuites() {
   });
 }
 
-// ===== Communicator Lifecycle & Memory Manager Daily Cases =====
+// ===== Communicator and symmetric window tests =====
 
-struct LifecycleCase {
+struct CommCase {
   const char* suite;
   const char* name;
   const char* binary;
@@ -230,7 +230,12 @@ struct LifecycleCase {
 };
 
 void RegisterDailyCommSuites() {
-  const std::vector<LifecycleCase> cases = {
+  const std::vector<CommCase> cases = {
+      {"Daily_CeShm_4Card", "Kernel", "pcclSymkGroupTest", 4, {"--ce-shm=kernel"}},
+      {"Daily_CeShm_4Card", "Write64", "pcclSymkGroupTest", 4, {"--ce-shm=write64"}},
+      {"Daily_CeShm_4Card", "Memcpy", "pcclSymkGroupTest", 4, {"--ce-shm=memcpy"}},
+      {"Daily_CeShm_4Card", "MixedKernelWrite64", "pcclSymkGroupTest", 4, {"--ce-shm=mixed"}},
+      {"Daily_CeShm_4Card", "MismatchedModes", "pcclSymkGroupTest", 4, {"--ce-shm=mismatch"}},
       {"Daily_CommLifecycle_2Card", "Grow_1To2_Blocking", "pcclCommGrowTest", 2, {"--old_ranks=1"}},
       {"Daily_CommLifecycle_2Card", "Revoke_2To1_Idle_Blocking", "pcclCommRevokeTest", 2, {"--in_flight=0"}},
       {"Daily_CommLifecycle_4Card", "Shrink_4To3_Blocking", "pcclCommShrinkTest", 4, {"--exclude_ranks=1"}},
