@@ -100,6 +100,8 @@ ncclResult_t ncclStrongStreamWaitStream(
   struct ncclCudaGraph graph, hggcStream_t a, struct ncclStrongStream* b, bool b_subsumes_a=false
 );
 
+ncclResult_t ncclStreamWaitStream(hggcStream_t a, hggcStream_t b, hggcEvent_t scratchEvent);
+
 // Synchrnoization does not need the strong stream to be acquired.
 ncclResult_t ncclStrongStreamSynchronize(struct ncclStrongStream* ss);
 

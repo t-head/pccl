@@ -319,6 +319,12 @@ ncclResult_t ncclStrongStreamWaitStream(
   return ncclSuccess;
 }
 
+ncclResult_t ncclStreamWaitStream(hggcStream_t a, hggcStream_t b, hggcEvent_t scratchEvent) {
+  HGGCCHECK(hggcEventRecord(scratchEvent, b));
+  HGGCCHECK(hggcStreamWaitEvent(a, scratchEvent, 0));
+  return ncclSuccess;
+}
+
 ncclResult_t ncclStrongStreamSynchronize(struct ncclStrongStream* ss) {
   HGGCCHECK(hggcStreamWaitEvent(ss->hggcStream, ss->serialEvent, 0));
   ss->serialEventNeedsRecord = false;
