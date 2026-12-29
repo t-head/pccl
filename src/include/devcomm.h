@@ -110,8 +110,7 @@ struct ncclConnInfo {
   uint32_t* signalMarker;  // signal marker memory used for signal fence remote atomic add
   void **ptrExchange; // Pointer exchange for direct communication
 
-  int *sizesFifo;     // Sizes fifo from GPU to proxy
-  int *offsFifo;      // Offset fifo from proxy to GPU
+  struct ncclConnFifo* connFifo;
 
   uint64_t step;      // Keep where we are
   uint64_t llLastCleaning;

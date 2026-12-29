@@ -81,7 +81,7 @@ static ncclResult_t dumpConnInfo(const struct ncclConnInfo& conn, int channelId,
   offset = strlen(lineBuff);
   sprintf(lineBuff+offset, "%s minPathNum: %u, signalMarker: %p\n", lineHeader, conn.minPathNum, conn.signalMarker);
   offset = strlen(lineBuff);
-  sprintf(lineBuff+offset, "%s sizesFifo: %p, offsFifo: %p\n", lineHeader, conn.sizesFifo, conn.offsFifo);
+  sprintf(lineBuff+offset, "%s connFifo: %p\n", lineHeader, conn.connFifo);
   offset = strlen(lineBuff);
   sprintf(lineBuff+offset, "%s llLastCleaning: %p\n", lineHeader, &(conn.llLastCleaning));
   for (int p=0; p<NCCL_NUM_PROTOCOLS; p++) {
