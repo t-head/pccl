@@ -21,6 +21,7 @@
 enum pcclCeBroadcastAlgo {
   PCCL_CE_BCAST_ALGO_DIRECT = 0,
   PCCL_CE_BCAST_ALGO_SCATTER_ALLGATHER = 1,
+  PCCL_CE_BCAST_ALGO_PIPELINED_SCATTER_AG = 2,
 };
 
 struct pcclCeBroadcastConfig {
