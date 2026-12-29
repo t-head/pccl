@@ -1,0 +1,21 @@
+{
+  "classification": {
+    "base_ref": "main",
+    "head_sha": "31c4c34b4639f0caf1a298bcd7fa82a01470f793",
+    "input_fingerprint": "fb8ffa1990691d87a131cc29a5c5dd87169c09b58d2be5402a4dc90ae5a38a5b",
+    "omitted_patches": [],
+    "pr_number": 473,
+    "proposal": {
+      "additional_modules": [],
+      "modules": [
+        "copy-engine"
+      ],
+      "reason": "src/ce_coll.cc changes CE submission-path selection by adding pcclCeUseGroupedCopies(ppuType, icnRmtType, useOkiRings) and routing 890P+ICN-switch SHM to grouped batch launches even when OKI is off; this is a substantive change to CE/DMA batch submission behavior and completion-traffic strategy owned by copy-engine."
+    },
+    "run_number": 1101
+  },
+  "pending_run_id": 52521752547,
+  "reviewers": {
+    "copy-engine": 341341178
+  }
+}
