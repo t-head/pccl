@@ -177,6 +177,20 @@ ncclResult_t ncclStrongStreamAcquireUncaptured(struct ncclStrongStream* ss, int 
   return ncclSuccess;
 }
 
+ncclResult_t ncclStrongStreamAcquire(ncclCudaGraph graph, ncclStrongStream* ss, bool concurrent,
+                                     hggcStream_t* workStream) {
+  if (ncclCudaGraphValid(graph) || concurrent) return ncclInvalidUsage;
+  // Native HGGC calls bypass the helpers that mark the serial event dirty.
+  NCCLCHECK(ncclStrongStreamAcquireUncaptured(ss, graph.graphUsageMode));
+  *workStream = ss->hggcStream;
+  return ncclSuccess;
+}
+
+ncclResult_t ncclStrongStreamRelease(ncclCudaGraph graph, ncclStrongStream* ss, bool concurrent) {
+  if (ncclCudaGraphValid(graph) || concurrent) return ncclInvalidUsage;
+  return ncclStrongStreamRelease(graph, ss);
+}
+
 static ncclResult_t checkGraphId(struct ncclStrongStreamGraph* g, unsigned long long id) {
   if (g == nullptr || g->graphId != id) {
     ERROR("Expected graph id=%llu was not at head of strong stream's internal list.", id);

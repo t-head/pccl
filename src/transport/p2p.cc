@@ -1190,16 +1190,26 @@ static ncclResult_t ipcRegisterBuffer(ncclComm_t comm, const void* userbuff, siz
 
     if (*regBufFlag) {
       if (needUpdate) {
-        /*hggcStream_t hostStream, deviceStream;*/
-        NCCLCHECKGOTO(ncclStrongStreamAcquireUncaptured(&comm->sharedRes->hostStream, comm->config.graphUsageMode), ret, fail);
-        NCCLCHECKGOTO(ncclStrongStreamAcquire(ncclCudaGraphNone(comm->config.graphUsageMode), &comm->sharedRes->deviceStream), ret, fail);
-        if (regRecord->regIpcAddrs.devPeerRmtAddrs == NULL) {
-          NCCLCHECKGOTO(ncclHggcCallocAsync(&regRecord->regIpcAddrs.devPeerRmtAddrs, comm->localRanks, NULL, comm->sharedRes->hostStream.hggcStream, comm->memManager), ret, fail);
+        ncclCudaGraph noGraph = ncclCudaGraphNone(comm->config.graphUsageMode);
+        hggcStream_t hostStream, deviceStream = nullptr;
+        auto& ipc = regRecord->regIpcAddrs;
+        NCCLCHECKGOTO(ncclStrongStreamAcquire(noGraph, &comm->sharedRes->hostStream, /*concurrent=*/false,
+                                              &hostStream), ret, fail);
+        NCCLCHECKGOTO(ncclStrongStreamAcquire(noGraph, &comm->sharedRes->deviceStream, /*concurrent=*/false,
+                                              &deviceStream), ret, releaseStreams);
+        if (ipc.devPeerRmtAddrs == nullptr) {
+          NCCLCHECKGOTO(ncclHggcCallocAsync(&ipc.devPeerRmtAddrs, comm->localRanks, nullptr, hostStream,
+                                            comm->memManager), ret, releaseStreams);
         }
-        NCCLCHECKGOTO(ncclHggcMemcpyAsync(regRecord->regIpcAddrs.devPeerRmtAddrs, regRecord->regIpcAddrs.hostPeerRmtAddrs, comm->localRanks, comm->sharedRes->hostStream.hggcStream), ret, fail);
-        NCCLCHECKGOTO(ncclStrongStreamWaitStream(ncclCudaGraphNone(comm->config.graphUsageMode), &comm->sharedRes->deviceStream, &comm->sharedRes->hostStream), ret, fail);
-        NCCLCHECKGOTO(ncclStrongStreamRelease(ncclCudaGraphNone(comm->config.graphUsageMode), &comm->sharedRes->hostStream), ret, fail);
-        NCCLCHECKGOTO(ncclStrongStreamRelease(ncclCudaGraphNone(comm->config.graphUsageMode), &comm->sharedRes->deviceStream), ret, fail);
+        NCCLCHECKGOTO(ncclHggcMemcpyAsync(ipc.devPeerRmtAddrs, ipc.hostPeerRmtAddrs, comm->localRanks, hostStream),
+                      ret, releaseStreams);
+        NCCLCHECKIGNORE(ncclStreamWaitStream(deviceStream, hostStream, comm->sharedRes->scratchEvent), ret);
+      releaseStreams:
+        NCCLCHECKIGNORE(ncclStrongStreamRelease(noGraph, &comm->sharedRes->hostStream, /*concurrent=*/false), ret);
+        if (deviceStream) {
+          NCCLCHECKIGNORE(ncclStrongStreamRelease(noGraph, &comm->sharedRes->deviceStream, /*concurrent=*/false), ret);
+        }
+        if (ret != ncclSuccess) goto fail;
       }
       if (type == NCCL_IPC_COLLECTIVE) {
         peerRmtAddrs = regRecord->regIpcAddrs.devPeerRmtAddrs;

@@ -52,22 +52,28 @@ ncclResult_t initChannel(ncclComm_t comm, int channelId) {
     }
   }
 
-  NCCLCHECK(ncclStrongStreamAcquireUncaptured(&comm->sharedRes->deviceStream, comm->config.graphUsageMode));
+  ncclCudaGraph noGraph = ncclCudaGraphNone(comm->config.graphUsageMode);
+  hggcStream_t deviceStream;
+  NCCLCHECK(ncclStrongStreamAcquire(noGraph, &comm->sharedRes->deviceStream, /*concurrent=*/false, &deviceStream));
 
   // Ring index to user rank table.
-  NCCLCHECK(ncclHggcCallocAsync(&channel->ring.devUserRanks, comm->nRanks, &(comm->devMemUsed), comm->sharedRes->deviceStream.hggcStream, comm->memManager, ncclMemOffload));
+  NCCLCHECK(ncclHggcCallocAsync(&channel->ring.devUserRanks, comm->nRanks,
+                                &(comm->devMemUsed), deviceStream, comm->memManager, ncclMemOffload));
   NCCLCHECK(ncclCalloc(&channel->ring.userRanks, comm->nRanks));
 
   channel->nSpinsBeforeReportHang = DIVUP(ncclParamStateMonitorTimeoutMs, 1e3) * SPINS_BEFORE_REPORT_HANG_PER_SEC;
   NCCLCHECK(ncclHggcHostCalloc(&channel->hostDevIndexLevel1, 1, &(comm->pinnedMemUsed)));
   NCCLCHECK(ncclHggcHostCalloc(&channel->hostDevIndexLevel2, 1, &(comm->pinnedMemUsed)));
-  NCCLCHECK(ncclHggcCallocAsyncLegacy(&channel->devIndexLevel1, 1, &(comm->devMemUsed), comm->sharedRes->deviceStream.hggcStream, comm->memManager));
-  NCCLCHECK(ncclHggcCallocAsyncLegacy(&channel->devPerKernelBatchCounter, 1, &(comm->devMemUsed), comm->sharedRes->deviceStream.hggcStream, comm->memManager));
+  NCCLCHECK(ncclHggcCallocAsyncLegacy(&channel->devIndexLevel1, 1,
+                                      &(comm->devMemUsed), deviceStream, comm->memManager));
+  NCCLCHECK(ncclHggcCallocAsyncLegacy(&channel->devPerKernelBatchCounter, 1,
+                                      &(comm->devMemUsed), deviceStream, comm->memManager));
 
 #ifdef NO_TSM
-  NCCLCHECK(ncclHggcCallocAsyncLegacy(&channel->shmem, 1, &(comm->devMemUsed), comm->sharedRes->deviceStream.hggcStream, comm->memManager));
+  NCCLCHECK(ncclHggcCallocAsyncLegacy(&channel->shmem, 1, &(comm->devMemUsed), deviceStream, comm->memManager));
   if (pcclPatEnable(comm)) {
-    NCCLCHECK(ncclHggcCallocAsyncLegacy((char**)&channel->patShmem, NCCL_PAT_SHMEM_SIZE, &(comm->devMemUsed), comm->sharedRes->deviceStream.hggcStream, comm->memManager));
+    NCCLCHECK(ncclHggcCallocAsyncLegacy((char**)&channel->patShmem, NCCL_PAT_SHMEM_SIZE,
+                                        &(comm->devMemUsed), deviceStream, comm->memManager));
   } else {
     channel->patShmem = nullptr;
   }
@@ -75,7 +81,7 @@ ncclResult_t initChannel(ncclComm_t comm, int channelId) {
 
   /* guarantee addr has been copied into channel->devPeers */
   NCCLCHECK(ncclStrongStreamSynchronize(&comm->sharedRes->deviceStream));
-  NCCLCHECK(ncclStrongStreamRelease(ncclCudaGraphNone(comm->config.graphUsageMode), &comm->sharedRes->deviceStream));
+  NCCLCHECK(ncclStrongStreamRelease(noGraph, &comm->sharedRes->deviceStream, /*concurrent=*/false));
   return ncclSuccess;
 }
 

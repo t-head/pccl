@@ -78,6 +78,12 @@ ncclResult_t ncclStrongStreamAcquireUncaptured(struct ncclStrongStream* ss, int 
 // Release-fence of the strong stream.
 ncclResult_t ncclStrongStreamRelease(struct ncclCudaGraph graph, struct ncclStrongStream* ss);
 
+// For uncaptured work, acquire a stream that the caller can enqueue on
+// directly. Captured work still uses the two-argument overloads.
+ncclResult_t ncclStrongStreamAcquire(struct ncclCudaGraph graph, struct ncclStrongStream* ss,
+                                     bool concurrent, hggcStream_t* workStream);
+ncclResult_t ncclStrongStreamRelease(struct ncclCudaGraph graph, struct ncclStrongStream* ss, bool concurrent);
+
 // Add a host launch to the stream.
 ncclResult_t ncclStrongStreamLaunchHost(
   struct ncclCudaGraph graph, struct ncclStrongStream* ss,

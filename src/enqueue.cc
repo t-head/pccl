@@ -1114,11 +1114,13 @@ static ncclResult_t uploadWork(ncclComm_t comm, struct ncclKernelPlan* plan) {
       struct uploadWork_cleanup_t* cleanup = nullptr;
       hggcStreamCaptureMode mode = hggcStreamCaptureModeRelaxed;
       void* fifoBufDev = nullptr;
-      hggcStream_t deviceStream = comm->sharedRes->deviceStream.hggcStream; // todo
+      ncclCudaGraph noGraph = ncclCudaGraphNone(comm->config.graphUsageMode);
+      hggcStream_t deviceStream;
 
       HGGCCHECKGOTO(hggcThreadExchangeStreamCaptureMode(&mode), result, fail);
 
-      NCCLCHECKGOTO(ncclStrongStreamAcquire(ncclCudaGraphNone(comm->config.graphUsageMode), &comm->sharedRes->deviceStream), result, fail);
+      NCCLCHECKGOTO(ncclStrongStreamAcquire(noGraph, &comm->sharedRes->deviceStream, /*concurrent=*/false,
+                                            &deviceStream), result, fail);
 
       HGGCCHECKGOTO(hggcMallocAsync(&fifoBufDev, workBytes, comm->memPool, deviceStream), result, fail);
       plan->workBufPersistent = fifoBufDev;
@@ -1136,7 +1138,8 @@ static ncclResult_t uploadWork(ncclComm_t comm, struct ncclKernelPlan* plan) {
       cleanup->hostBuf = fifoBufHost;
       ncclIntruQueueEnqueue(&comm->eventCallbackQueue, (struct ncclCommEventCallback *)cleanup);
 
-      NCCLCHECKGOTO(ncclStrongStreamRelease(ncclCudaGraphNone(comm->config.graphUsageMode), &comm->sharedRes->deviceStream), result, fail);
+      NCCLCHECKGOTO(ncclStrongStreamRelease(noGraph, &comm->sharedRes->deviceStream, /*concurrent=*/false),
+                    result, fail);
       NCCLCHECKGOTO(ncclCommPollEventCallbacks(comm, /*waitSome=*/false), result, fail);
 
     finish_scope:
