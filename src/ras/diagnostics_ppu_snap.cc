@@ -7,6 +7,7 @@
 
 #include <dlfcn.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -18,6 +19,7 @@
 #include <memory>
 #include <mutex>
 
+#include "alloc.h"
 #include "checks.h"
 #include "comm.h"
 #include "diagnostics_checks.h"
@@ -30,17 +32,18 @@ enum pcclPpuSnapStatus : uint32_t {
   PpuSnapSubmitted,
   PpuSnapUnavailable,
   PpuSnapBusy,
-  PpuSnapDuplicate
+  PpuSnapDuplicate,
+  PpuSnapChecked
 };
 
-// Only submission status and the reserved directory travel through RAS.
+// RAS reports prerequisites and submission status before the deferred capture runs.
 struct pcclPpuSnapData {
   int64_t busId;
   int64_t pid;
   pcclPpuSnapStatus status;
   int32_t device;
   char host[64];
-  char summary[384];
+  char message[384];
   char runDirectory[768];
 };
 
@@ -59,18 +62,71 @@ struct pcclPpuSnapBatch {
 // The RAS thread queues and consumes one local dump batch at a time.
 pcclPpuSnapBatch batch;
 
-bool findDevice(pcclPpuSnapData& record) {
-  char bdf[32];
-  if (record.busId < 0 || int64ToBusId(record.busId, bdf) != ncclSuccess) {
-    snprintf(record.summary, sizeof(record.summary), "PCI BDF is unavailable");
-    return false;
-  }
+using CaptureDevice = int (*)(int, const char*, char*, size_t);
+using SnapLibrary = std::unique_ptr<void, int (*)(void*)>;
 
+CaptureDevice loadCapture(SnapLibrary& lib, char* error, size_t size) {
+  lib.reset(dlopen("libppu_snap.so", RTLD_NOW | RTLD_LOCAL));
+  auto capture = lib ? reinterpret_cast<CaptureDevice>(dlsym(lib.get(), "ppu_snap_try_capture_device")) : nullptr;
+  if (!capture) {
+    const char* reason = dlerror();
+    const char* action = lib ? "Update libppu_snap.so to a version with ppu_snap_try_capture_device"
+                             : "Install libppu_snap.so and check LD_LIBRARY_PATH for the application";
+    snprintf(error, size, "Cannot start capture. %s (%s)", action, reason ? reason : "loader error");
+  }
+  return capture;
+}
+
+// These prerequisites are shared by all PPUs in this process.
+struct pcclPpuSnapEnvironment {
+  char error[256];
+  char warnings[256];
+};
+
+void appendAccessWarning(char* text, size_t size, const char* path, const char* impact, const char* action) {
+  const int error = errno;
+  const size_t used = strlen(text);
+  snprintf(text + used, size - used, "%s%s (%s). %s. %s.", used ? " " : "", path,
+           error == ENOENT ? "missing" : strerror(error), impact, action);
+}
+
+void checkMemoryDevice(pcclPpuSnapEnvironment& env, const char* path, const char* impact, const char* onMissing) {
+  int fd = open(path, O_RDONLY | O_CLOEXEC);
+  if (fd < 0)
+    appendAccessWarning(env.warnings, sizeof(env.warnings), path, impact,
+                        errno == ENOENT ? onMissing : "Check read permissions");
+  else
+    close(fd);
+}
+
+void checkEnvironment(pcclPpuSnapEnvironment& env) {
+  if (pcclParamStateMonitorDumpWhenExceptionDisable() != 0) {
+    snprintf(env.error, sizeof(env.error), "Capture disabled. Set PCCL_STATE_MONITOR_DUMP_WHEN_EXCEPTION_DISABLE=0");
+    return;
+  }
+  SnapLibrary lib(nullptr, dlclose);
+  if (!loadCapture(lib, env.error, sizeof(env.error))) return;
+  // The driver opens the debugfs root to lock and enumerate devices.
+  if (faccessat(AT_FDCWD, "/sys/kernel/debug/alixpu/", R_OK | X_OK, AT_EACCESS) != 0) {
+    const int error = errno;
+    snprintf(env.error, sizeof(env.error),
+             "Cannot start capture. Cannot access /sys/kernel/debug/alixpu (%s). %sCheck debugfs mount and permissions",
+             strerror(error), error == EACCES || error == EPERM
+                                  ? "By default, the application process needs root privileges for capture. "
+                                  : "");
+    return;
+  }
+  checkMemoryDevice(env, "/dev/fmem", "Host reads may fail", "Load fmem.ko on host and map /dev/fmem");
+  checkMemoryDevice(env, "/dev/mem", "Device reads may fail", "Check device mapping");
+}
+
+bool findDevice(pcclPpuSnapData& record, const char* bdf) {
   char information[128];
   snprintf(information, sizeof(information), "/proc/driver/alixpu/ppus/%s/information", bdf);
   FILE* input = fopen(information, "r");
   if (input == nullptr) {
-    snprintf(record.summary, sizeof(record.summary), "Cannot read %s: %s", information, strerror(errno));
+    snprintf(record.message, sizeof(record.message), "Cannot read %s (%s). Check driver procfs mounts and permissions",
+             information, strerror(errno));
     return false;
   }
   char* line = nullptr;
@@ -86,13 +142,27 @@ bool findDevice(pcclPpuSnapData& record) {
   free(line);
   fclose(input);
   if (minor < 1 || minor > 4096) {
-    snprintf(record.summary, sizeof(record.summary), "Missing or invalid Device Minor in %s", information);
+    snprintf(record.message, sizeof(record.message), "Invalid Device Minor in %s. Check the installed PPU driver",
+             information);
     return false;
   }
 
   // Convert the one-based Device Minor to the zero-based debugfs PPU index.
   record.device = minor - 1;
   return true;
+}
+
+void checkDeviceEnvironment(pcclPpuSnapData& record, const char* bdf) {
+  // Check permissions without reading hardware data or taking the driver's capture lock.
+  char path[128];
+  snprintf(path, sizeof(path), "/sys/kernel/debug/alixpu/PPU%d/", record.device);
+  if (faccessat(AT_FDCWD, path, R_OK | X_OK, AT_EACCESS) != 0) {
+    appendAccessWarning(record.message, sizeof(record.message), path, "Device data may be incomplete", "Check debugfs");
+  }
+  snprintf(path, sizeof(path), "/sys/bus/pci/devices/%s/resource", bdf);
+  if (faccessat(AT_FDCWD, path, R_OK, AT_EACCESS) != 0) {
+    appendAccessWarning(record.message, sizeof(record.message), path, "BAR lookup may fail", "Check sysfs access");
+  }
 }
 
 bool monitorCaptureTriggered(const rasDiagnosticsContext* ctx, int64_t busId, bool mark) {
@@ -120,15 +190,11 @@ void recordSubmission(const rasDiagnosticsContext* ctx, pcclPpuSnapData& record,
   if (len < sizeof(record.runDirectory)) {
     memcpy(record.runDirectory, task.runDirectory, len + 1);
   } else {
-    snprintf(record.summary, sizeof(record.summary), "Directory path exceeds report limit");
+    snprintf(record.message, sizeof(record.message), "Directory path exceeds report limit. Shorten PCCL_DEBUG_DUMP_DIR");
   }
 }
 
-void prepareCapture(const rasDiagnosticsContext* ctx, pcclPpuSnapData& record, char* root, bool busy) {
-  if (pcclParamStateMonitorDumpWhenExceptionDisable() != 0) {
-    snprintf(record.summary, sizeof(record.summary), "Disabled by PCCL_STATE_MONITOR_DUMP_WHEN_EXCEPTION_DISABLE");
-    return;
-  }
+void submitCapture(const rasDiagnosticsContext* ctx, pcclPpuSnapData& record, char* root, bool busy) {
   if (monitorCaptureTriggered(ctx, record.busId, /*mark*/false)) {
     record.status = PpuSnapDuplicate;
     return;
@@ -150,19 +216,19 @@ void prepareCapture(const rasDiagnosticsContext* ctx, pcclPpuSnapData& record, c
     record.status = PpuSnapBusy;
     return;
   }
-  if (!findDevice(record)) return;
-
   if (root[0] == '\0') {
     char rootPath[PATH_MAX + 1] = {};
     int rootLength = 0;
     if (createOrFillDumpDir(rootPath, PATH_MAX, "ppu_snap", &rootLength) != ncclSuccess ||
         rootLength <= 0 || rootLength >= PATH_MAX) {
-      snprintf(record.summary, sizeof(record.summary), "Cannot create PPU snapshot directory under the RAS dump root");
+      snprintf(record.message, sizeof(record.message),
+               "Cannot create snapshot directory. Check PCCL_DEBUG_DUMP_DIR, write access and dump quota");
       return;
     }
     if (realpath(rootPath, root) == nullptr) {
       root[0] = '\0';
-      snprintf(record.summary, sizeof(record.summary), "Cannot resolve PPU snapshot directory: %s", strerror(errno));
+      snprintf(record.message, sizeof(record.message), "Cannot resolve dump directory (%s). Check PCCL_DEBUG_DUMP_DIR",
+               strerror(errno));
       return;
     }
   }
@@ -170,11 +236,13 @@ void prepareCapture(const rasDiagnosticsContext* ctx, pcclPpuSnapData& record, c
   auto& task = batch.tasks[batch.count];
   const int len = snprintf(task.runDirectory, sizeof(task.runDirectory), "%s/capture-XXXXXX", root);
   if (len < 0 || static_cast<size_t>(len) + sizeof("/capture/snapshot.tgz") > PATH_MAX) {
-    snprintf(record.summary, sizeof(record.summary), "PPU snapshot directory path too long");
+    snprintf(record.message, sizeof(record.message), "Snapshot path too long. Shorten PCCL_DEBUG_DUMP_DIR");
     return;
   }
   if (mkdtemp(task.runDirectory) == nullptr) {
-    snprintf(record.summary, sizeof(record.summary), "Cannot create PPU snapshot directory: %s", strerror(errno));
+    snprintf(record.message, sizeof(record.message),
+             "Cannot create snapshot directory (%s). Check write access and free space under PCCL_DEBUG_DUMP_DIR",
+             strerror(errno));
     return;
   }
 
@@ -182,6 +250,26 @@ void prepareCapture(const rasDiagnosticsContext* ctx, pcclPpuSnapData& record, c
   task.device = record.device;
   batch.count++;
   recordSubmission(ctx, record, task);
+}
+
+void prepareSnapshot(const rasDiagnosticsContext* ctx, pcclPpuSnapData& record, const pcclPpuSnapEnvironment& env,
+                     char* root, bool busy) {
+  if (env.error[0]) {
+    snprintf(record.message, sizeof(record.message), "%s", env.error);
+    return;
+  }
+  char bdf[32];
+  if (record.busId < 0 || int64ToBusId(record.busId, bdf) != ncclSuccess) {
+    snprintf(record.message, sizeof(record.message), "Cannot identify the PPU. Check the device PCI bus ID");
+    return;
+  }
+  if (!findDevice(record, bdf)) return;
+
+  snprintf(record.message, sizeof(record.message), "%s", env.warnings);
+  checkDeviceEnvironment(record, bdf);
+
+  if (ctx->triggerLocalDump) submitCapture(ctx, record, root, busy);
+  else record.status = PpuSnapChecked;
 }
 
 // The driver may fail before creating its own capture.log.
@@ -197,18 +285,16 @@ void recordCaptureError(const pcclPpuSnapTask& task, const char* error) {
 }
 
 bool captureDevice(const pcclPpuSnapTask& task) {
-  using CaptureDevice = int (*)(int, const char*, char*, size_t);
-  std::unique_ptr<void, int (*)(void*)> lib(dlopen("libppu_snap.so", RTLD_NOW | RTLD_LOCAL), dlclose);
-  auto capture = lib ? reinterpret_cast<CaptureDevice>(dlsym(lib.get(), "ppu_snap_try_capture_device")) : nullptr;
+  char error[384] = {};
+  SnapLibrary lib(nullptr, dlclose);
+  auto capture = loadCapture(lib, error, sizeof(error));
   if (!capture) {
-    const char* reason = dlerror();
-    recordCaptureError(task, reason ? reason : "ppu_snap_try_capture_device unavailable");
+    recordCaptureError(task, error);
     return true;
   }
 
   char directory[PATH_MAX + sizeof("/capture")];
   snprintf(directory, sizeof(directory), "%s/capture", task.runDirectory);
-  char error[384] = {};
   const int status = capture(task.device, directory, error, sizeof(error));
   if (status == EBUSY) return false;
   if (status == 0) {
@@ -271,11 +357,12 @@ void rasPpuSnapCancelPending() {
 ncclResult_t rasDiagnosticsPpuSnapCollectLocal(const rasDiagnosticsContext* ctx, rasDiagnosticsLocalData* data) {
   if (data == nullptr || ctx == nullptr) return ncclInvalidArgument;
   *data = {};
-  if (!ctx->triggerLocalDump) return ncclSuccess;
 
-  // Several communicators can share a device. Capture it once per local dump and keep each rank header.
+  // Check each local device once even when several communicators share it.
   NCCLCHECK(rasDiagnosticsCollectLocalRecords(ctx, sizeof(pcclPpuSnapData), fillDeviceIdentity, data));
   if (data->nRecords == 0) return ncclSuccess;
+  pcclPpuSnapEnvironment env = {};
+  checkEnvironment(env);
   const bool busy = batch.count != 0;
   char root[PATH_MAX + 1] = {};
   std::map<int64_t, pcclPpuSnapData*> snapshotsByBusId;
@@ -286,14 +373,14 @@ ncclResult_t rasDiagnosticsPpuSnapCollectLocal(const rasDiagnosticsContext* ctx,
       auto& snapshot = snapshotsByBusId[record->busId];
       if (snapshot == nullptr) {
         snapshot = record;
-        prepareCapture(ctx, *record, root, busy);
+        prepareSnapshot(ctx, *record, env, root, busy);
       } else {
         *record = *snapshot;
       }
     } catch (const std::exception& error) {
       // Keep other devices and checks available if preparation fails.
       record->status = PpuSnapUnavailable;
-      snprintf(record->summary, sizeof(record->summary), "%s", error.what());
+      snprintf(record->message, sizeof(record->message), "%s", error.what());
     }
   }
   return ncclSuccess;
@@ -302,43 +389,96 @@ ncclResult_t rasDiagnosticsPpuSnapCollectLocal(const rasDiagnosticsContext* ctx,
 ncclResult_t rasDiagnosticsPpuSnapSummarize(const rasDiagnosticsContext* ctx, const rasDiagnosticsReporter* reporter,
                                             const char* data, int nData) {
   if (ctx == nullptr || reporter == nullptr || reporter->emit == nullptr) return ncclInvalidArgument;
-  if (!ctx->triggerLocalDump) return ncclSuccess;
+  if (!ctx->triggerLocalDump && ctx->summaryOnly) return ncclSuccess;
   const size_t stride = rasDiagnosticsLocalRecordStride(sizeof(pcclPpuSnapData));
   if (nData < 0 || static_cast<size_t>(nData) % stride != 0 || (nData != 0 && data == nullptr)) {
     return ncclInternalError;
   }
   if (nData == 0) {
-    NCCLCHECK(rasDiagnosticsReport(reporter, RAS_DIAG_TAG_INFO, "PPU snapshot: no submission records received"));
+    NCCLCHECK(rasDiagnosticsReport(reporter, RAS_DIAG_TAG_INFO, "PPU snapshot: no %s records received",
+                                    ctx->triggerLocalDump ? "submission" : "environment check"));
   }
 
-  const char* statuses[] = {"submitted", "unavailable", "busy", "duplicate request skipped"};
-  for (size_t offset = 0; offset < static_cast<size_t>(nData); offset += stride) {
-    const auto* rank = rasDiagnosticsRankHeaderFromRecord(data + offset);
+  ncclResult_t ret = ncclSuccess;
+  const int nRecords = nData / stride;
+  char* records = nullptr;
+  bool* covered = nullptr;
+  bool allPassed = nData > 0 && ctx->nLegTimeouts == 0;
+  const char* statuses[] = {"submitted", "unavailable", "busy", "duplicate request skipped", "limited access"};
+  if (nRecords > 0) {
+    NCCLCHECK(ncclCalloc(&records, nData));
+    memcpy(records, data, nData);
+    qsort(records, nRecords, stride, rasDiagnosticsRankHeaderCompare);
+  }
+  if (!ctx->triggerLocalDump && nRecords > 1) NCCLCHECKGOTO(ncclCalloc(&covered, nRecords), ret, exit);
+
+  for (int i = 0; i < nRecords; i++) {
+    if (covered && covered[i]) continue;
+    const char* record = records + i * stride;
+    const auto* rank = rasDiagnosticsRankHeaderFromRecord(record);
     pcclPpuSnapData result;
-    memcpy(&result, data + offset + sizeof(*rank), sizeof(result));
-    if (result.status > PpuSnapDuplicate) return ncclInternalError;
+    memcpy(&result, record + sizeof(*rank), sizeof(result));
+    if (result.status > PpuSnapChecked) {
+      ret = ncclInternalError;
+      goto exit;
+    }
     result.host[sizeof(result.host) - 1] = '\0';
-    result.summary[sizeof(result.summary) - 1] = '\0';
+    result.message[sizeof(result.message) - 1] = '\0';
     result.runDirectory[sizeof(result.runDirectory) - 1] = '\0';
+    if (result.status == PpuSnapChecked && !result.message[0]) continue;
+    allPassed = false;
+    // Group identical environment warnings within the same communicator.
+    if (covered && result.message[0]) {
+      int ranks[RAS_DIAG_RANK_SET_MAX] = {rank->commRank};
+      int stored = 1, count = 1;
+      for (int j = i + 1; j < nRecords; j++) {
+        if (covered[j]) continue;
+        const char* next = records + j * stride;
+        const auto* otherRank = rasDiagnosticsRankHeaderFromRecord(next);
+        if (rasDiagnosticsCommIdCompare(&rank->commId, &otherRank->commId) != 0) break;
+        const auto* other = reinterpret_cast<const pcclPpuSnapData*>(next + sizeof(*otherRank));
+        if (other->status != result.status) continue;
+        if (strncmp(other->message, result.message, sizeof(result.message) - 1) != 0) continue;
+        covered[j] = true;
+        if (stored < RAS_DIAG_RANK_SET_MAX) ranks[stored++] = otherRank->commRank;
+        ++count;
+      }
+      if (count > 1) {
+        char rankSet[128];
+        rasDiagnosticsFormatRankSet(rankSet, sizeof(rankSet), ranks, stored, count);
+        NCCLCHECKGOTO(rasDiagnosticsReport(reporter, "[WARN] ", "PPU snapshot comm 0x%lx rank(s) %s: %s - %s",
+                                          static_cast<unsigned long>(rank->commId.commHash), rankSet,
+                                          statuses[result.status], result.message), ret, exit);
+        continue;
+      }
+    }
     char bdf[32] = "unknown";
-    if (result.busId >= 0) NCCLCHECK(int64ToBusId(result.busId, bdf));
+    if (result.busId >= 0) NCCLCHECKGOTO(int64ToBusId(result.busId, bdf), ret, exit);
     char device[24] = " PPU?";
     if (result.status == PpuSnapDuplicate) device[0] = '\0';
     else if (result.device >= 0) snprintf(device, sizeof(device), " PPU%d", result.device);
-    NCCLCHECK(rasDiagnosticsReport(reporter, RAS_DIAG_TAG_INFO,
-                                  "PPU snapshot comm 0x%lx rank %d host %s pid %ld BDF %s%s: %s%s%s",
-                                  static_cast<unsigned long>(rank->commId.commHash), rank->commRank, result.host,
-                                  static_cast<long>(result.pid), bdf, device, statuses[result.status],
-                                  result.summary[0] ? " - " : "", result.summary));
+    NCCLCHECKGOTO(rasDiagnosticsReport(reporter, result.message[0] ? "[WARN] " : RAS_DIAG_TAG_INFO,
+                                      "PPU snapshot comm 0x%lx rank %d host %s pid %ld BDF %s%s: %s%s%s",
+                                      static_cast<unsigned long>(rank->commId.commHash), rank->commRank, result.host,
+                                      static_cast<long>(result.pid), bdf, device, statuses[result.status],
+                                      result.message[0] ? " - " : "", result.message), ret, exit);
     if (result.runDirectory[0] != '\0') {
-      NCCLCHECK(rasDiagnosticsReport(reporter, RAS_DIAG_TAG_INFO, "PPU snapshot directory on %s: %s",
-                                    result.host, result.runDirectory));
+      NCCLCHECKGOTO(rasDiagnosticsReport(reporter, RAS_DIAG_TAG_INFO, "PPU snapshot directory on %s: %s",
+                                        result.host, result.runDirectory), ret, exit);
     }
   }
-  if (ctx->nLegTimeouts > 0) {
-    NCCLCHECK(rasDiagnosticsReport(reporter, RAS_DIAG_TAG_INFO,
-                                  "PPU snapshot submissions incomplete: %d response leg(s) timed out",
-                                  ctx->nLegTimeouts));
+  if (!ctx->triggerLocalDump && allPassed) {
+    NCCLCHECKGOTO(rasDiagnosticsReport(reporter, RAS_DIAG_TAG_OK,
+                                      "PPU snapshot environment checks passed for all reported devices"), ret, exit);
   }
-  return ncclSuccess;
+  if (ctx->nLegTimeouts > 0) {
+    NCCLCHECKGOTO(rasDiagnosticsReport(reporter, RAS_DIAG_TAG_INFO,
+                                      "PPU snapshot %s incomplete: %d response leg(s) timed out",
+                                      ctx->triggerLocalDump ? "submissions" : "environment checks", ctx->nLegTimeouts),
+                  ret, exit);
+  }
+exit:
+  free(records);
+  free(covered);
+  return ret;
 }
