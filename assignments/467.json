@@ -1,0 +1,21 @@
+{
+  "classification": {
+    "base_ref": "main",
+    "head_sha": "1bde213095260828b2a00530e488b80728016e57",
+    "input_fingerprint": "e1ebd7cf058d49a0ca0540f7c19fb22ea2a371f97e55a89af80492cdb9403999",
+    "omitted_patches": [],
+    "pr_number": 467,
+    "proposal": {
+      "additional_modules": [],
+      "modules": [
+        "kernels"
+      ],
+      "reason": "src/collectives/device/common_kernel.h implements the core functional change by restructuring built-in collective device-kernel reduction/copy paths (new low-register bulk path, scalarized warp-uniform pointer/int handling, and architecture-gated unroll behavior) to reduce register pressure and spilling; this is native device-kernel execution logic owned by kernels. src/collectives/device/common.h tightens __launch_bounds__ for native collective kernels, which is part of how these built-in kernels are generated/executed rather than an independent transport/CI/workflow policy change."
+    },
+    "run_number": 1091
+  },
+  "pending_run_id": 52488635038,
+  "reviewers": {
+    "kernels": 340404662
+  }
+}
