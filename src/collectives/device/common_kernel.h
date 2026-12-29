@@ -742,7 +742,6 @@ struct BULK_MULTI128<FUNC, int64_t> {
     x.l2.x = MULTI<FUNC, int64_t>()(fn, x.l2.x, y.l2.x);
     x.l2.y = MULTI<FUNC, int64_t>()(fn, x.l2.y, y.l2.y);
     x.i4 = __ppu_swizzle_bulk_b32x4(x.i4);
-    y.i4 = __ppu_swizzle_bulk_b32x4(y.i4);
   }
   __device__ void preOp(FUNC fn, Pack128 &x) const {
     x.i4 = __ppu_swizzle_bulk_b32x4(x.i4);
@@ -766,7 +765,6 @@ struct BULK_MULTI128<FUNC, uint64_t> {
     x.l2.x = MULTI<FUNC, uint64_t>()(fn, x.l2.x, y.l2.x);
     x.l2.y = MULTI<FUNC, uint64_t>()(fn, x.l2.y, y.l2.y);
     x.i4 = __ppu_swizzle_bulk_b32x4(x.i4);
-    y.i4 = __ppu_swizzle_bulk_b32x4(y.i4);
   }
   __device__ void preOp(FUNC fn, Pack128 &x) const {
     x.i4 = __ppu_swizzle_bulk_b32x4(x.i4);
@@ -790,7 +788,6 @@ struct BULK_MULTI128<FUNC, double> {
     x.l2.x = MULTI<FUNC, double>()(fn, x.l2.x, y.l2.x);
     x.l2.y = MULTI<FUNC, double>()(fn, x.l2.y, y.l2.y);
     x.i4 = __ppu_swizzle_bulk_b32x4(x.i4);
-    y.i4 = __ppu_swizzle_bulk_b32x4(y.i4);
   }
   __device__ void preOp(FUNC fn, Pack128 &x) const {
     x.i4 = __ppu_swizzle_bulk_b32x4(x.i4);
@@ -981,6 +978,7 @@ __device__ __forceinline__ void ReduceOrCopyMulti(const int tid, const int nthre
     offset += Nelem;
   }
 
+#if !(defined(__HGGC_ARCH__) && __HGGC_ARCH__ >= 150)
   // unrolled, by-type (mostly for unaligned buffers)
   int Nelem = (Nrem / (UNROLL*PACKELEMS/2*WARP_SIZE)) * (UNROLL*PACKELEMS/2*WARP_SIZE); // round down
 
@@ -989,6 +987,7 @@ __device__ __forceinline__ void ReduceOrCopyMulti(const int tid, const int nthre
   Nrem -= Nelem;
   if (Nrem == 0) return;
   offset += Nelem;
+#endif
 
   // no unroll, by type. Should finish what's remaining.
   ReduceCopyMulti<FUNC, T, 1, MINSRCS, MAXSRCS, MINDSTS, MAXDSTS>(w, nw, t, fn, preOpSrc0, postOp, nsrcs, srcs, ndsts, dsts, offset, Nrem);
@@ -1101,19 +1100,49 @@ inline __device__ void RemoteBulkStore128(void* p, Pack128& v) {
 template <typename T>
 __device__ int ptrAlign4B(T* ptr) { return (uint64_t)ptr % RMT_BULK_V4_ALIGN_4B; }
 
+// Promote warp-uniform scalar/pointer values to SREGs on PPU >= 1.5 to save VREGs.
+__device__ __forceinline__ int toScalar(int v) {
+#if defined(__HGGC_ARCH__) && __HGGC_ARCH__ >= 150
+  return (int)__ppu_read_firstlane((unsigned int)v);
+#else
+  return v;
+#endif
+}
+
+template <typename T>
+__device__ __forceinline__ T* toScalar(T* p) {
+#if defined(__HGGC_ARCH__) && __HGGC_ARCH__ >= 150
+  uint64_t u = (uint64_t)p;
+  uint32_t lo = __ppu_read_firstlane((uint32_t)u);
+  uint32_t hi = __ppu_read_firstlane((uint32_t)(u >> 32));
+  return (T*)(((uint64_t)hi << 32) | (uint64_t)lo);
+#else
+  return p;
+#endif
+}
+
 template<class FUNC, typename T, int UNROLL, int MINSRCS, int MAXSRCS, int MINDSTS, int MAXDSTS,
   int SRC, int DST, int RTMD, ncclConn_t SENDCONNTYPE, ncclConn_t RECVCONNTYPE>
 __device__ __forceinline__ void ReduceCopy512BMultiBulk(int w, const int nw,
-    FUNC fn, bool preOpSrc0, bool postOp, int nsrcs, const T** s, int ndsts, T** d, const int elemOffset, const int Npack) {
+    FUNC fn, bool preOpSrc0, bool postOp, int nsrcs, const T** s, int ndsts, T** d, int elemOffset, int Npack) {
+  w = toScalar(w);
+  elemOffset = toScalar(elemOffset);
+  Npack = toScalar(Npack);
   const int inc = nw * UNROLL * RMT_BULK_V4_ELEMS;
   int offset = w * UNROLL * RMT_BULK_V4_ELEMS;
   int nMainLoops = Npack - nw;
   int nOptLoops = nMainLoops/(2*nw)*(2*nw);
 
   const T* srcs[MAXSRCS];
-  for (int i=0; i<MAXSRCS; i++) srcs[i] = s[i] + elemOffset + offset;
+  #pragma unroll
+  for (int i=0; i<MAXSRCS; i++) {
+    srcs[i] = toScalar(s[i] + elemOffset + offset);
+  }
   T* dsts[MAXDSTS];
-  for (int i=0; i<MAXDSTS; i++) dsts[i] = d[i] + elemOffset + offset;
+  #pragma unroll
+  for (int i=0; i<MAXDSTS; i++) {
+    dsts[i] = toScalar(d[i] + elemOffset + offset);
+  }
 
   // Start phase: preload current round of data
   Pack128 vals[REG_PHASE_NUM][MAXSRCS][UNROLL];
@@ -1286,6 +1315,102 @@ __device__ __forceinline__ void ReduceCopy512BMultiBulk(int w, const int nw,
   }
 }
 
+template<class FUNC, typename T, int UNROLL, int MINSRCS, int MAXSRCS, int MINDSTS, int MAXDSTS,
+  int SRC, int DST, int RTMD, ncclConn_t SENDCONNTYPE, ncclConn_t RECVCONNTYPE>
+__device__ __forceinline__ void ReduceCopy512BMultiBulkLowReg(int w, const int nw,
+    FUNC fn, bool preOpSrc0, bool postOp, int nsrcs, const T** s, int ndsts, T** d, int elemOffset, int Npack) {
+  w = toScalar(w);
+  elemOffset = toScalar(elemOffset);
+  Npack = toScalar(Npack);
+  const int inc = nw * UNROLL * RMT_BULK_V4_ELEMS;
+  int offset = w * UNROLL * RMT_BULK_V4_ELEMS;
+
+  const T* srcs[MAXSRCS];
+  #pragma unroll
+  for (int i=0; i<MAXSRCS; i++) {
+    srcs[i] = toScalar(s[i] + elemOffset + offset);
+  }
+
+  T* dsts[MAXDSTS];
+  #pragma unroll
+  for (int i=0; i<MAXDSTS; i++) {
+    dsts[i] = toScalar(d[i] + elemOffset + offset);
+  }
+
+  while (w < Npack) {
+    Pack128 acc[UNROLL];
+    Pack128 tmp[UNROLL];
+    #pragma unroll
+    for (int u = 0; u < UNROLL; ++u) {
+      BulkFetch128<BULK_LOAD_CP_CG>(acc[u], srcs[0] + u*RMT_BULK_V4_ELEMS);
+    }
+    if (preOpSrc0) {
+      #pragma unroll
+      for (int u = 0; u < UNROLL; ++u) BULK_MULTI128<FUNC, T>().preOp(fn, acc[u]);
+    }
+
+    #pragma unroll
+    for (int i=1; i<MINSRCS; i++) {
+      #pragma unroll
+      for (int u = 0; u < UNROLL; ++u) {
+        BulkFetch128<BULK_LOAD_CP_CG>(tmp[u], srcs[i] + u*RMT_BULK_V4_ELEMS);
+      }
+      #pragma unroll
+      for (int u = 0; u < UNROLL; ++u) {
+        BULK_MULTI128<FUNC, T>()(fn, acc[u], tmp[u]);
+      }
+    }
+
+    #pragma unroll
+    for (int i=MINSRCS; i<MAXSRCS; i++) {
+      if (i < nsrcs) {
+        #pragma unroll
+        for (int u = 0; u < UNROLL; ++u) {
+          BulkFetch128<BULK_LOAD_CP_CG>(tmp[u], srcs[i] + u*RMT_BULK_V4_ELEMS);
+        }
+        #pragma unroll
+        for (int u = 0; u < UNROLL; ++u) {
+          BULK_MULTI128<FUNC, T>()(fn, acc[u], tmp[u]);
+        }
+      }
+    }
+    if (postOp) {
+      #pragma unroll
+      for (int u = 0; u < UNROLL; ++u) BULK_MULTI128<FUNC, T>().postOp(fn, acc[u]);
+    }
+
+    #pragma unroll
+    for (int u = 0; u < UNROLL; ++u) {
+      if (DST == 1) {
+        BulkStore128<BULK_STORE_CP_CG>(dsts[0] + u*RMT_BULK_V4_ELEMS, acc[u]);
+      }
+      #pragma unroll
+      for (int i = DST; i < MINDSTS; i++) {
+        if (SENDCONNTYPE == CONN_ICN) {
+          RemoteBulkStore128<RMT_BULK_CP_C, RTMD>(dsts[i] + u*RMT_BULK_V4_ELEMS, acc[u]);
+        } else {
+          BulkStore128<BULK_STORE_CP_CG>(dsts[i] + u*RMT_BULK_V4_ELEMS, acc[u]);
+        }
+      }
+      #pragma unroll
+      for (int i=MINDSTS; i<MAXDSTS; i++) {
+        if (i < ndsts) {
+          if (SENDCONNTYPE == CONN_ICN) {
+            RemoteBulkStore128<RMT_BULK_CP_C, RTMD>(dsts[i] + u*RMT_BULK_V4_ELEMS, acc[u]);
+          } else {
+            BulkStore128<BULK_STORE_CP_CG>(dsts[i] + u*RMT_BULK_V4_ELEMS, acc[u]);
+          }
+        }
+      }
+    }
+    #pragma unroll
+    for (int i=0; i<MAXSRCS; i++) srcs[i] += inc;
+    #pragma unroll
+    for (int i=0; i<MAXDSTS; i++) dsts[i] += inc;
+    w += nw;
+  }
+}
+
 template<int UNROLL, class FUNC, typename T, int MINSRCS, int MAXSRCS, int MINDSTS, int MAXDSTS,
   int SRC, int DST, int RTMD, ncclConn_t SENDCONNTYPE, ncclConn_t RECVCONNTYPE>
 __device__ __forceinline__ void ReduceOrCopyMultiBulk(const int tid, const int nthreads,
@@ -1317,8 +1442,19 @@ __device__ __forceinline__ void ReduceOrCopyMultiBulk(const int tid, const int n
     int Nelem = Npack * (RMT_BULK_V4_ELEMS*UNROLL);
 
     if (Npack>0) {
+#if defined(__HGGC_ARCH__) && __HGGC_ARCH__ >= 150
+      constexpr int kLowRegMinSrcs = (__HGGC_ARCH__ == 150) ? 3 : 2;
+      if (MAXSRCS >= kLowRegMinSrcs) {
+        ReduceCopy512BMultiBulkLowReg<FUNC, T, UNROLL, MINSRCS, MAXSRCS, MINDSTS, MAXDSTS,
+          SRC, DST, RTMD, SENDCONNTYPE, RECVCONNTYPE>(w, nw, fn, preOpSrc0, postOp, nsrcs, srcs, ndsts, dsts, offset, Npack);
+      } else {
+        ReduceCopy512BMultiBulk<FUNC, T, UNROLL, MINSRCS, MAXSRCS, MINDSTS, MAXDSTS,
+          SRC, DST, RTMD, SENDCONNTYPE, RECVCONNTYPE>(w, nw, fn, preOpSrc0, postOp, nsrcs, srcs, ndsts, dsts, offset, Npack);
+      }
+#else
       ReduceCopy512BMultiBulk<FUNC, T, UNROLL, MINSRCS, MAXSRCS, MINDSTS, MAXDSTS,
         SRC, DST, RTMD, SENDCONNTYPE, RECVCONNTYPE>(w, nw, fn, preOpSrc0, postOp, nsrcs, srcs, ndsts, dsts, offset, Npack);
+#endif
     }
 
     Nrem -= Nelem;
@@ -1339,6 +1475,7 @@ __device__ __forceinline__ void ReduceOrCopyMultiBulk(const int tid, const int n
     offset += Nelem;
   }
 
+#if !(defined(__HGGC_ARCH__) && __HGGC_ARCH__ >= 150)
   // unrolled, by-type (mostly for unaligned buffers)
   int Nelem = (Nrem / (UNROLL*PACKELEMS/2*WARP_SIZE)) * (UNROLL*PACKELEMS/2*WARP_SIZE); // round down
 
@@ -1347,6 +1484,7 @@ __device__ __forceinline__ void ReduceOrCopyMultiBulk(const int tid, const int n
   Nrem -= Nelem;
   if (Nrem == 0) return;
   offset += Nelem;
+#endif
 
   // no unroll, by type. Should finish what's remaining.
   ReduceCopyMulti<FUNC, T, 1, MINSRCS, MAXSRCS, MINDSTS, MAXDSTS>(w, nw, t, fn, preOpSrc0, postOp, nsrcs, srcs, ndsts, dsts, offset, Nrem);
@@ -1391,7 +1529,10 @@ __device__ __forceinline__ void OneToOneCopyMulti(const int w, const int nw, con
 
 template<typename T, int UNROLL, int NPEERS, int SEND, class FUNC, int SRC, int RTMD, ncclConn_t CONNTYPE>
 __device__ __forceinline__ void OneToOneCopy128bMultiBulk(int w, const int nw, FUNC fn,
-    int npeers, const T** s, T** d, const int elemOffset, const int Npack) {
+    int npeers, const T** s, T** d, int elemOffset, int Npack) {
+  w = toScalar(w);
+  elemOffset = toScalar(elemOffset);
+  Npack = toScalar(Npack);
   if (Npack == 0) return;
   const int inc = nw * UNROLL * RMT_BULK_V4_ELEMS;
   int offset = w * UNROLL * RMT_BULK_V4_ELEMS;
@@ -1401,8 +1542,8 @@ __device__ __forceinline__ void OneToOneCopy128bMultiBulk(int w, const int nw, F
   T* dsts[NPEERS];
   #pragma unroll
   for (int i=0; i<NPEERS; i++) {
-    srcs[i] = s[i]+elemOffset+offset;
-    dsts[i] = d[i]+elemOffset+offset;
+    srcs[i] = toScalar(s[i] + elemOffset + offset);
+    dsts[i] = toScalar(d[i] + elemOffset + offset);
   }
 
   // Start phase: preload current round of data
@@ -1641,6 +1782,7 @@ __device__ __forceinline__ void ScatterGatherMultiBulk(const int tid, const int 
     offset += Nelem;
   }
 
+#if !(defined(__HGGC_ARCH__) && __HGGC_ARCH__ >= 150)
   // unrolled, by-type (mostly for unaligned buffers)
   int Nelem = (Nrem / (UNROLL*PACKELEMS/2*WARP_SIZE)) * (UNROLL*PACKELEMS/2*WARP_SIZE); // round down
 
@@ -1648,6 +1790,7 @@ __device__ __forceinline__ void ScatterGatherMultiBulk(const int tid, const int 
 
   Nrem -= Nelem;
   offset += Nelem;
+#endif
 
   // no unroll, by type. Should finish what's remaining.
   OneToOneCopyMulti<T, 1, NPEERS, FUNC, SRC>(w, nw, t, fn, npeers, srcs, dsts, offset, Nrem);
