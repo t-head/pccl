@@ -38,7 +38,6 @@ static PCCL_PARAM(SymCeThresholdKernelDefault, "SYM_CE_THRESHOLD", -1);
 PCCL_PARAM(CeEnableAr, "CE_ENABLE_AR", 0);
 PCCL_PARAM(CeEnableRs, "CE_ENABLE_RS", 0);
 PCCL_PARAM(CeBroadcastAlgo, "CE_BROADCAST_ALGO", -1);
-PCCL_PARAM(CeBroadcastScatterAgMinSize, "CE_BROADCAST_SCATTER_AG_MIN_SIZE", -1);
 PCCL_PARAM(CeOkiEnableAg, "CE_OKI_ENABLE_AG", 0);
 PCCL_PARAM(CeDieByRank, "CE_DIE_BY_RANK", 1);
 // The same override applies to both defaults, including PCCL_NO_CACHE and NCCL_.
