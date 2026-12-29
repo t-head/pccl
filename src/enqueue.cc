@@ -651,23 +651,18 @@ ncclResult_t ncclLaunchFinish(ncclComm_t comm) {
     HGGCCHECK(hggcEventCreateWithFlags(&comm->sharedRes->scratchEvent, hggcEventDisableTiming));
   }
 
-  // Prepare made the launch stream depend on the previous device work.
-  NCCLCHECKIGNORE(ncclStrongStreamWaitStream(planner->capturingGraph, &comm->sharedRes->deviceStream,
-                                            launchStream, /*b_subsumes_a=*/true), result);
+  // Prepare made the launch stream wait on all of these streams. Its
+  // completion therefore replaces their capture dependencies. Adding a
+  // wait to every user stream would accumulate edges across groups.
+  hggcStream_t deviceStream;
+  NCCLCHECK(ncclStrongStreamAcquiredWorkStream(planner->capturingGraph, &comm->sharedRes->deviceStream,
+                                              /*concurrent=*/false, &deviceStream));
+  NCCLCHECKIGNORE(ncclStreamAdvanceToEvent(planner->capturingGraph, deviceStream, launchStream, finishedEvent), result);
   for (ncclCudaStreamList* l = planner->streams->next; l != nullptr; l = l->next) {
-    if (ncclCudaGraphValid(planner->capturingGraph)) {
-      // Replace dependencies already covered by the launch to keep long graphs linear.
-      NCCLCHECKIGNORE(ncclStrongStreamWaitStream(planner->capturingGraph, l->stream, &comm->sharedRes->deviceStream,
-                                                /*b_subsumes_a=*/true), result);
-    } else {
-      hggcError_t status = hggcStreamWaitEvent(l->stream, finishedEvent, 0);
-      if (status != hggcSuccess) {
-        HGGCCHECKIGNORE(status);
-        if (result == ncclSuccess) result = ncclUnhandledHggcError;
-      }
-    }
+    NCCLCHECKIGNORE(ncclStreamAdvanceToEvent(planner->capturingGraph, l->stream, launchStream, finishedEvent), result);
   }
-  NCCLCHECKIGNORE(ncclStrongStreamRelease(planner->capturingGraph, &comm->sharedRes->deviceStream), result);
+  NCCLCHECKIGNORE(ncclStrongStreamRelease(planner->capturingGraph, &comm->sharedRes->deviceStream,
+                                         /*concurrent=*/false), result);
   return result;
 }
 
@@ -1926,6 +1921,7 @@ ncclResult_t ncclLaunchPrepare(ncclComm_t comm) {
   planner->uploadKernelSeq = 0;
   int nPlans = 0;
   hggcStream_t launchStream = planner->streams->stream;
+  hggcStream_t deviceStream;
   struct ncclKernelPlan* planHead = nullptr;
 
   if (planner->nTasksColl + planner->nTasksP2p != 0 ||
@@ -2056,12 +2052,12 @@ ncclResult_t ncclLaunchPrepare(ncclComm_t comm) {
 
   // The first user stream launches the kernels. It waits directly on all
   // other user streams and the work published by the device strong stream.
-  NCCLCHECKGOTO(ncclStrongStreamAcquire(planner->capturingGraph, &comm->sharedRes->deviceStream), result, failure);
+  NCCLCHECKGOTO(ncclStrongStreamAcquire(planner->capturingGraph, &comm->sharedRes->deviceStream,
+                                        /*concurrent=*/false, &deviceStream), result, failure);
   for (ncclCudaStreamList* l = planner->streams->next; l != nullptr; l = l->next) {
     NCCLCHECKGOTO(ncclStreamWaitStream(launchStream, l->stream, comm->sharedRes->scratchEvent), result, failure);
   }
-  NCCLCHECKGOTO(ncclStrongStreamWaitStream(planner->capturingGraph, launchStream, &comm->sharedRes->deviceStream),
-                result, failure);
+  NCCLCHECKGOTO(ncclStreamWaitStream(launchStream, deviceStream, comm->sharedRes->scratchEvent), result, failure);
 
   // A captured host node retains a plan pointer. Give the graph the entire
   // list before adding any such node, including for mixed Symk/proxy groups.
@@ -2086,23 +2082,23 @@ ncclResult_t ncclLaunchPrepare(ncclComm_t comm) {
     // We have to launch host tasks to push proxy args. We are careful to only
     // do this if necessary since host tasks impose a high performance cost in HGGC.
 
-    ncclStrongStream* hostStream = nullptr;
+    hggcStream_t hostStream = nullptr;
     for (ncclKernelPlan* plan = planHead; plan != nullptr; plan = plan->next) {
       if (!plan->hasProxyOps) continue;
       if (hostStream == nullptr) {
-        NCCLCHECK(ncclStrongStreamAcquire(planner->capturingGraph, &comm->sharedRes->hostStream));
-        hostStream = &comm->sharedRes->hostStream;
+        NCCLCHECK(ncclStrongStreamAcquire(planner->capturingGraph, &comm->sharedRes->hostStream,
+                                         /*concurrent=*/false, &hostStream));
       }
-      NCCLCHECKGOTO(ncclStrongStreamLaunchHost(planner->capturingGraph, hostStream, hostStreamPlanCallback, plan),
-                    result, finishHost);
+      HGGCCHECKGOTO(hggcLaunchHostFunc(hostStream, hostStreamPlanCallback, plan), result, finishHost);
       plan->isHostCbEnq = true;
     }
   finishHost:
     // Submitted callbacks or the graph already own their plans. Do not
     // return them to the pre-submission failure path.
     if (hostStream != nullptr) {
-      NCCLCHECKIGNORE(ncclStrongStreamWaitStream(planner->capturingGraph, launchStream, hostStream), result);
-      NCCLCHECKIGNORE(ncclStrongStreamRelease(planner->capturingGraph, hostStream), result);
+      NCCLCHECKIGNORE(ncclStreamWaitStream(launchStream, hostStream, comm->sharedRes->scratchEvent), result);
+      NCCLCHECKIGNORE(ncclStrongStreamRelease(planner->capturingGraph, &comm->sharedRes->hostStream,
+                                             /*concurrent=*/false), result);
       return result;
     }
   }
