@@ -728,7 +728,6 @@ static ncclResult_t defaultGetAlgoInfo(ncclComm_t comm, ncclTaskColl* info) {
     else if ((nt % 128) == 0) nt/=2;
     else break;
   }
-#ifndef NO_EXTRA_WARP
   if (info->protocol == NCCL_PROTO_SIMPLE || info->protocol == NCCL_PROTO_SIGNAL
       || info->protocol == NCCL_PROTO_SIMPLE_BULK || info->protocol == NCCL_PROTO_SIGNAL_BULK
       || info->protocol == NCCL_PROTO_SIMPLE_BULK_AR) {
@@ -740,7 +739,6 @@ static ncclResult_t defaultGetAlgoInfo(ncclComm_t comm, ncclTaskColl* info) {
       info->algorithm == NCCL_ALGO_TREE) {
     nt += WARP_SIZE;
   }
-#endif
   if (info->algorithm == NCCL_ALGO_PAT) nt = NCCL_MAX_NTHREADS;
   info->nChannels = nc;
   info->nThreads = nt;

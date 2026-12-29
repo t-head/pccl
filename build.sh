@@ -24,7 +24,6 @@ parser.add_argument('--test_op', default='', type=str, help="Build specified ker
 parser.add_argument('--use_dlto', default=False, action='store_true', help="Use dlto to do device code compiling.")
 parser.add_argument('--kernel_loopback', default=False, action='store_true', help="Build pccl with kernel_loopback enabled for single PPU, only for profiling.")
 parser.add_argument('--max_vregs', default=-1, type=int, help="Max vreg counts used on a warp level. Default: not set.")
-parser.add_argument('--no_extra_warp', default=False, action='store_true', help="Build pccl Simple proto kernel without extra warp for sync.")
 parser.add_argument('--ignore_fail', default=False, action='store_true', help="Don't stop at fail, and return 0 to CI.")
 parser.add_argument('--cc', default=False, action='store_true', help="Build pccl for code coverage test.")
 parser.add_argument('--warp_exec_mode', default='simd', type=str, help="Choose build mode: simt, simd or simd_simt_mixed.", choices=['simt', 'simd', 'simd_simt_mixed'])
@@ -78,10 +77,6 @@ function build_dir
 
     if [[ $KERNEL_LOOPBACK ]]; then
         build_cmd_str="${build_cmd_str} KERNEL_LOOPBACK=1"
-    fi
-
-    if [[ $NO_EXTRA_WARP ]]; then
-        build_cmd_str="${build_cmd_str} NO_EXTRA_WARP=1"
     fi
 
     if [[ $BUILD_TYPE == "dbg" ]]; then

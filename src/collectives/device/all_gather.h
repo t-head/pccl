@@ -18,11 +18,7 @@ namespace {
     if (Proto::Id == NCCL_PROTO_LL || Proto::Id == NCCL_PROTO_LL128) {
       nthreads = (work->nWarps * WARP_SIZE);
     } else {
-#ifndef NO_EXTRA_WARP
       nthreads = (work->nWarps * WARP_SIZE)-WARP_SIZE;
-#else
-      nthreads = (work->nWarps * WARP_SIZE);
-#endif
     }
     const int nChannels = work->nChannels;
     int bid = (blockIdx.x >= work->startChannelId) ?
@@ -111,11 +107,7 @@ namespace {
     if (Proto::Id == NCCL_PROTO_LL || Proto::Id == NCCL_PROTO_LL128) {
       nthreads = (work->nWarps * WARP_SIZE);
     } else {
-#ifndef NO_EXTRA_WARP
       nthreads = (work->nWarps * WARP_SIZE)-WARP_SIZE;
-#else
-      nthreads = (work->nWarps * WARP_SIZE);
-#endif
     }
     const int nChannels = work->nChannels;
     int bid = (blockIdx.x >= work->startChannelId) ?

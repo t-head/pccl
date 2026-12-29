@@ -17,11 +17,7 @@ namespace {
     if (Proto::Id == NCCL_PROTO_LL || Proto::Id == NCCL_PROTO_LL128) {
       nthreads = (work->nWarps * WARP_SIZE);
     } else {
-#ifndef NO_EXTRA_WARP
       nthreads = (work->nWarps * WARP_SIZE)-WARP_SIZE;
-#else
-      nthreads = (work->nWarps * WARP_SIZE);
-#endif
     }
     const int nChannels = work->nChannels;
     int bid = (blockIdx.x >= work->startChannelId) ?
@@ -154,11 +150,7 @@ namespace {
     if (Proto::Id == NCCL_PROTO_LL || Proto::Id == NCCL_PROTO_LL128) {
       nthreads = (work->nWarps * WARP_SIZE);
     } else {
-#ifndef NO_EXTRA_WARP
       nthreads = (work->nWarps * WARP_SIZE)-WARP_SIZE;
-#else
-      nthreads = (work->nWarps * WARP_SIZE);
-#endif
     }
     const int nChannels = work->nChannels;
     int bid = (blockIdx.x >= work->startChannelId) ?
@@ -233,11 +225,7 @@ namespace {
   template<class FUNC, typename T, int UNROLL, typename upProto, typename downProto>
   __device__ __forceinline__ void runTreeUpDown(struct ncclDevWorkColl* work) {
     const int tid = threadIdx.x;
-#ifndef NO_EXTRA_WARP
     const int nthreads = (work->nWarps * WARP_SIZE)-2*WARP_SIZE;
-#else
-    const int nthreads = (work->nWarps * WARP_SIZE);
-#endif
     const int nChannels = work->nChannels;
     int bid = (blockIdx.x >= work->startChannelId) ?
       (blockIdx.x - work->startChannelId) :
@@ -260,11 +248,7 @@ namespace {
     const T * __restrict__ thisInput = (const T*)work->sendbuff;
     T * __restrict__ thisOutput = (T*)work->recvbuff;
 
-#ifndef NO_EXTRA_WARP
     if (tid < nthreads+WARP_SIZE) {
-#else
-    if (tid < nthreads) {
-#endif
       // Reduce : max number of recv is 3, max number of send is 1 (binary tree + local)
       Primitives<T, FUNC, upProto, NCCL_MAX_DEV_ARITY, 1, 0, 0>
         prims(tid, nthreads, tree->down, &tree->up, NULL, comm, work->redOpArg, getShmemPtr(comm)->groups, 0, 0, 0, work);
@@ -291,11 +275,7 @@ namespace {
     }
 
 #ifndef KERNEL_LOOPBACK
-#ifndef NO_EXTRA_WARP
     if (tid < nthreads+WARP_SIZE) {
-#else
-    if (tid < nthreads) {
-#endif
       // Broadcast : max number of recv is 1, max number of send is 3 (binary tree + local)
       Primitives<T, FUNC, downProto, 1, NCCL_MAX_DEV_ARITY, 1, 0>
         prims(tid, nthreads, &tree->up, tree->down, thisOutput, comm, work->redOpArg, getShmemPtr(comm)->groups, 0, 0, 0, work, NULL, NCCL_STEPS, true);
@@ -320,15 +300,11 @@ namespace {
   __device__ __forceinline__ void runSplitTree(struct ncclDevWorkColl* work) {
     const int tid = threadIdx.x;
     int nthreads;
-#ifndef NO_EXTRA_WARP
     if (upProto::Id == NCCL_PROTO_LL || upProto::Id == NCCL_PROTO_LL128) {
       nthreads = (work->nWarps * WARP_SIZE);
     } else {
       nthreads = (work->nWarps * WARP_SIZE)-2*WARP_SIZE;
     }
-#else
-    nthreads = (work->nWarps * WARP_SIZE);
-#endif
     const int nChannels = work->nChannels;
     int bid = (blockIdx.x >= work->startChannelId) ?
       (blockIdx.x - work->startChannelId) :
@@ -374,11 +350,7 @@ namespace {
       if (nthreadsSplit == 256) nthreadsSplit += 64;
     }
     if (tree->up == -1) {
-#ifndef NO_EXTRA_WARP
       if (tid < nthreads+WARP_SIZE || upProto::Id == NCCL_PROTO_LL128) {
-#else
-      if (tid < nthreads) {
-#endif
         // ReduceAndBroadcast : max number of recv is 3, max number of send is 3
         Primitives<T, FUNC, downProto,  NCCL_MAX_DEV_ARITY, NCCL_MAX_DEV_ARITY, 1, 0>
           prims(tid, nthreads, tree->down, tree->down, thisOutput, comm, work->redOpArg, getShmemPtr(comm)->groups, 0, 0, 0, work);
@@ -390,11 +362,7 @@ namespace {
         }
       }
     } else {
-#ifndef NO_EXTRA_WARP
       if (tid < nthreadsSplit + (upProto::Id == NCCL_PROTO_LL128 ? 0 : WARP_SIZE)) {
-#else
-      if (tid < nthreadsSplit) {
-#endif
         // Reduce : max number of recv is 3, max number of send is 1 (binary tree + local)
         Primitives<T, FUNC, upProto,  NCCL_MAX_DEV_ARITY, 1, 1, 0>
           prims(tid, nthreadsSplit, tree->down, &tree->up, thisOutput, comm, work->redOpArg, getShmemPtr(comm)->groups, 0, 0, 0, work);
@@ -412,12 +380,8 @@ namespace {
       } else {
         // Broadcast : max number of recv is 1, max number of send is 3 (binary tree + local)
         Primitives<T, FUNC, downProto, 1, NCCL_MAX_DEV_ARITY, 1, 0>
-#ifndef NO_EXTRA_WARP
           prims(tid-nthreadsSplit-(downProto::Id == NCCL_PROTO_LL128 ? 0 : WARP_SIZE), nthreads-nthreadsSplit,
                 &tree->up, tree->down, thisOutput, comm, work->redOpArg, getShmemPtr(comm)->groups, 2, 0, 0, work);
-#else
-          prims(tid-nthreadsSplit, nthreads-nthreadsSplit, &tree->up, tree->down, thisOutput, comm, work->redOpArg, getShmemPtr(comm)->groups, 2, 0, 0, work);
-#endif
 
         for (ssize_t gridOffset = 0; gridOffset < size; gridOffset += loopSize) {
           // Down

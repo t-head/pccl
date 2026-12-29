@@ -340,11 +340,9 @@ class PrimitivesSimpleBase {
     totalSendSize(ptrs[group].totalSendSize), ncclSteps(ncclSteps) {
     nthreads = nworkers;
     if (mode == primsModeDefault) {
-#ifndef NO_EXTRA_WARP
       // For send operations, we need an extra warp to overlap the threadfence and the copy
       int postThreads = NSEND && nworkers >= 64 ? WARP_SIZE : 0;
       nthreads += postThreads;
-#endif
 
       // Make sure step is updated before we read it.
       barrier();

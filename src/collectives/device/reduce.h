@@ -101,13 +101,11 @@ namespace {
     int root = work->root;
 
     int nthreads = (work->nWarps * WARP_SIZE), nworkers = (work->nWarps * WARP_SIZE);
-#ifndef NO_EXTRA_WARP
     if (Proto::Id != NCCL_PROTO_LL && Proto::Id != NCCL_PROTO_LL128) {
       // root recvs only, other ranks' nthreads will increase later
       nthreads = (rank != root) ? (nthreads - WARP_SIZE) : nthreads;
       nworkers -= WARP_SIZE;
     }
-#endif
 
     int stepSize;
     ssize_t chunkSize;

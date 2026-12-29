@@ -53,9 +53,7 @@ __device__ __forceinline__ void runSendRecv(struct ncclDevWorkP2p* work) {
   constexpr bool kAllowLLSwitch = (Proto::Id == NCCL_PROTO_SIMPLE || Proto::Id == NCCL_PROTO_SIMPLE_BULK || Proto::Id == NCCL_PROTO_SIMPLE_BULK_AR);
   int nThreadsSegment = 16 * WARP_SIZE;
   while (nWorks*nThreadsSegment > 512) nThreadsSegment /= 2;
-#ifndef NO_EXTRA_WARP
   if (kProtoNeedsExtraWarp && nThreadsSegment >= 128) nThreadsSegment += WARP_SIZE;
-#endif
   const int wid = tid/WARP_SIZE;
   const int lane = tid%WARP_SIZE;
   const int nWarpsSegment = nThreadsSegment/WARP_SIZE;
