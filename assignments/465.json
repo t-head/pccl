@@ -1,0 +1,21 @@
+{
+  "classification": {
+    "base_ref": "main",
+    "head_sha": "7607575bb69156e572703cd941685d56b87fa4d5",
+    "input_fingerprint": "597be5da4ae10dd023067767cdafa1a0bd84e9cada16fe61444a9d45be84dffe",
+    "omitted_patches": [],
+    "pr_number": 465,
+    "proposal": {
+      "additional_modules": [],
+      "modules": [
+        "ci"
+      ],
+      "reason": ".github/xtest/group_cases.py changes CI test scheduling/allocation policy by introducing suite-specific `effective_cards_per_node` (16 PPUs) while keeping command-derived ranks/cards unchanged, which directly affects daily grouping/dispatch behavior (50\u219251 groups) verified in .github/xtest/test_platform_cases.py and documented in .github/xtest/ON_DEMAND_TEST_LISTS.md."
+    },
+    "run_number": 1090
+  },
+  "pending_run_id": 52479730066,
+  "reviewers": {
+    "ci": 359605308
+  }
+}
