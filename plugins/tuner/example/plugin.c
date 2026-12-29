@@ -11,7 +11,6 @@
 #include <stdlib.h>
 #include <vector>
 #include <map>
-#include <pthread.h>
 #include <mutex>
 
 #define __hidden __attribute__ ((visibility("hidden")))
@@ -27,8 +26,8 @@ struct kernelConfig {
 int tunerImplStep;
 int tunerImplChannels;
 std::map<int, std::vector<struct kernelConfig>> tunerImplConfigs;
-static pthread_mutex_t initMutex = PTHREAD_MUTEX_INITIALIZER;
-static bool initialized = false;
+static std::mutex initMutex;
+static int users = 0;
 static pcclResult_t initResult = pcclSuccess;
 
 void initDefaultConfigs(PPU_TYPE ppuType) {
@@ -82,10 +81,12 @@ void initDefaultConfigs(PPU_TYPE ppuType) {
 }
 
 __hidden pcclResult_t pluginInit(PPU_TYPE ppuType, size_t nRanks, size_t nNodes, pcclDebugLogger_t logFunction) {
-  pthread_mutex_lock(&initMutex);  // Acquire mutex
-  if (!initialized) {
+  std::lock_guard<std::mutex> lock(initMutex);
+  // v1 pairs every init (including a failed one) with destroy.
+  if (users++ == 0) {
+    initResult = pcclSuccess;
     char *configFile = getenv("PCCL_TUNER_CONFIG_FILE");
-    FILE* file = fopen(configFile,"r");
+    FILE* file = configFile ? fopen(configFile, "r") : nullptr;
     if (file == NULL) {
       if (ppuType == _PPU_ZW810 || ppuType == _PPU_ZW810E) {
         logFunction(NCCL_LOG_INFO, NCCL_TUNING, __FILE__, __LINE__,
@@ -101,9 +102,9 @@ __hidden pcclResult_t pluginInit(PPU_TYPE ppuType, size_t nRanks, size_t nNodes,
       char line[256];
       int size, algo, proto, nChannels, nThreads;
       int configRanks;
-      fgets(line, sizeof(line), file);
-      int match = sscanf(line, "step:%d, maxChannels:%d.", &tunerImplStep, &tunerImplChannels);
-      if (match != 2 || tunerImplStep <= 0) {
+      if (!fgets(line, sizeof(line), file) ||
+          sscanf(line, "step:%d, maxChannels:%d.", &tunerImplStep, &tunerImplChannels) != 2 ||
+          tunerImplStep <= 0) {
         initResult = pcclInternalError;
       } else {
         while (fgets(line, sizeof(line), file)) {
@@ -122,17 +123,7 @@ __hidden pcclResult_t pluginInit(PPU_TYPE ppuType, size_t nRanks, size_t nNodes,
       }
       fclose(file);
     }
-    #if 0
-    // Optional debug prints
-    for (auto& configs : tunerImplConfigs) {
-        for (const auto& k : configs.second) {
-            printf("size %d : algo %d\n", k.size, k.algo);
-        }
-    }
-    #endif
-    initialized = true;
   }
-  pthread_mutex_unlock(&initMutex);  // Release mutex
   return initResult;
 }
 
@@ -141,25 +132,17 @@ __hidden pcclResult_t pluginGetCollInfo(pcclFunc_t collType, int nRanks, size_t 
                               int *algorithm, int *protocol, int* nChannels, int* nThreads) {
 
   *algorithm = NCCL_ALGO_RING; *protocol = NCCL_PROTO_SIMPLE; *nChannels = 0;
-  if (collType == pcclFuncAllReduce)  {
-    if (tunerImplConfigs.find(nRanks) == tunerImplConfigs.end()) goto out;
-    {
-      std::vector<kernelConfig>& configs = tunerImplConfigs[nRanks];
-      int baseSize = configs[0].size;
-      int maxSize = configs.back().size;
-      if (nBytes < baseSize || nBytes >= maxSize) {
-        goto out;
-      }
-      {
-        int offset = (nBytes - baseSize) / tunerImplStep;
-        *algorithm = configs[offset].algo;
-        *protocol = configs[offset].proto;
-        *nChannels = configs[offset].nChannels;
-        *nThreads = configs[offset].nThreads;
-      }
-    }
-  }
- out:
+  if (collType != pcclFuncAllReduce) return pcclSuccess;
+  auto it = tunerImplConfigs.find(nRanks);
+  if (it == tunerImplConfigs.end()) return pcclSuccess;
+  const auto& configs = it->second;
+  if (nBytes < configs.front().size || nBytes >= configs.back().size) return pcclSuccess;
+  size_t offset = (nBytes - configs.front().size) / tunerImplStep;
+  if (offset >= configs.size()) return pcclSuccess;
+  *algorithm = configs[offset].algo;
+  *protocol = configs[offset].proto;
+  *nChannels = configs[offset].nChannels;
+  *nThreads = configs[offset].nThreads;
   return pcclSuccess;
 }
 
@@ -169,11 +152,8 @@ __hidden pcclResult_t pluginGetChannels(int* channels) {
 }
 
 __hidden pcclResult_t pluginDestroy() {
-  for (std::map<int, std::vector<kernelConfig>>::iterator it = tunerImplConfigs.begin(); it != tunerImplConfigs.end(); ++it) {
-    it->second.clear();
-  }
-  tunerImplConfigs.clear();
-
+  std::lock_guard<std::mutex> lock(initMutex);
+  if (--users == 0) tunerImplConfigs.clear();
   return pcclSuccess;
 }
 

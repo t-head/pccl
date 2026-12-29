@@ -13,6 +13,7 @@
 #include "pccl_internal.h"
 #include "pccl_common.h"
 #include "check_items.h"
+#include "pccl_tuner_v4.h"
 
 // API to be implemented by external tuner. v1 keeps its original algorithm IDs:
 // Tree=0, Ring=1, CollNet=2 (reserved and unsupported), FC=3, PAT=4.
@@ -40,11 +41,8 @@ typedef struct {
   //   - protocol: selected protocol to be used for the given collective
   //   - nChannels: number of channels (hence SMs) to be used.
   //
-  // If getCollInfo() does not return ncclSuccess, NCCL will fall back to the
-  // default tuning for the given collective.
-  // Also, the plugin is allowed to not set any output, or set only the
-  // algorithm and protocol, but not only the algorithm or only the protocol.
-  // Unset fields will be set automatically by NCCL.
+  // Return a complete configuration including nThreads. A zero channel
+  // count or an error requests internal tuning for this collective.
   ncclResult_t (*getCollInfo)(ncclFunc_t collType, int nRanks, size_t nBytes,
                               int collNetSupport, int nvlsSupport, int numPipeOps,
                               int *algorithm, int *protocol, int* nChannels, int* nThreads);
@@ -54,8 +52,10 @@ typedef struct {
   ncclResult_t (*destroy)();
 } ncclTuner_v1_t;
 
-typedef ncclTuner_v1_t ncclTuner_t;
+typedef pcclTuner_v4_t ncclTuner_v4_t;
+typedef ncclTuner_v4_t ncclTuner_t;
 
-#define NCCL_TUNER_PLUGIN_SYMBOL "pcclTunerPlugin_v1"
+#define NCCL_TUNER_PLUGIN_SYMBOL PCCL_TUNER_PLUGIN_SYMBOL
+#define NCCL_TUNER_PLUGIN_SYMBOL_V1 "pcclTunerPlugin_v1"
 
 #endif

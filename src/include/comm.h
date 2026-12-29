@@ -192,6 +192,7 @@ struct ncclTaskColl {
   uint32_t devFuncId;
 
   bool isExtKernel;
+  bool hasTunerChannels; // v4 channel limit for grouped collectives
   int regUsed;
   int regBufType;
   uintptr_t recvbuffOffset;
@@ -583,6 +584,9 @@ struct pcclComm {
     int forced[NCCL_NUM_FUNCTIONS_WITH_P2P];
   } tuningContext;
   ncclTuner_t* tuner;
+  ncclTuner_v1_t* tunerV1;
+  void* tunerContext;
+  void* tunerPluginLib;
 
   int hgtxMessageIndex;
   char* hgtxMessage;
