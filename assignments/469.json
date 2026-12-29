@@ -1,0 +1,21 @@
+{
+  "classification": {
+    "base_ref": "main",
+    "head_sha": "af4beeb0f2f17d87fbc86cd3913b4768954fbd82",
+    "input_fingerprint": "d9f189c96bbcfaf707a22d1bf3d8ef68dffad3b0602a11cfb37f0ed8a0183fa3",
+    "omitted_patches": [],
+    "pr_number": 469,
+    "proposal": {
+      "additional_modules": [],
+      "modules": [
+        "copy-engine"
+      ],
+      "reason": "src/ce_coll/ce_coll_shm.cc makes the core behavioral change in CE/DMA broadcast execution by adding broadcastScatterAgPipelined, adaptive slice/chunk partitioning, and ceShmSync phase alternation in pcclCeShmBroadcast; this is copy-engine ownership (CE transfer partitioning, batch launch, and completion synchronization). src/include/ce_coll.h adds PCCL_CE_BCAST_ALGO_PIPELINED_SCATTER_AG to the CE broadcast algorithm contract used by that execution path, reinforcing copy-engine as the primary module."
+    },
+    "run_number": 1096
+  },
+  "pending_run_id": 52508376656,
+  "reviewers": {
+    "copy-engine": 333277982
+  }
+}
