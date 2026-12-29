@@ -99,7 +99,7 @@ The workflow supports two `workflow_dispatch` choices:
 - `full`: all 9,632 M890P Cases in 38 Suites before filtering. The scheduled
   1/2/4/8-node daily policy selects 9,623 Cases in 27 M890P groups and records
   the 9 sixteen-node Cases as excluded. Both platforms generate 16,636 Cases;
-  the daily policy executes 16,627 Cases in 50 groups. Two-rack Suites are isolated from
+  the daily policy executes 16,627 Cases in 51 groups. Two-rack Suites are isolated from
   ordinary same-resource Suites and use `rack_policy: spread` with
   `rack_count: 2`. Ordinary M890P multi-node groups use `rack_policy: same`
   for automatic same-rack placement. OAM-810E multi-node groups use
@@ -128,6 +128,10 @@ local index, so graph `devices 0,3` requests four cards and
 retains its topology instead of being compressed to two cards.
 Every 810E allocation is then rounded up to the next power of two, so only 1,
 2, 4, 8 or 16 cards are requested per node.
+As a targeted exception, `gin_p2p_perf_810e_multi_nodes2_suite` reserves all 16
+PPUs per node through `effective_cards_per_node`, while its command-derived
+`cards_per_node=1` and `-np 2 -npernode 1` layout remain unchanged. This is
+whole-node PPU isolation, not a guarantee of NIC exclusivity.
 Grouping separates different rank counts before applying the 500-Case shard
 limit. M890P keeps its 27 groups and allocation behavior.
 At execution on both M890P and 810E, Case-local device indices are mapped to the
@@ -160,7 +164,7 @@ build includes every daily Case and the 16-node group. Scheduled weekend
 builds do not dispatch tests. Manual builds retain the 1/2/4-node dispatch
 policy. Push-triggered builds still build and upload the for-test bundle but do
 not automatically dispatch tests. The daily
-dual-platform selection has 16,627 Cases in 50 groups with 9 exclusions.
+dual-platform selection has 16,627 Cases in 51 groups with 9 exclusions.
 Friday's weekly selection retains all 16,636 generated Cases without a
 node-policy exclusion.
 Manual dispatch uses the same

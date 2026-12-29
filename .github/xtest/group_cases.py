@@ -18,12 +18,25 @@ import platform_cases
 POLICY_EXCLUSION = "disabled by daily resource policy"
 SUPPORTED_NODE_COUNTS = frozenset((1, 2, 4, 8, 16))
 SUPPORTED_CARD_COUNTS = frozenset((1, 2, 4, 8, 16))
+# Scheduler-only whole-node PPU reservations. The command-derived
+# cards_per_node value remains unchanged for device mapping.
+WHOLE_NODE_PPU_SUITES = {
+    "gin_p2p_perf_810e_multi_nodes2_suite": 16,
+}
+
+
 CROSS_RACK_SUITES = {
     ("pccl_shm_op_perf_2_rack_icn8_plan", "op_perf_shm_2_rack_icn8_suite"): 2,
     ("pccl_shm_op_perf_2_rack_icn16_plan", "op_perf_shm_2_rack_icn16_suite"): 4,
     ("pccl_shm_op_perf_2_rack_icn32_plan", "op_perf_shm_2_rack_icn32_suite"): 8,
     ("pccl_shm_op_perf_2_rack_icn64_plan", "op_perf_shm_2_rack_icn64_suite"): 16,
 }
+
+
+def _effective_cards_per_node(case, allocated, override):
+    if override is not None:
+        return override
+    return WHOLE_NODE_PPU_SUITES.get(case["suite"], allocated)
 
 
 def _rack_policy(case, platforms=None):
@@ -85,7 +98,8 @@ def build_plan(directory, max_cases, nodes=None, suite=None, allowed_nodes=None,
                 excluded.setdefault((platform, spec["nodes"]), []).append(case)
                 continue
             cards = platform_cases.allocation_cards_per_node(case, platform, platforms)
-            key = (platform, profile, spec["nodes"], cards, spec["env"],
+            effective_cards = _effective_cards_per_node(case, cards, cards_per_node)
+            key = (platform, profile, spec["nodes"], cards, effective_cards, spec["env"],
                    rack_policy, rack_count)
             grouped.setdefault(key, []).append(case)
     if metadata is None:
@@ -94,7 +108,7 @@ def build_plan(directory, max_cases, nodes=None, suite=None, allowed_nodes=None,
         raise ValueError("No Cases match the requested selection and resource policy")
     groups = []
     for key in sorted(grouped):
-        platform, profile, group_nodes, cards, env, rack_policy, rack_count = key
+        platform, profile, group_nodes, cards, effective_cards, env, rack_policy, rack_count = key
         cases = sorted(grouped[key], key=lambda case: (case["plan"], case["suite"], case["name"]))
         for start in range(0, len(cases), max_cases):
             chunk = cases[start:start + max_cases]
@@ -105,7 +119,7 @@ def build_plan(directory, max_cases, nodes=None, suite=None, allowed_nodes=None,
                 "node_selector": platforms[platform]["node_selector"],
                 "nodes": group_nodes,
                 "cards_per_node": cards,
-                "effective_cards_per_node": cards if cards_per_node is None else cards_per_node,
+                "effective_cards_per_node": effective_cards,
                 "env": env,
                 "cross_rack": rack_policy == "spread",
                 "rack_policy": rack_policy,

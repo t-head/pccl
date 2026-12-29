@@ -210,7 +210,7 @@ Case timeouts in the generated input.
 
 The 810E `full` dataset adds 7,004 Cases, including the dedicated 10-case
 Device API Perf matrix and 45 GIN P2P Cases. The combined export has 16,636
-Cases and the scheduled daily node policy selects 16,627 Cases in 50 groups.
+Cases and the scheduled daily node policy selects 16,627 Cases in 51 groups.
 This is generation coverage only, not a claim that the full hardware dataset
 has been executed.
 

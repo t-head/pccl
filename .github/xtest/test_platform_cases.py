@@ -127,6 +127,21 @@ class PlatformCasesTests(unittest.TestCase):
                     if platform == "oam810e_eic":
                         self.assertIn("-x NCCL_GIN_TYPE=17", row["cmd"])
 
+    def test_810e_gin_perf_reserves_whole_node_ppus_without_changing_ranks(self):
+        bundle = self.bundle("gin_p2p_perf_810e", platform="oam810e_eic")
+        with tempfile.TemporaryDirectory() as temporary:
+            output = Path(temporary) / "gin-perf-exclusive-input"
+            generate_cases.write_bundle(bundle, output, DEFINITIONS / "envs")
+            plan = group_cases.build_plan(output, 500, allowed_nodes=(1, 2))
+        self.assertEqual(len(plan["groups"]), 1)
+        group = plan["groups"][0]
+        self.assertEqual(group["nodes"], 2)
+        self.assertEqual(group["cards_per_node"], 1)
+        self.assertEqual(group["effective_cards_per_node"], 16)
+        self.assertEqual(len(group["cases"]), 13)
+        for case in group["cases"]:
+            self.assertIn("-np 2 -npernode 1", case["cmd"])
+
     def test_810e_copyengine_broadcast_matches_the_internal_perf_matrix(self):
         bundle = self.bundle("copyengine_broadcast_810e", platform="oam810e_eic")
         self.assertEqual(len(bundle["rows"]), 4)
@@ -451,7 +466,7 @@ class PlatformCasesTests(unittest.TestCase):
                             self.assertEqual(cards, ranks)
                             covered[(platform, 'sym-eight-rank-source')] += 1
             self.assertEqual(totals, {'m890p': 9623, 'oam810e_eic': 7004})
-            self.assertEqual(len(plan['groups']), 50)
+            self.assertEqual(len(plan['groups']), 51)
             self.assertEqual(sum(record['case_count'] for record in plan['exclusions']), 9)
             for platform, rdma in (('m890p', 27), ('oam810e_eic', 9)):
                 self.assertEqual(covered[(platform, 'commabort')], 16)
@@ -472,7 +487,7 @@ class PlatformCasesTests(unittest.TestCase):
             self.assertEqual(coverage['allowed_nodes'], [1, 2, 4, 8])
             self.assertEqual(coverage['total_cases'], 16636)
             self.assertEqual(coverage['selected_cases'], 16627)
-            self.assertEqual(coverage['selected_groups'], 50)
+            self.assertEqual(coverage['selected_groups'], 51)
             self.assertEqual(coverage['excluded_cases'], 9)
             self.assertEqual({row['nodes'] for row in scheduled_manifest}, {1, 2, 4, 8})
             scheduled_totals = Counter()
