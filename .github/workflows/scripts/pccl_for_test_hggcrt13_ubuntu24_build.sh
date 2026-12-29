@@ -898,6 +898,21 @@ package_pccl_tests() {
     for bin in ${bins}; do
         cp "${repo}/build/${bin}" "${build_output}/pccl_build/multi_process/"
     done
+    # GIN P2P benchmarks are built below category directories, while the public
+    # runner stages one flat multi-process binary directory.
+    gin_bins=(
+        throughput/ginGetBW_perf
+        latency/ginGetLatency_ping_perf
+        throughput/ginPutBW_perf
+        latency/ginPutLatency_ping_perf
+        latency/ginPutLatency_pingPong_perf
+        throughput/ginSignalBW_perf
+        latency/ginSignalLatency_ping_perf
+        latency/ginSignalLatency_pingPong_perf
+    )
+    for bin in "${gin_bins[@]}"; do
+        cp "${repo}/build/device_api/gin/${bin}" "${build_output}/pccl_build/multi_process/"
+    done
     cp "${repo}/LICENSE.txt" "${build_output}/pccl_build/licenses/nccl-tests-LICENSE.txt"
     # Archive only this stage's own subtree: the pccl tarball already sits next to it in the
     # same directory, and the pccl-tests script that used to own this output directory worked
@@ -916,6 +931,12 @@ xtest_output="${build_output}/pccl/.github/xtest"
 mkdir -p "${xtest_output}"
 cp -a "${xtest}"/{artifact_cache.py,run_cases.py,requirements.txt,device_map_exec.sh,remote_recovery.py,cluster-bin} \
     "${xtest_output}/"
+# Every 810E EIC multi-node group applies this helper before launching MPI.
+# Keep the worker-visible path identical to the Fulltest caller.
+workflow_scripts_output="${build_output}/pccl/.github/workflows/scripts"
+mkdir -p "${workflow_scripts_output}"
+cp "${source_home}/pccl/.github/workflows/scripts/configure_eic_ipv6.sh" \
+    "${workflow_scripts_output}/"
 python3 -S -B "${xtest}/for_test_bundle.py" manifest \
     --output "${build_output}/for-test-build.json" \
     --pccl-revision "$(git -c safe.directory="${source_home}/pccl" -C "${source_home}/pccl" rev-parse HEAD)" \

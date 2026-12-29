@@ -127,11 +127,11 @@ on:
         type: string
         default: '0'
       test_scope:
-        description: 'Manual validation scope; the 810E EIC option builds only the for-test bundle and runs Device API Perf'
+        description: 'Manual validation scope; scoped options build only the for-test bundle and run their selected perf Suites'
         required: false
         type: choice
         default: all
-        options: [all, 810e_eic_device_api]
+        options: [all, 810e_eic_device_api, rma_gin_p2p_perf, 810e_gin_p2p_perf]
       max_parallel:
         description: 'Matrix rows compiled at once; must not exceed the number of online x86-ubuntu2404-8-32 runners, extra rows just queue'
         required: false
@@ -415,7 +415,7 @@ jobs:
           selected_hggcrt = parse_filter(os.environ["HGGCRT_VERSIONS"], "hggcrt_versions", HGGCRT_LABELS)
           event_name = os.environ.get("GITHUB_EVENT_NAME", "")
           test_scope = os.environ["TEST_SCOPE"]
-          if test_scope not in {"all", "810e_eic_device_api"}:
+          if test_scope not in {"all", "810e_eic_device_api", "rma_gin_p2p_perf", "810e_gin_p2p_perf"}:
               fail("unknown test_scope")
           now = datetime.now(timezone(timedelta(hours=8)))
           raw_label = os.environ.get("ARTIFACT_VERSION", "").strip()
@@ -493,7 +493,7 @@ jobs:
               # package name instead of the os/hggcrt pair, which those rows share.
               pkg_name = row[4] if len(row) > 4 else f"pccl_hggcrt{hggcrt}_{os_label}"
               for_test = "_for_test_" in pkg_name
-              if test_scope == "810e_eic_device_api" and not for_test:
+              if test_scope != "all" and not for_test:
                   continue
               if os_label not in selected_os or hggcrt not in selected_hggcrt:
                   continue
@@ -892,9 +892,20 @@ jobs:
               const weeklyFriday = scheduledDay === 5;
               const dailyAllowedNodes = scheduledDay === null ? '1,2,4' : '1,2,4,8';
               const deviceApiOnly = process.env.TEST_SCOPE === '810e_eic_device_api';
+              const rmaGinP2POnly = process.env.TEST_SCOPE === 'rma_gin_p2p_perf';
+              const eicGinP2POnly = process.env.TEST_SCOPE === '810e_gin_p2p_perf';
+              const scopedOnly = deviceApiOnly || rmaGinP2POnly || eicGinP2POnly;
               const deviceApiSuites = [
                 'device_api_perf_810e_single_node_single_process_suite',
                 'device_api_perf_810e_multi_nodes2_suite',
+              ];
+              const rmaGinP2PSuites = [
+                'rma_perf_shm_single_node_suite',
+                'gin_p2p_perf_890P_multi_nodes2_suite',
+                'gin_p2p_perf_810e_multi_nodes2_suite',
+              ];
+              const eicGinP2PSuites = [
+                'gin_p2p_perf_810e_multi_nodes2_suite',
               ];
               try {
                 await github.rest.actions.createWorkflowDispatch({
@@ -905,13 +916,17 @@ jobs:
                     build_artifact_id: artifactId,
                     dataset: 'full',
                     max_cases_per_group: '500',
-                    allowed_nodes: deviceApiOnly ? '1,2' : weeklyFriday ? '1,2,4,8,16' : dailyAllowedNodes,
+                    allowed_nodes: scopedOnly ? '1,2' : weeklyFriday ? '1,2,4,8,16' : dailyAllowedNodes,
                     execution_timeout_minutes: weeklyFriday ? '2880' : '1440',
-                    platform: deviceApiOnly ? 'oam810e_eic' : 'all',
-                    ...(deviceApiOnly ? {suite: deviceApiSuites.join(',')} : {}),
+                    platform: deviceApiOnly || eicGinP2POnly ? 'oam810e_eic' : 'all',
+                    ...(deviceApiOnly ? {suite: deviceApiSuites.join(',')} :
+                      rmaGinP2POnly ? {suite: rmaGinP2PSuites.join(',')} :
+                      eicGinP2POnly ? {suite: eicGinP2PSuites.join(',')} : {}),
                   },
                 });
-                const scope = deviceApiOnly ? '810E EIC Device API Perf' : weeklyFriday ? 'weekly full' : 'daily';
+                const scope = deviceApiOnly ? '810E EIC Device API Perf' :
+                rmaGinP2POnly ? 'RMA and GIN P2P Perf' :
+                eicGinP2POnly ? '810E EIC GIN P2P Perf' : weeklyFriday ? 'weekly full' : 'daily';
                 core.info(`Dispatched ${scope} test ` +
                           `for artifact ${artifactId} of build run ${context.runId}`);
               } catch (error) {

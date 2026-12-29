@@ -1,0 +1,65 @@
+{
+  "schema_version": 2,
+  "family": "copyengine_broadcast_810e",
+  "defaults": {
+    "check": "validation_summary",
+    "case_name": "source_case"
+  },
+  "axes": {},
+  "layouts": {
+    "source": [
+      {
+        "name": "source",
+        "values": {}
+      }
+    ]
+  },
+  "bindings": {
+    "1": {
+      "plan": "pccl_810e_copyengine_perf_single_node1_plan",
+      "suite": "copyengine_perf_810e_single_node_suite"
+    }
+  },
+  "groups": [],
+  "explicit_cases": [
+    {
+      "name": "test_op_copy_engine_broadcast_perf_ranks_2_nnodes1_810E_EIC",
+      "check": "validation_summary",
+      "cmd": "mpirun --allow-run-as-root -np 2 -npernode 2 -mca btl_tcp_if_include {mpi_interface} -mca btl ^openib -mca btl_openib_warn_no_device_params_found 0 -x PCCL_CUMEM_ENABLE=1 broadcast_perf -t 1 -g 1 -d half -b 8 -e 16G -f 2 -n 20 -w 5 -R 2 --elapsed_type 1 -x 2",
+      "nodes": 1
+    },
+    {
+      "name": "test_op_copy_engine_broadcast_perf_ranks_4_nnodes1_810E_EIC",
+      "check": "validation_summary",
+      "cmd": "mpirun --allow-run-as-root -np 4 -npernode 4 -mca btl_tcp_if_include {mpi_interface} -mca btl ^openib -mca btl_openib_warn_no_device_params_found 0 -x PCCL_CUMEM_ENABLE=1 broadcast_perf -t 1 -g 1 -d half -b 8 -e 16G -f 2 -n 20 -w 5 -R 2 --elapsed_type 1 -x 2",
+      "nodes": 1
+    },
+    {
+      "name": "test_op_copy_engine_broadcast_perf_ranks_8_nnodes1_810E_EIC",
+      "check": "validation_summary",
+      "cmd": "mpirun --allow-run-as-root -np 8 -npernode 8 -mca btl_tcp_if_include {mpi_interface} -mca btl ^openib -mca btl_openib_warn_no_device_params_found 0 -x PCCL_CUMEM_ENABLE=1 broadcast_perf -t 1 -g 1 -d half -b 8 -e 16G -f 2 -n 20 -w 5 -R 2 --elapsed_type 1 -x 2",
+      "nodes": 1
+    },
+    {
+      "name": "test_op_copy_engine_broadcast_perf_ranks_16_nnodes1_810E_EIC",
+      "check": "validation_summary",
+      "cmd": "mpirun --allow-run-as-root -np 16 -npernode 16 -mca btl_tcp_if_include {mpi_interface} -mca btl ^openib -mca btl_openib_warn_no_device_params_found 0 -x PCCL_CUMEM_ENABLE=1 broadcast_perf -t 1 -g 1 -d half -b 8 -e 16G -f 2 -n 20 -w 5 -R 2 --elapsed_type 1 -x 2",
+      "nodes": 1
+    }
+  ],
+  "profiles": {
+    "full": {
+      "include_explicit": true
+    }
+  },
+  "provenance": {
+    "source_revision": "1a6706a9d9f17f6aa1458dce51ce5291bc4dd93f",
+    "source_selection": "csv/copyengine_perf_810E_EIC/pccl_810E_copyengine_perf_810E_EIC_plan.csv",
+    "source_case_count": 4,
+    "source_suites": [
+      "pccl_810E_copyengine_perf_810E_EIC_plan/copyengine_perf_810E_EIC_single_node_suite"
+    ],
+    "validation": "source-command-adaptation",
+    "source_rows_sha256": "34933b1474302c5823f9f5b50e51cf61941f5bf3b1e1073b78fa67121c2f5240"
+  }
+}

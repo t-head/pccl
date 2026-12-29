@@ -41,7 +41,9 @@ def _uses_common_ib_defaults(case):
     # These rows mirror the internal perf commands; do not force transport tuning
     # options that the source suites do not set.
     if case["suite"] in ("device_api_perf_810e_single_node_single_process_suite",
-                        "device_api_perf_810e_multi_nodes2_suite"):
+                        "device_api_perf_810e_multi_nodes2_suite",
+                        "gin_p2p_func_810e_multi_nodes2_suite",
+                        "gin_p2p_perf_810e_multi_nodes2_suite"):
         return False
     return not (case["suite"] == "copyengine_perf_shm_single_node_suite" and re.fullmatch(
         r"test_op_copyengine_broadcast_perf_ranks_[248]_nnodes1", case["name"]))
@@ -155,6 +157,9 @@ DEVICE_WRAPPER_BINARIES = (
     "all_reduce_perf", "all_gather_perf", "alltoall_perf", "broadcast_perf", "gather_perf",
     "reduce_perf", "reduce_scatter_perf", "scatter_perf", "sendrecv_perf", "pcclCommAbortTest",
     "collPcclUnitTest", "hggcGraphUnitTest", "hypercube_perf",
+    "ginGetBW_perf", "ginGetLatency_ping_perf", "ginPutBW_perf",
+    "ginPutLatency_ping_perf", "ginPutLatency_pingPong_perf", "ginSignalBW_perf",
+    "ginSignalLatency_ping_perf", "ginSignalLatency_pingPong_perf",
 )
 
 
@@ -177,6 +182,9 @@ SUMMARY = re.compile(r"^#\s*Out of bounds values\s*:\s*0\s+OK\s*$", re.M)
 SUITE_FIELDS = ["plan", "suite", "nodes", "cards_per_node", "timeout", "env"]
 CASE_FIELDS = ["plan", "suite", "name", "check", "cmd"]
 CHECKS = {"exit_code", "validation_summary", "performance"}
+# These RMA benchmarks intentionally report only out-of-place measurements.
+# Keep the single-layout exception scoped to their exact Suite identities.
+SINGLE_LAYOUT_PERFORMANCE_SUITES = frozenset({"rma_perf_shm_single_node_suite"})
 RESULT_FIELDS = ["plan", "suite", "name", "check", "status", "return_code",
                  "duration_seconds", "error", "raw_log"]
 METRIC_FIELDS = ["size", "count", "type", "redop", "root", "placement", "time_kind",
@@ -412,8 +420,8 @@ def _number(value):
     return str(result)
 
 
-def parse_performance(text, allow_unsupported=False, skip_malformed=False):
-    """Parse dual-layout tables, with opt-in report tolerance only."""
+def parse_performance(text, allow_unsupported=False, skip_malformed=False, allow_single_layout=False):
+    """Parse dual-layout tables, with explicitly scoped single-layout support."""
     rows = []
     header = None
     for line_number, raw in enumerate(text.splitlines(), 1):
@@ -431,7 +439,8 @@ def parse_performance(text, allow_unsupported=False, skip_malformed=False):
             continue
         if header is None:
             continue
-        if len(tokens) != 13 or not re.fullmatch(r"[0-9]+", tokens[1]):
+        single_layout = len(tokens) == 9 and allow_single_layout
+        if (len(tokens) != 13 and not single_layout) or not re.fullmatch(r"[0-9]+", tokens[1]):
             if skip_malformed:
                 continue
             raise ValueError("Truncated or malformed performance table row")
@@ -439,7 +448,8 @@ def parse_performance(text, allow_unsupported=False, skip_malformed=False):
             continue
         parsed_row = []
         malformed = False
-        for offset, current in ((5, "out-of-place"), (9, "in-place")):
+        placements = ((5, "out-of-place"),) if single_layout else ((5, "out-of-place"), (9, "in-place"))
+        for offset, current in placements:
             wrong = tokens[offset + 3]
             if not re.fullmatch(r"[0-9]+", wrong) and not (allow_unsupported and wrong == "N/A"):
                 if skip_malformed:
@@ -476,7 +486,8 @@ def _check_result(case, return_code, log_path):
     if case["check"] in ("validation_summary", "performance") and not SUMMARY.search(text):
         raise ValueError("Missing successful validation summary")
     if case["check"] == "performance":
-        return parse_performance(text)
+        return parse_performance(
+            text, allow_single_layout=case["suite"] in SINGLE_LAYOUT_PERFORMANCE_SUITES)
     return []
 
 

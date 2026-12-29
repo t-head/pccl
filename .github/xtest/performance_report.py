@@ -38,7 +38,8 @@ def public_hpn_sdk_url(url):
     return urlunsplit((parsed.scheme, parsed.netloc.rsplit("@", 1)[-1], parsed.path, "", ""))
 
 
-# These source collectors all consume the same dual-layout benchmark table.
+# Most source collectors consume the same dual-layout benchmark table. The exact
+# RMA Suite registered in run_cases may legally emit only out-of-place rows.
 # Keep the source collector names explicit so a different perf output format
 # cannot silently fall through to the NCCL-style parser.
 PERF_SUITE_REGISTRY = (
@@ -47,6 +48,7 @@ PERF_SUITE_REGISTRY = (
     ("local_register_perf", "local-register 性能", "Op/SymetricDataCollector"),
     ("symetric_perf", "symetric 性能", "SymetricDataCollector"),
     ("op_perf", "普通 op_perf", "OpDataCollector"),
+    ("rma_perf", "RMA 性能", "OpDataCollector"),
 )
 PLACEMENTS = ("out-of-place", "in-place")
 
@@ -60,6 +62,11 @@ def _registration(case):
 
 
 def _category(case):
+    # GIN P2P uses native latency/throughput tables rather than the dual-layout
+    # NCCL table consumed by this workbook. Keep those measurements in raw.log
+    # in the existing results tree instead of mislabeling their units as GB/s.
+    if "gin_p2p" in case["suite"]:
+        return None
     registration = _registration(case)
     if registration is not None:
         return registration[1]
@@ -131,6 +138,33 @@ def _size(value):
 def expected_sizes(command):
     """Derive the expected logarithmic sweep from the existing Case command."""
     tokens = shlex.split(command)
+    for index, token in enumerate(tokens):
+        option, equals, attached = token.partition("=")
+        if option != "--sizelist":
+            continue
+        if equals:
+            value = attached
+        elif index + 1 < len(tokens):
+            value = tokens[index + 1]
+        else:
+            return []
+        try:
+            sizes = [_size(item) for item in value.split(",") if item]
+        except ValueError:
+            return []
+        if not sizes or any(size <= 0 for size in sizes):
+            return []
+        operations = {Path(token).name for token in tokens}
+        if operations & {"all_gather_perf", "gather_perf"}:
+            ranks = _ranks({"name": "", "cmd": command, "nodes": 1, "cards_per_node": 1})
+            dtype = tokens[tokens.index("-d") + 1] if "-d" in tokens else "float"
+            element_sizes = {"half": 2, "bf16": 2, "float": 4, "double": 8,
+                             "int8": 1, "uint8": 1, "int32": 4, "uint32": 4,
+                             "int64": 8, "uint64": 8}
+            element_size = element_sizes.get(dtype, 4)
+            alignment = ranks * element_size
+            sizes = [(size // alignment) * alignment for size in sizes]
+        return sizes
     options = {}
     for flag in ("-b", "-e", "-f"):
         try:
@@ -160,7 +194,7 @@ def _ranks(case):
         return int(match.group(1))
     tokens = shlex.split(case["cmd"])
     # Prefer MPI's global process count over single-process benchmark options.
-    for options in (("-np", "--np"), ("--ranks", "--num-gpus", "--num_gpus", "-t")):
+    for options in (("-np", "--np"), ("--ranks", "--num-gpus", "--num_gpus")):
         for index, token in enumerate(tokens):
             option, equals, attached = token.partition("=")
             if option not in options:
@@ -174,6 +208,22 @@ def _ranks(case):
             if not re.fullmatch(r"[1-9][0-9]*", value):
                 raise ValueError("Benchmark rank count must be a positive integer")
             return int(value)
+    benchmark_options = {}
+    for index, token in enumerate(tokens):
+        option, equals, attached = token.partition("=")
+        if option not in ("-t", "-g"):
+            continue
+        if equals:
+            value = attached
+        elif index + 1 < len(tokens):
+            value = tokens[index + 1]
+        else:
+            raise ValueError("Missing benchmark rank count")
+        if not re.fullmatch(r"[1-9][0-9]*", value):
+            raise ValueError("Benchmark rank count must be a positive integer")
+        benchmark_options[option] = int(value)
+    if "-t" in benchmark_options:
+        return benchmark_options["-t"] * benchmark_options.get("-g", 1)
     return case["nodes"] * case["cards_per_node"]
 
 
@@ -226,7 +276,7 @@ def _number(value):
     return int(decimal) if decimal == decimal.to_integral_value() else float(decimal)
 
 
-def _alignment(rows, expected):
+def _alignment(rows, expected, allow_cycles=False):
     """Match sizes in order while preserving duplicates and zero placeholders."""
     if not expected:
         return 0, True
@@ -234,6 +284,8 @@ def _alignment(rows, expected):
     missing = 0
     for row in rows:
         size = int(row["size"])
+        if allow_cycles and index == len(expected) and size == expected[0]:
+            index = 0
         if size == 0:
             if index < len(expected):
                 index += 1
@@ -258,9 +310,15 @@ def _parse_case(case, log_path, expected):
     if _registration(case) is None and case["check"] != "performance":
         raise ValueError(f"No performance parser registered for Suite: {case['suite']}")
     text = log_path.read_bytes().decode("utf-8", errors="replace")
-    parsed = run_cases.parse_performance(text, allow_unsupported=True, skip_malformed=True)
+    parsed = run_cases.parse_performance(
+        text, allow_unsupported=True, skip_malformed=True,
+        allow_single_layout=case["suite"] in run_cases.SINGLE_LAYOUT_PERFORMANCE_SUITES)
     rows = []
-    for placement in PLACEMENTS:
+    emitted_placements = PLACEMENTS
+    if case["suite"] in run_cases.SINGLE_LAYOUT_PERFORMANCE_SUITES:
+        emitted_placements = tuple(placement for placement in PLACEMENTS
+                                   if any(row["placement"] == placement for row in parsed))
+    for placement in emitted_placements:
         for source in (row for row in parsed if row["placement"] == placement):
             if Decimal(source["time"]) <= 0:
                 raise ValueError("Performance time must be positive")
@@ -280,10 +338,11 @@ def _parse_case(case, log_path, expected):
     valid_out_of_place = sum(row["placement"] == "out-of-place"
                              and row["metric_status"] == "VALID" for row in rows)
     out_rows = [row for row in parsed if row["placement"] == "out-of-place"]
-    missing_out_of_place, _ = _alignment(out_rows, expected)
-    for placement in PLACEMENTS:
+    allow_cycles = case["suite"] in run_cases.SINGLE_LAYOUT_PERFORMANCE_SUITES
+    missing_out_of_place, _ = _alignment(out_rows, expected, allow_cycles=allow_cycles)
+    for placement in emitted_placements:
         placement_rows = [row for row in parsed if row["placement"] == placement]
-        missing, _ = _alignment(placement_rows, expected)
+        missing, _ = _alignment(placement_rows, expected, allow_cycles=allow_cycles)
         for _ in range(missing):
             rows.append({"placement": placement, "size": None, "count": None,
                          "type": None,
@@ -291,7 +350,8 @@ def _parse_case(case, log_path, expected):
                          "wrong": None, "source_line": None,
                          "metric_status": "MISSING_LOG_ROW"})
     complete = all(_alignment([row for row in parsed if row["placement"] == placement],
-                              expected)[1] for placement in PLACEMENTS)
+                              expected, allow_cycles=allow_cycles)[1]
+                   for placement in emitted_placements)
     observed_types = sorted({row["type"] for row in parsed})
     return {"rows": rows, "data_status": "VALID" if complete else "PARTIAL",
             "valid_out_of_place": valid_out_of_place, "missing_out_of_place": missing_out_of_place,

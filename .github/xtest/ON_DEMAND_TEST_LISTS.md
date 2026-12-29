@@ -4,14 +4,11 @@ This path generates Case inputs in the public `pccl` repository at
 workflow prepare time. It uses only the Python standard library and the existing
 public CSV consumer; xtest and mmengine are neither installed nor imported.
 
-The original fourteen Runner-backed daily definitions were published by the
-full source JSON exporter at source revision
-`80738685d8b2e2066223119594805e5255f4a8c8`. The native unit family was captured
-at `cefc8624ec1a2b58bc54e76eedeefae90046d84f` and is identified separately in
-`source-export.json.additional_source_revisions`.
-`test_lists/source-export.json` records their exact 10,193-Case, 35-Suite
-real-Runner comparison and SHA-256 digests. Its `maintained_environments` field
-separately tracks the current public runtime files, not the original source
+The original Runner-backed daily definitions were captured from real source
+Runners. `test_lists/source-export.json` now records the reviewed alignment with
+`pccl_test_suites` revision `1a6706a9d9f17f6aa1458dce51ce5291bc4dd93f`: 9,618
+M890P Cases in 38 Suites, per-family source revisions and SHA-256 digests. Its
+`maintained_environments` field separately tracks the current public runtime
 files. CSV is not an input or output of that publication step.
 
 ## Maintained inputs
@@ -21,21 +18,21 @@ files. CSV is not an input or output of that publication step.
 - `test_lists/postsil_daily_shm.json`: operation, algorithm, protocol, dtype,
   size, iteration and layout axes, producing 3,938 combinations plus two
   explicit special Cases.
-- `test_lists/postsil_unit_test_shm.json`: 1,252 direct `collPcclUnitTest`
-  combinations and 42 `hggcGraphUnitTest` configurations from the native unit
-  Suite, plus two smoke Cases. The graph names are explicitly normalized from
-  the source `cudaGraphUnitTest`/`cuda_graph_test_configs` spelling to the
-  public binary and directory names.
-  Source `--devices` lists are preserved through `HGGC_VISIBLE_DEVICES`;
-  `--auto-detect` is removed because public native binaries do not accept it.
-  Three `use_ext_kernel` configurations are explicitly excluded as unsupported.
+- `test_lists/postsil_unit_test_shm.json`: 557 direct `collPcclUnitTest`
+  combinations, 20 `hggcGraphUnitTest` configurations and one memory-manager
+  Case. Redundant source `--devices` combinations are removed; `--auto-detect`
+  is removed because public native binaries do not accept it. Three
+  `use_ext_kernel` configurations remain explicitly excluded as unsupported.
+  The graph names are normalized from the source
+  `cudaGraphUnitTest`/`cuda_graph_test_configs` spelling to the public binary
+  and directory names.
 - `test_lists/postsil_unit_test_810e.json`: the dedicated 810E native unit
-  export with 1,252 `collPcclUnitTest` and 45 supported `hggcGraphUnitTest`
+  export with 557 `collPcclUnitTest` and 23 supported `hggcGraphUnitTest`
   Cases. `test_lists/all_gather_unit_test_810e.json` adds three all_gather
   configurations. `test_lists/postsil_unit_test_810e_smoke.json` selects one
   collective and one graph Case for two-card PR validation.
 - `test_lists/source-export-810e.json`: dedicated 810E source revision,
-  per-family and combined row digests, and 346 explicit exclusions: 308
+  per-family and combined row digests, and 122 explicit exclusions: 84
   `p2pBandwidthLatencyTest`, 35 `alltoallvTest`, and three `use_ext_kernel`
   configurations whose public binaries or options are unavailable.
 - `test_lists/pccl_fun_rdma_shm.json`: 4,090 multi-node combinations, including
@@ -48,7 +45,18 @@ files. CSV is not an input or output of that publication step.
   `test_lists/op_perf_shm_2_rack.json`, `test_lists/op_perf_rdma_shm.json`, and
   `test_lists/commabort_test_shm.json`: the remaining Runner families.
 - `test_lists/device_api_810e_eic.json`: the 810E EIC full Device API Perf
-  matrix (six single-node and four two-node cases), including GIN types 2 and 3.
+  matrix (six single-node and four two-node cases), including GIN types 2 and 17.
+- `test_lists/rma_perf_shm.json`: all 57 single-node RMA performance Cases from
+  the latest source plan.
+- `test_lists/gin_p2p_func_890p.json`, `test_lists/gin_p2p_perf_890p.json`,
+  `test_lists/gin_p2p_func_810e.json`, and `test_lists/gin_p2p_perf_810e.json`:
+  the platform-specific GIN P2P matrices, with 32 functional and 13 performance
+  Cases per platform. Their eight executables are included in the for-test
+  bundle. Commands use the public Runner hostfile and invoke bare executable
+  names through the rank-local device-wrapper path. The 810E definitions use `PCCL_GIN_TYPE=17` for the EIC
+  backend while M890P retains GDAKI type 3. Both `PCCL_GIN_TYPE` and
+  `NCCL_GIN_TYPE` are 17 for 810E EIC.
+  The 890L source variants remain outside the current GitHub platform matrix.
 - `test_lists/copyengine_broadcast_shm.json`: the M890P CX8 single-node CE
   Broadcast cases at 2, 4, and 8 ranks. This definition is not used on 810E EIC.
 - `test_lists/suites.json`: Plan/Suite identity, nodes, cards, timeout and shared
@@ -80,7 +88,7 @@ definitions also support their own more specific profiles and `--nodes` filter.
 The output must not already exist.
 
 The two-family example is a subset. The workflow's `full` selection
-passes all fifteen definitions to the same command.
+passes all maintained platform definitions to the same command.
 
 ## Workflow datasets
 
@@ -88,9 +96,10 @@ The workflow supports two `workflow_dispatch` choices:
 
 - `smoke`: four Cases in one execution group, including one collective and one
   graph native unit Case.
-- `full`: all 10,247 M890P Cases in 35 Suites before filtering. The scheduled
-  1/2/4/8-node daily policy selects 10,238 Cases in 28 M890P groups and records
-  the 9 sixteen-node Cases as excluded. Two-rack Suites are isolated from
+- `full`: all 9,632 M890P Cases in 38 Suites before filtering. The scheduled
+  1/2/4/8-node daily policy selects 9,623 Cases in 27 M890P groups and records
+  the 9 sixteen-node Cases as excluded. Both platforms generate 16,636 Cases;
+  the daily policy executes 16,627 Cases in 50 groups. Two-rack Suites are isolated from
   ordinary same-resource Suites and use `rack_policy: spread` with
   `rack_count: 2`. Ordinary M890P multi-node groups use `rack_policy: same`
   for automatic same-rack placement. OAM-810E multi-node groups use
@@ -98,10 +107,11 @@ The workflow supports two `workflow_dispatch` choices:
 
 The M890P full selection adds ten communicator Cases, one grouped symmetric
 Case and three CopyEngine Broadcast Cases to the preserved source baseline.
-Daily preparation also applies `platforms/oam810e_eic.json` to supported shared families and adds 7,671 810E
-Cases, including its dedicated Device API Perf matrix. M890P GIN coverage is
-unchanged. Combined dual-platform generation produces 17,918 Cases, selects
-17,909 in 53 daily groups, and retains each group's platform and `node_selector`.
+Daily preparation also applies `platforms/oam810e_eic.json` to supported shared
+families and adds 7,004 810E Cases, including its dedicated Device API Perf and
+GIN P2P matrices. Combined dual-platform generation produces 16,636 Cases,
+selects 16,627 in 50 daily groups, and retains each group's platform and
+`node_selector`.
 Dual-platform smoke has nine Cases in five groups,
 including one 810E collective and one graph native unit Case.
 
@@ -119,7 +129,7 @@ retains its topology instead of being compressed to two cards.
 Every 810E allocation is then rounded up to the next power of two, so only 1,
 2, 4, 8 or 16 cards are requested per node.
 Grouping separates different rank counts before applying the 500-Case shard
-limit. M890P keeps its existing 28 groups and allocation behavior.
+limit. M890P keeps its 27 groups and allocation behavior.
 At execution on both M890P and 810E, Case-local device indices are mapped to the
 physical PPU list in
 `NVIDIA_VISIBLE_DEVICES`, including explicit `HGGC_VISIBLE_DEVICES` and
@@ -137,6 +147,12 @@ For daily debug runs, `groups.json` retains the command-derived
 the result artifact retains it in `groups.json` and `daily-summary.json`.
 This is the requested allocation, not a claim that pending Pods received devices.
 
+The `rma_gin_p2p_perf` manual scope selects only the 83 RMA/GIN P2P
+performance Cases. The `810e_gin_p2p_perf` scope selects only the 13 810E GIN
+P2P performance Cases. The 810E GIN Suites preserve their source commands and
+do not receive the Runner's common `NCCL_IB_ADAPTIVE_ROUTING=1` or
+`NCCL_IB_OOO_RQ=1` defaults.
+
 After the first for-test matrix row uploads its artifact, scheduled and manual
 `build_artifactory` runs dispatch `full` with that exact GitHub Actions artifact
 ID. Monday-Thursday scheduled builds allow 1/2/4/8 nodes; Friday's scheduled
@@ -144,8 +160,8 @@ build includes every daily Case and the 16-node group. Scheduled weekend
 builds do not dispatch tests. Manual builds retain the 1/2/4-node dispatch
 policy. Push-triggered builds still build and upload the for-test bundle but do
 not automatically dispatch tests. The daily
-dual-platform selection has 17,909 Cases in 53 groups with 9 exclusions.
-Friday's weekly selection retains all 17,918 generated Cases without a
+dual-platform selection has 16,627 Cases in 50 groups with 9 exclusions.
+Friday's weekly selection retains all 16,636 generated Cases without a
 node-policy exclusion.
 Manual dispatch uses the same
 JSON generation path, requires `build_artifact_id` from a compatible build on
@@ -187,14 +203,20 @@ retained separately from the public `pccl` revision.
 ## Performance Excel report
 
 Prepare also writes `performance-cases.json` before resource-policy grouping.
-The M890P full selection contains 382 performance-related Cases, and the
-dual-platform selection contains 539. The registry covers op_perf,
+The M890P full workflow selection contains 442 performance-related Cases, and
+the dual-platform selection contains 585. The registry covers op_perf, rma_perf,
 copyengine_perf, symetric_perf, device_api_perf and local_register_perf Suites.
 Their source `OpDataCollector`, `CopyengineDataCollector` and
 `SymetricDataCollector` implementations consume the same dual-layout table, so
 the report intentionally shares `run_cases.parse_performance` for those output
-formats. Unregistered perf output formats fail closed instead of being parsed
-with an incompatible table layout.
+formats. RMA alltoall/sendrecv Cases legally emit only nine-column out-of-place
+rows. That single-layout exception is enabled only for
+`rma_perf_shm_single_node_suite`; every other Suite retains the strict 13-column
+parser. RMA completeness also parses explicit `--sizelist` curves, including
+Gather/AllGather byte alignment and complete repeated curves; missing points are
+`PARTIAL`. Report ranks preserve MPI `-np` precedence and otherwise derive
+single-process benchmark ranks as `-t × -g`. Unregistered perf output formats
+fail closed instead of being parsed with an incompatible table layout.
 
 Ordinary `op_perf` Cases whose `check` remains `exit_code` and Cases later
 excluded by the node policy remain in the selection. This preserves complete
@@ -214,6 +236,10 @@ Ordinary `exit_code` Cases contribute
 performance data without gaining a performance gate. Execution failures,
 missing results, unavailable tables, partial curves and missing log rows remain
 visible as separate execution and data statuses.
+
+GIN P2P native latency and throughput tables remain in `raw.log` and the
+existing NAS results tree. They are not converted into the NCCL-style workbook,
+whose columns assume dual-layout GB/s metrics.
 
 Only `PASSED` Cases contribute valid performance points and detail rows.
 Failed Cases remain visible in coverage, but their partial output is not counted
@@ -238,8 +264,8 @@ required report cannot pass silently.
 The performance workbook's `Metadata` sheet records the selected image and
 effective HPN SDK URL.
 
-Tests compare every generated row with the source-export digests: all 10,233
-Cases and all 35 Suite definitions match,
+Tests compare every generated row with the source-export digests: all 9,618
+source-selected M890P Cases and all 38 Suite definitions match,
 including commands, checks, Suite resources, environment references and
 explicit special Cases. The shared environment file contents are maintained
 here and validated against their current digests, not against the source
@@ -249,14 +275,14 @@ avoid interleaving INFO logs with benchmark rows.
 Two legacy `device_api` Plan/Suite identities are explicitly
 normalized to the current source names; their 52 commands and resources remain
 unchanged. The existing grouping and public input consumer accept the generated
-bundle and reproduce the same 10,184 selected Cases, 28 groups and 9 resource
+bundle and reproduce the same 9,609 selected Cases, 27 groups and 9 resource
 exclusions.
 
 All current daily full Suites are covered, and no generated Python Case files
 are produced. Hardware validation is limited to explicitly filtered datasets;
 no unfiltered full hardware run has been started.
 
-The 308 `p2pBandwidthLatencyTest` combinations remain outside the reviewed
+The 84 `p2pBandwidthLatencyTest` combinations remain outside the reviewed
 PCCL daily scope. Three `use_ext_kernel` graph configurations are also skipped
 because the public graph binary does not implement that option. Both exclusions
 are recorded rather than generated.

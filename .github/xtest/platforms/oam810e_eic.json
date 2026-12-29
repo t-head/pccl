@@ -58,6 +58,9 @@
       "numeric": {"ranks": {"8": 16}, "nproc": {"8": 16}}
     },
     "device_api_810e_eic": {"nodes": [1, 2]},
+    "copyengine_broadcast_810e": {"nodes": [1]},
+    "gin_p2p_func_810e": {"nodes": [2]},
+    "gin_p2p_perf_810e": {"nodes": [2]},
     "local_register_perf_shm": {"nodes": [1]},
     "symetric_perf_shm": {"nodes": [1]},
     "copyengine_perf_shm": {"nodes": [1]},
