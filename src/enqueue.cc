@@ -2083,15 +2083,24 @@ ncclResult_t ncclLaunchPrepare(ncclComm_t comm) {
     // We have to launch host tasks to push proxy args. We are careful to only
     // do this if necessary since host tasks impose a high performance cost in HGGC.
 
-    for (struct ncclKernelPlan* plan=planHead; plan != nullptr; plan = plan->next) {
-      if (plan->hasProxyOps) {
+    ncclStrongStream* hostStream = nullptr;
+    for (ncclKernelPlan* plan = planHead; plan != nullptr; plan = plan->next) {
+      if (!plan->hasProxyOps) continue;
+      if (hostStream == nullptr) {
         NCCLCHECK(ncclStrongStreamAcquire(planner->capturingGraph, &comm->sharedRes->hostStream));
-        NCCLCHECK(ncclStrongStreamLaunchHost(planner->capturingGraph, &comm->sharedRes->hostStream, hostStreamPlanCallback, plan));
-        plan->isHostCbEnq = true;
-        // Make to-be-launched kernels dependent on just-launched host stream tasks.
-        NCCLCHECK(ncclStrongStreamWaitStream(planner->capturingGraph, launchStream, &comm->sharedRes->hostStream));
-        NCCLCHECK(ncclStrongStreamRelease(planner->capturingGraph, &comm->sharedRes->hostStream));
+        hostStream = &comm->sharedRes->hostStream;
       }
+      NCCLCHECKGOTO(ncclStrongStreamLaunchHost(planner->capturingGraph, hostStream, hostStreamPlanCallback, plan),
+                    result, finishHost);
+      plan->isHostCbEnq = true;
+    }
+  finishHost:
+    // Submitted callbacks or the graph already own their plans. Do not
+    // return them to the pre-submission failure path.
+    if (hostStream != nullptr) {
+      NCCLCHECKIGNORE(ncclStrongStreamWaitStream(planner->capturingGraph, launchStream, hostStream), result);
+      NCCLCHECKIGNORE(ncclStrongStreamRelease(planner->capturingGraph, hostStream), result);
+      return result;
     }
   }
 
