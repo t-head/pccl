@@ -1,0 +1,21 @@
+{
+  "classification": {
+    "base_ref": "main",
+    "head_sha": "a21817958065b728f70e416a72f91cae6812051c",
+    "input_fingerprint": "fb2851d779983ae504227558505afe8995bcf42f43cc641ba5870ab3adbc5f47",
+    "omitted_patches": [],
+    "pr_number": 475,
+    "proposal": {
+      "additional_modules": [],
+      "modules": [
+        "eic"
+      ],
+      "reason": "src/include/pccl_device/gin/eic/gin_eic.h makes the core functional change by refactoring EIC/FIC2 GIN backend device behavior (e.g., eicPostGet true-leaf path, eicPollOneRoundLocked CQ polling/OOO handling, eicEnsureSlotsSlow credit recovery, and SQE writers/div16383 math), which directly changes EIC-specific networking, synchronization, and readback flow ownership. This is eic-owned (EIC-specific GIN backend) rather than generic gin API/plugin policy; plugins/gin/eic/test_va_segments.py is supporting validation for that same EIC behavior."
+    },
+    "run_number": 1112
+  },
+  "pending_run_id": 52539333078,
+  "reviewers": {
+    "eic": 56992129
+  }
+}
