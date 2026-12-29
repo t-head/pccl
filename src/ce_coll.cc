@@ -660,9 +660,23 @@ fail:
   goto exit;
 }
 
+// On 890P SHM, group copies to reduce per-peer event traffic even with the default ring mapping.
+static constexpr bool pcclCeUseGroupedCopies(PPU_TYPE ppuType, pcclICNRemoteDeviceType_t link, bool useOkiRings) {
+  return useOkiRings || (ppuType == _ZW_M890P && link == PCCL_ICNLINK_SWITCH);
+}
+
+static_assert(pcclCeUseGroupedCopies(_ZW_M890P, PCCL_ICNLINK_SWITCH, false), "890P SHM groups without OKI");
+static_assert(!pcclCeUseGroupedCopies(_ZW_M890P, PCCL_ICNLINK_PPU, false) &&
+              !pcclCeUseGroupedCopies(_ZW_M890P, PCCL_ICNLINK_UNKNOWN, false),
+              "890P needs a switch for non-OKI grouping");
+static_assert(!pcclCeUseGroupedCopies(_ZW_M890L, PCCL_ICNLINK_SWITCH, false) &&
+              !pcclCeUseGroupedCopies(_PPU_UNKNOWN, PCCL_ICNLINK_SWITCH, false),
+              "A switch alone does not enable grouping");
+static_assert(pcclCeUseGroupedCopies(_ZW_M890L, PCCL_ICNLINK_SWITCH, true), "OKI retains grouped submission");
+
 ncclResult_t pcclCeLaunchBatchOpsImpl(ncclComm_t comm, struct ncclCeCollArgs* args,
                                       const struct ncclCeBatchOpsParams* params, hggcStream_t stream) {
-  if (pcclCeUsesOkiRings(comm)) {
+  if (pcclCeUseGroupedCopies(comm->ppuType, comm->icnRmtType, pcclCeUsesOkiRings(comm))) {
     return ncclCeLaunchBatchOps(comm, args, params, stream, ppuDiesNum);
   }
   return pcclCeLaunchBatchOpsMultiStream(comm, args, params, stream);
