@@ -507,49 +507,53 @@ static __device__ __noinline__ bool eicCommitCqTailLocked(
 // OOO step 1a: scan physical CQE slots [head*2 + startSlot, prodIdx*2) in
 // physical pair order (EP0 then EP1 per pair), stopping early as soon as both
 // the requested SQ prefix [consIdx, limit) and CQ prefix [head, limit) are
-// satisfied. Returns 32-bit slot offset from head*2, or UINT32_MAX.
+// satisfied. Because nwqes <= 32768 with one reserved slot, in-flight pairs
+// are <= 32767 (0x7fff) and physical CQE offsets are < 65534 (0xfffe), so the
+// verified prefix length from min(consIdx, head) (upper 16 bits) and physical
+// CQE offset (lower 16 bits) pack into a single uint32_t without overflowing
+// into bit 16 on ++ or colliding with sentinel UINT32_MAX.
 PCCL_DEVICE_INLINE uint32_t eicFindOooReadySlotBody(
-    pcclxGinEicQp* qp, uint32_t startSlot, uint64_t limitEnd) {
+    pcclxGinEicQp* qp, uint32_t slotState, uint64_t limitEnd) {
   auto* slots = eicReadbackState(reinterpret_cast<pcclxGinEicQpSink*>(qp->sinkAddr))->slots;
   const uint64_t begin = atomicRead(qp->consIdx);
   const uint64_t head = atomicRead(qp->cqTail) >> 1;
   const uint64_t posted = atomicRead(qp->prodIdx);
   const uint64_t limit = limitEnd < posted ? limitEnd : posted;
+  const uint64_t base = begin < head ? begin : head;
+  const uint32_t need = limit > base ? static_cast<uint32_t>(limit - base) : 0u;
+  const uint32_t sqStart = static_cast<uint32_t>(begin - base);
+  const uint32_t cqStart = static_cast<uint32_t>(head - base);
+  const uint32_t base32 = static_cast<uint32_t>(base);
   const uint32_t sqMask = qp->nwqes - 1;
-  bool satisfied = true;
+  uint32_t verified = slotState >> 16;
   #pragma unroll 1
-  for (uint64_t i = begin; i < limit; ++i) {
-    if (slots[static_cast<uint32_t>(i) & sqMask].doneMask != 3) {
-      satisfied = false;
+  while (verified < need) {
+    const auto& entry = slots[(base32 + verified) & sqMask];
+    if ((verified >= sqStart && entry.doneMask != 3) ||
+        (verified >= cqStart && entry.seenMask != 3)) {
       break;
     }
+    ++verified;
   }
-  if (satisfied) {
-    #pragma unroll 1
-    for (uint64_t i = head; i < limit; ++i) {
-      if (slots[static_cast<uint32_t>(i) & sqMask].seenMask != 3) {
-        satisfied = false;
-        break;
-      }
-    }
-    if (satisfied) return UINT32_MAX;
-  }
+  if (verified >= need) return UINT32_MAX;
   const uint32_t slotCount = static_cast<uint32_t>(posted - head) << 1;
   const uint32_t cqMask = qp->ncqes - 1;
+  const uint32_t head32 = static_cast<uint32_t>(head);
   #pragma unroll 1
-  for (uint32_t slotOff = startSlot; slotOff < slotCount; ++slotOff) {
-    const uint64_t pos = head + (slotOff >> 1);
+  for (uint32_t slotOff = slotState & 0xffffu; slotOff < slotCount; ++slotOff) {
     const uint8_t bit = static_cast<uint8_t>(1u << (slotOff & 1u));
-    if (slots[static_cast<uint32_t>(pos) & sqMask].seenMask & bit) continue;
-    const uint64_t s = (head << 1) + slotOff;
+    if (slots[(head32 + (slotOff >> 1)) & sqMask].seenMask & bit) continue;
+    const uint32_t s = (head32 << 1) + slotOff;
     auto* cqe = static_cast<fic2_soe_hw_cqe*>(qp->cqCqe) + (s & cqMask);
-    if (atomicRead(&cqe->own) == ((s & qp->ncqes) == 0)) return slotOff;
+    if (atomicRead(&cqe->own) == ((s & qp->ncqes) == 0)) {
+      return (verified << 16) | slotOff;
+    }
   }
   return UINT32_MAX;
 }
 static __device__ __noinline__ uint32_t eicFindOooReadySlotLocked(
-    pcclxGinEicQp* qp, uint32_t startSlot, uint64_t limitEnd) {
-  return eicFindOooReadySlotBody(qp, startSlot, limitEnd);
+    pcclxGinEicQp* qp, uint32_t slotState, uint64_t limitEnd) {
+  return eicFindOooReadySlotBody(qp, slotState, limitEnd);
 }
 
 // OOO step 1b: validate status (latching fatal CQE into sink on error) and read req_id.
@@ -800,13 +804,14 @@ PCCL_DEVICE_INLINE uint64_t eicPollOneRoundLocked(
       fenced = true;
     }
   } else {
-    uint32_t slotOff = 0;
+    uint32_t slotState = 0;
     #pragma unroll 1
-    while ((slotOff = Ops::findOooReadySlot(qp, slotOff, limitEnd)) != UINT32_MAX) {
+    while ((slotState = Ops::findOooReadySlot(qp, slotState, limitEnd)) != UINT32_MAX) {
+      const uint32_t slotOff = slotState & 0xffffu;
       const uint32_t reqId = Ops::readOooReq(qp, slotOff);
       if (__builtin_expect(reqId == UINT32_MAX, false)) return kEicPollFatal;
       Ops::markOooReq(qp, slotOff, reqId);
-      ++slotOff;
+      ++slotState;
     }
     const uint32_t cqAdv = Ops::countOooCqReady(qp);
     if (cqAdv != 0) {

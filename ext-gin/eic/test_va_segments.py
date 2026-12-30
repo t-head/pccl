@@ -588,6 +588,7 @@ poll_prelude = r'''
 #include <cstdio>
 #include <cstring>
 #include <initializer_list>
+#include <vector>
 #include "pccl_device/gin/eic/gin_eic_hw.h"
 #define PCCL_DEVICE_INLINE inline
 #define __device__
@@ -1070,6 +1071,221 @@ void testCreditBatch() {
   }
 }
 
+void testOooPackedPrefixCursor() {
+  // 1. Swapped first two pairs in a 2047-pair batch: verify packed upper-16
+  //    prefix cursor advances monotonically across calls (O(N), no rescans)
+  //    and full eicPollCqAtSingle drains and clears every mask cleanly.
+  {
+    constexpr uint32_t kNwqes = 2048;
+    constexpr uint32_t kNcqes = kNwqes * PCCLX_EIC_EP_NUM;
+    constexpr uint32_t kPairs = kNwqes - 1;
+    std::vector<fic2_soe_hw_cqe> cq(kNcqes);
+    std::vector<pcclxGinEicGetSlot> slots(kNwqes);
+    pcclxGinEicQpSink sink{};
+    pcclxGinEicReadback rb{};
+    rb.slots = slots.data();
+    sink.version = PCCLX_GIN_EIC_VERSION; sink.readback = &rb;
+
+    int pollLock = 0, postLock = 0;
+    uint64_t completed = 0, tail = 0, submitted = 0;
+    pcclxGinEicQp qp{};
+    qp.qpn = 0x123;
+    qp.cqn = 0x456;
+    qp.cqCqe = cq.data();
+    qp.ncqes = kNcqes;
+    qp.nwqes = kNwqes;
+    qp.consIdx = &completed;
+    qp.cqTail = &tail;
+    qp.prodIdx = &submitted;
+    qp.pollLock = &pollLock;
+    qp.postLock = &postLock;
+    qp.sinkAddr = reinterpret_cast<uintptr_t>(&sink);
+
+    auto setupSwapped = [&](uint64_t first) {
+      std::memset(cq.data(), 0xff, cq.size() * sizeof(fic2_soe_hw_cqe));
+      std::memset(slots.data(), 0, slots.size() * sizeof(pcclxGinEicGetSlot));
+      sink = pcclxGinEicQpSink{};
+      sink.version = PCCLX_GIN_EIC_VERSION; sink.readback = &rb;
+      pollLock = postLock = 0;
+      completed = first;
+      tail = first * PCCLX_EIC_EP_NUM;
+      submitted = first + kPairs;
+      for (uint32_t i = 0; i < kPairs; ++i) {
+        const uint64_t pos = (first + i) * PCCLX_EIC_EP_NUM;
+        const uint64_t req = (i == 0) ? (first + 1) : (i == 1 ? first : first + i);
+        for (unsigned ep = 0; ep < 2; ++ep) {
+          auto& c = cq[(pos + ep) % kNcqes];
+          c.raw = 0;
+          auto* raw = reinterpret_cast<uint8_t*>(&c);
+          raw[4] = static_cast<uint8_t>(req);
+          raw[5] = static_cast<uint8_t>(req >> 8);
+          c.opcode = FIC2_SOE_WC_WRITE;
+          c.own = static_cast<uint8_t>(1 ^ (((pos + ep) / kNcqes) & 1));
+        }
+      }
+    };
+
+    const uint64_t first = 65530;
+    setupSwapped(first);
+    uint32_t slotState = 0;
+    uint32_t prevVerified = 0;
+    uint32_t seenSlots = 0;
+    while ((slotState = eicFindOooReadySlotBody(&qp, slotState, first + kPairs)) != UINT32_MAX) {
+      const uint32_t verified = slotState >> 16;
+      const uint32_t slotOff = slotState & 0xffffu;
+      assert(verified >= prevVerified);
+      assert(slotOff == seenSlots);
+      if (slotOff < 4) assert(verified == 0);
+      else assert(verified == (slotOff >> 1));
+      prevVerified = verified;
+      const uint32_t reqId = eicReadOooReqBody(&qp, slotOff);
+      assert(reqId != UINT32_MAX);
+      eicMarkOooReqBody(&qp, slotOff, reqId);
+      ++slotState;
+      ++seenSlots;
+    }
+    assert(seenSlots == kPairs * PCCLX_EIC_EP_NUM);
+    assert(prevVerified == kPairs - 1);
+
+    setupSwapped(first);
+    uint32_t noAbort = 0;
+    assert(eicPollCqAtSingle(&qp, first + kPairs - 1, &noAbort, false) == 0);
+    assert(completed == first + kPairs && tail == (first + kPairs) * PCCLX_EIC_EP_NUM);
+    assert(!pollLock && !postLock);
+    for (const auto& s : slots) assert(s.doneMask == 0 && s.seenMask == 0);
+  }
+
+  // 2. Asymmetric begin != head (both begin < head and head < begin) combined
+  //    with concurrent prodIdx growth mid-round: verify no entry is skipped.
+  for (int mode = 0; mode < 2; ++mode) {
+    constexpr uint32_t kNwqes = 32;
+    constexpr uint32_t kNcqes = kNwqes * PCCLX_EIC_EP_NUM;
+    std::vector<fic2_soe_hw_cqe> cq(kNcqes);
+    std::vector<pcclxGinEicGetSlot> slots(kNwqes);
+    std::memset(cq.data(), 0xff, cq.size() * sizeof(fic2_soe_hw_cqe));
+    pcclxGinEicQpSink sink{};
+    pcclxGinEicReadback rb{};
+    rb.slots = slots.data();
+    sink.version = PCCLX_GIN_EIC_VERSION; sink.readback = &rb;
+
+    int pollLock = 0, postLock = 0;
+    uint64_t completed = (mode == 0) ? 10 : 12;
+    uint64_t head = (mode == 0) ? 12 : 10;
+    uint64_t tail = head * PCCLX_EIC_EP_NUM;
+    uint64_t submitted = 15;
+    pcclxGinEicQp qp{};
+    qp.cqCqe = cq.data();
+    qp.ncqes = kNcqes;
+    qp.nwqes = kNwqes;
+    qp.consIdx = &completed;
+    qp.cqTail = &tail;
+    qp.prodIdx = &submitted;
+    qp.pollLock = &pollLock;
+    qp.postLock = &postLock;
+    qp.sinkAddr = reinterpret_cast<uintptr_t>(&sink);
+
+    for (uint64_t i = completed; i < 14; ++i) slots[i & (kNwqes - 1)].doneMask = 3;
+    for (uint64_t i = head; i < 14; ++i) slots[i & (kNwqes - 1)].seenMask = 3;
+    auto armPair = [&](uint64_t pairIdx, uint64_t req) {
+      for (unsigned ep = 0; ep < 2; ++ep) {
+        const uint64_t pos = pairIdx * PCCLX_EIC_EP_NUM + ep;
+        auto& c = cq[pos % kNcqes];
+        c.raw = 0;
+        auto* raw = reinterpret_cast<uint8_t*>(&c);
+        raw[4] = static_cast<uint8_t>(req);
+        raw[5] = static_cast<uint8_t>(req >> 8);
+        c.opcode = FIC2_SOE_WC_WRITE;
+        c.own = static_cast<uint8_t>(1 ^ ((pos / kNcqes) & 1));
+      }
+    };
+    armPair(14, 14);
+    armPair(15, 15);
+
+    // At submitted=15 (limit=15, base=10), [10,14) is verified -> verified=4.
+    uint32_t st = eicFindOooReadySlotBody(&qp, 0, 20);
+    assert((st >> 16) == 4u && (st & 0xffffu) == static_cast<uint32_t>((14 - head) * 2));
+    eicMarkOooReqBody(&qp, st & 0xffffu, 14);
+    ++st;
+    st = eicFindOooReadySlotBody(&qp, st, 20);
+    assert((st >> 16) == 4u && (st & 0xffffu) == static_cast<uint32_t>((14 - head) * 2 + 1));
+    eicMarkOooReqBody(&qp, st & 0xffffu, 14);
+    ++st;
+    // Grow prodIdx concurrently from 15 -> 16 before the next call.
+    submitted = 16;
+    st = eicFindOooReadySlotBody(&qp, st, 20);
+    // Must advance verified to 5 (index 14 verified) and NOT skip index 15.
+    assert((st >> 16) == 5u && (st & 0xffffu) == static_cast<uint32_t>((15 - head) * 2));
+    eicMarkOooReqBody(&qp, st & 0xffffu, 15);
+    ++st;
+    st = eicFindOooReadySlotBody(&qp, st, 20);
+    assert((st >> 16) == 5u && (st & 0xffffu) == static_cast<uint32_t>((15 - head) * 2 + 1));
+    eicMarkOooReqBody(&qp, st & 0xffffu, 15);
+    ++st;
+    assert(eicFindOooReadySlotBody(&qp, st, 20) == UINT32_MAX);
+  }
+
+  // 3. Max queue depth boundary (nwqes=32768, ncqes=65536, capacity=32767):
+  //    verify packing at slotOff=65532/65533 and ++slotState=65534 never
+  //    carries into upper 16 bits or aliases UINT32_MAX.
+  {
+    constexpr uint32_t kNwqes = 32768;
+    constexpr uint32_t kNcqes = kNwqes * PCCLX_EIC_EP_NUM;
+    constexpr uint32_t kCap = kNwqes - 1;
+    std::vector<fic2_soe_hw_cqe> cq(kNcqes);
+    std::vector<pcclxGinEicGetSlot> slots(kNwqes);
+    std::memset(cq.data(), 0xff, cq.size() * sizeof(fic2_soe_hw_cqe));
+    pcclxGinEicQpSink sink{};
+    pcclxGinEicReadback rb{};
+    rb.slots = slots.data();
+    sink.version = PCCLX_GIN_EIC_VERSION; sink.readback = &rb;
+
+    int pollLock = 0, postLock = 0;
+    const uint64_t first = 65530;
+    uint64_t completed = first;
+    uint64_t tail = first * PCCLX_EIC_EP_NUM;
+    uint64_t submitted = first + kCap;
+    pcclxGinEicQp qp{};
+    qp.cqCqe = cq.data();
+    qp.ncqes = kNcqes;
+    qp.nwqes = kNwqes;
+    qp.consIdx = &completed;
+    qp.cqTail = &tail;
+    qp.prodIdx = &submitted;
+    qp.pollLock = &pollLock;
+    qp.postLock = &postLock;
+    qp.sinkAddr = reinterpret_cast<uintptr_t>(&sink);
+
+    for (uint32_t i = 0; i < kCap - 1; ++i) {
+      auto& s = slots[(first + i) & (kNwqes - 1)];
+      s.doneMask = 3;
+      s.seenMask = 3;
+    }
+    const uint64_t lastTicket = first + kCap - 1;
+    for (unsigned ep = 0; ep < 2; ++ep) {
+      const uint64_t pos = lastTicket * PCCLX_EIC_EP_NUM + ep;
+      auto& c = cq[pos % kNcqes];
+      c.raw = 0;
+      auto* raw = reinterpret_cast<uint8_t*>(&c);
+      raw[4] = static_cast<uint8_t>(lastTicket);
+      raw[5] = static_cast<uint8_t>(lastTicket >> 8);
+      c.opcode = FIC2_SOE_WC_WRITE;
+      c.own = static_cast<uint8_t>(1 ^ ((pos / kNcqes) & 1));
+    }
+
+    uint32_t st = eicFindOooReadySlotBody(&qp, 0, submitted);
+    assert(st == (((kCap - 1) << 16) | ((kCap - 1) * 2)));      // 0x7ffefffc
+    eicMarkOooReqBody(&qp, st & 0xffffu, static_cast<uint16_t>(lastTicket));
+    ++st;
+    assert((st >> 16) == (kCap - 1) && (st & 0xffffu) == (kCap - 1) * 2 + 1);
+    st = eicFindOooReadySlotBody(&qp, st, submitted);
+    assert(st == (((kCap - 1) << 16) | ((kCap - 1) * 2 + 1)));  // 0x7ffefffd
+    eicMarkOooReqBody(&qp, st & 0xffffu, static_cast<uint16_t>(lastTicket));
+    ++st;
+    assert((st >> 16) == (kCap - 1) && (st & 0xffffu) == kCap * 2);  // 0xfffe, no carry
+    assert(eicFindOooReadySlotBody(&qp, st, submitted) == UINT32_MAX);
+  }
+}
+
 int main() {
   int pollLock = 0;
   uint64_t completed = 1, cqTail = 2, producer = 1;
@@ -1128,7 +1344,8 @@ int main() {
   }
   testCreditBatch<true>();
   testCreditBatch<false>();
-  puts("EIC_CQ_PAIRS_PASS contiguous dual_owner ids errors wrap ooo_holes credit_batch production_pollers abort_resume");
+  testOooPackedPrefixCursor();
+  puts("EIC_CQ_PAIRS_PASS contiguous dual_owner ids errors wrap ooo_holes ooo_linear_prefix credit_batch production_pollers abort_resume");
 }
 '''
 with tempfile.TemporaryDirectory(prefix='eic-poll-abort-test-') as tmp:
