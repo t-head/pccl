@@ -1,0 +1,21 @@
+{
+  "classification": {
+    "base_ref": "main",
+    "head_sha": "6952d2d65ed179557e3c1c6021fc0701c314a384",
+    "input_fingerprint": "f35d29c305b2eae9473cbaeddc5164577e743d74d410f598eb3923c2db82a941",
+    "omitted_patches": [],
+    "pr_number": 477,
+    "proposal": {
+      "additional_modules": [],
+      "modules": [
+        "ras"
+      ],
+      "reason": "src/ras/peers.cc::rasMsgHandlePeersUpdate is the core functional change: it snapshots connAddr, treats conn/sock as potentially freed after rasDeadPeersUpdate, gates reply enqueue on surviving conn, and still propagates dead-peer knowledge via rasNetUpdatePeers. This is RAS peer-health/control-traffic correctness (use-after-free avoidance and safe peer-update propagation), so ras owns the main behavior change over any generic transport concerns."
+    },
+    "run_number": 1114
+  },
+  "pending_run_id": 52666732709,
+  "reviewers": {
+    "ras": 341751581
+  }
+}
