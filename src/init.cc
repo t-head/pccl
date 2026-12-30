@@ -1835,7 +1835,7 @@ static ncclResult_t initTransportsRank(ncclComm_t comm, ncclComm_t parent, uint6
   comm->globalRmaProxySupport = globalRmaPlatformSupport && globalRmaPluginSupport &&
       globalCrossNicSupport && globalCuMemGdrSupport;
   comm->hostRmaSupport = globalRmaPlatformSupport && comm->symmetricSupport &&
-      (ncclDevrIsOneLsaTeam(comm) || comm->globalRmaProxySupport);
+      (ncclDevrIsOneLsaTeam(comm) || ncclRmaProxyEnabled(comm));
   if (comm->nNodes != 1 || !comm->symmetricSupport || !ncclDevrIsOneLsaTeam(comm))
     comm->ceColl.shmMode = ceShmKernel;
   // Automatic AllGather needs the same streams/events and strategy resources as
