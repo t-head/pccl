@@ -1,0 +1,21 @@
+{
+  "classification": {
+    "base_ref": "main",
+    "head_sha": "4a34f87db1242d1bac4a6486a48767567c0cd6f3",
+    "input_fingerprint": "bf6afac017cc83792510397b8a71d30abebd1a9ca6352bf491d924d6dbee7ede",
+    "omitted_patches": [],
+    "pr_number": 455,
+    "proposal": {
+      "additional_modules": [],
+      "modules": [
+        "enqueue"
+      ],
+      "reason": "src/group.cc and src/misc/argcheck.cc implement the core behavior change: grouped launch now queues per-call args, runs async global validation before collective setup, and gates preconnect so native Send/Recv can proceed while lowered collective connections wait for validation. src/enqueue.cc, src/init.cc, src/include/comm.h, and src/register/register.cc only wire this new check mode path into runtime enqueue entry/comm state, so enqueue owns the primary functional change over other candidates."
+    },
+    "run_number": 1146
+  },
+  "pending_run_id": 52710276344,
+  "reviewers": {
+    "enqueue": 341349555
+  }
+}
