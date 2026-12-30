@@ -25,7 +25,7 @@ typedef struct {
   // Initializes tuner states.
   // nRanks: number of ranks in current communicator. Each communicator initialize its own tuner.
   // nNodes: number of nodes in current communicator.
-  // logFunction: a logFunction can be useful to integrate logging together with NCCL core.
+  // Use logFunction to send plugin messages to the PCCL logger.
   ncclResult_t (*init)(PPU_TYPE ppuType, size_t nRanks, size_t nNodes, ncclDebugLogger_t logFunction);
 
   // Gets info (algo, protocol, number of ctas and threads) for a given collective.

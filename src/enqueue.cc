@@ -727,8 +727,8 @@ static int channelLimit(ncclComm_t comm, int algorithm) {
 static bool applyTunerV4(ncclComm_t comm, ncclTaskColl* info, const CollCostTable& base, int* channels) {
   int regBuff;
   if (tunerRegBuff(comm, info, &regBuff) != ncclSuccess) return false;
-  // Follow NCCL 2.27.3's estimate before per-task channel counts are known.
-  // It can underestimate pipeline depth when grouped collectives span multiple channels.
+  // Count each task once because the tuner can still change its channel count.
+  // This can underestimate pipeline depth when grouped collectives span multiple channels.
   int numPipeOps = DIVUP(comm->planner.nTasksColl, std::max(1, comm->nChannels));
   CollCostTable proposal = base;
   int nc = 0;
@@ -852,9 +852,7 @@ static ncclResult_t getAlgoInfo(ncclComm_t comm, ncclTaskColl* info, ncclSimInfo
     info->nChannels = 1;
     info->nThreads = NCCL_MIN_NTHREADS;
 #endif
-    // Single-rank: no inter-rank communication is performed, so the estimated
-    // time is 0. Keep this aligned with NCCL upstream, where the single-rank
-    // cost is explicitly set to 0.0 in updateCollCostTable.
+    // A single rank requires no inter-rank communication.
     if (simInfo) simInfo->estimatedTime = 0.f;
     return ncclSuccess;
   }

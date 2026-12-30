@@ -22,8 +22,8 @@ typedef struct {
   const char* name;
   pcclResult_t (*init)(size_t nRanks, size_t nNodes, pcclDebugLogger_t logFunction, void** context);
 
-  // As in NCCL v4, collCostTable points to contiguous float[numAlgo][numProto]
-  // storage. Cast to float (*)[NCCL_NUM_PROTOCOLS] after checking numProto.
+  // collCostTable points to a contiguous float[numAlgo][numProto] array.
+  // Cast to float (*)[NCCL_NUM_PROTOCOLS] after checking numProto.
   // Only edit available entries. The lowest nonnegative cost wins. Leave
   // nChannels at zero for automatic selection. Errors discard all edits.
   // numPipeOps estimates operations per channel before scheduling, rounded up.

@@ -54,7 +54,7 @@ typedef struct {
   // Initializes tuner states.
   // nRanks: number of ranks in current communicator. Each communicator initialize its own tuner.
   // nNodes: number of nodes in current communicator.
-  // logFunction: a logFunction can be useful to integrate logging together with NCCL core.
+  // Use logFunction to send plugin messages to the PCCL logger.
   pcclResult_t (*init)(PPU_TYPE ppuType, size_t nRanks, size_t nNodes, pcclDebugLogger_t logFunction);
 
   // Gets info (algo, protocol, number of ctas and threads) for a given collective.
@@ -70,11 +70,8 @@ typedef struct {
   //   - protocol: selected protocol to be used for the given collective
   //   - nChannels: number of channels (hence SMs) to be used.
   //
-  // If getCollInfo() does not return pcclSuccess, NCCL will fall back to the
-  // default tuning for the given collective.
-  // Also, the plugin is allowed to not set any output, or set only the
-  // algorithm and protocol, but not only the algorithm or only the protocol.
-  // Unset fields will be set automatically by NCCL.
+  // Return a complete configuration including nThreads. A zero channel
+  // count or an error requests internal tuning for this collective.
   pcclResult_t (*getCollInfo)(pcclFunc_t collType, int nRanks, size_t nBytes,
                               int collNetSupport, int nvlsSupport, int numPipeOps,
                               int *algorithm, int *protocol, int* nChannels, int* nThreads);
