@@ -566,14 +566,21 @@ ncclResult_t rasMsgHandlePeersUpdate(struct rasMsg* msg, struct rasSocket* sock)
   INFO(NCCL_RAS, "RAS handling peersUpdate from %s (peersHash 0x%lx, deadPeersHash 0x%lx, nPeers %d, nDeadPeers %d)",
        ncclSocketToString(&sock->sock.addr, rasLine), msg->peersUpdate.peersHash, msg->peersUpdate.deadPeersHash,
        msg->peersUpdate.nPeers, msg->peersUpdate.nDeadPeers);
-  INFO(NCCL_RAS, "RAS my old rasPeersHash 0x%lx, rasDeadPeersHash 0x%lx, nRasPeers %d, nRasDeadPeers %d",
-       rasPeersHash, rasDeadPeersHash, nRasPeers, nRasDeadPeers);
+  INFO(NCCL_RAS, "RAS my old rasPeersHash 0x%lx, rasDeadPeersHash 0x%lx, nRasPeers %d, nRasDeadPeers %d", rasPeersHash,
+       rasDeadPeersHash, nRasPeers, nRasDeadPeers);
   if (sock->conn == nullptr) {
     INFO(NCCL_RAS, "RAS socket lacks a connection: status %d -- internal error?", sock->status);
     return ncclInternalError;
   }
-  sock->conn->lastRecvPeersHash = msg->peersUpdate.peersHash;
-  sock->conn->lastRecvDeadPeersHash = msg->peersUpdate.deadPeersHash;
+  struct rasConnection* conn = sock->conn;
+  // rasDeadPeersUpdate() below disconnects the connections of any newly dead peers, which frees
+  // the connection and all of its sockets.  Should that apply to the very connection this message
+  // arrived on (a peer can propagate its own death before going away), neither conn nor sock may
+  // be touched afterwards, so keep a copy of the address to determine whether conn remains valid.
+  union ncclSocketAddress connAddr;
+  memcpy(&connAddr, &conn->addr, sizeof(connAddr));
+  conn->lastRecvPeersHash = msg->peersUpdate.peersHash;
+  conn->lastRecvDeadPeersHash = msg->peersUpdate.deadPeersHash;
 
   // Prepare ours to send back.  We don't enqueue it right away because we want to make sure first that we need
   // to send it.  We'll find out by comparing the hash values after the merge.
@@ -582,12 +589,12 @@ ncclResult_t rasMsgHandlePeersUpdate(struct rasMsg* msg, struct rasSocket* sock)
   // nPeers and nDeadPeers are used primarily for message length calculations, so they have to assume the worst-case
   // scenario (e.g., no overlap in case of nDeadPeers).
   nPeers = (msg->peersUpdate.peersHash != rasPeersHash ? nRasPeers : 0);
-  nDeadPeers = (msg->peersUpdate.deadPeersHash != rasDeadPeersHash ? nRasDeadPeers+msg->peersUpdate.nDeadPeers : 0);
+  nDeadPeers = (msg->peersUpdate.deadPeersHash != rasDeadPeersHash ? nRasDeadPeers + msg->peersUpdate.nDeadPeers : 0);
   if (nPeers > 0 || nDeadPeers > 0) {
-    newMsgLen = rasMsgLength(RAS_MSG_PEERSUPDATE) + nPeers*sizeof(*rasPeers);
+    newMsgLen = rasMsgLength(RAS_MSG_PEERSUPDATE) + nPeers * sizeof(*rasPeers);
     if (nDeadPeers > 0) {
       ALIGN_SIZE(newMsgLen, alignof(union ncclSocketAddress));
-      newMsgLen += nDeadPeers*sizeof(*rasDeadPeers);
+      newMsgLen += nDeadPeers * sizeof(*rasDeadPeers);
     }
     NCCLCHECKGOTO(rasMsgAlloc(&newMsg, newMsgLen), ret, fail);
     newMsg->type = RAS_MSG_PEERSUPDATE;
@@ -602,29 +609,37 @@ ncclResult_t rasMsgHandlePeersUpdate(struct rasMsg* msg, struct rasSocket* sock)
       ALIGN_SIZE(deadPeersOffset, alignof(union ncclSocketAddress));
     }
 
-    if (nPeers > 0)
-      NCCLCHECKGOTO(rasPeersUpdate(msg->peersUpdate.peers, &msg->peersUpdate.nPeers), ret, fail);
-    else
-      msg->peersUpdate.nPeers = 0;
-    if (nDeadPeers > 0)
-      NCCLCHECKGOTO(rasDeadPeersUpdate((union ncclSocketAddress*)(((char*)msg)+deadPeersOffset),
-                                       &msg->peersUpdate.nDeadPeers), ret, fail);
-    else
+    if (nPeers > 0) NCCLCHECKGOTO(rasPeersUpdate(msg->peersUpdate.peers, &msg->peersUpdate.nPeers), ret, fail);
+    else msg->peersUpdate.nPeers = 0;
+    if (nDeadPeers > 0) {
+      NCCLCHECKGOTO(rasDeadPeersUpdate((union ncclSocketAddress*)(((char*)msg) + deadPeersOffset),
+                                       &msg->peersUpdate.nDeadPeers),
+                    ret, fail);
+      if (rasPeerIsDead(&connAddr)) {
+        // The peer at the other end of this connection is dead, so rasDeadPeersUpdate() may have
+        // terminated the connection and the socket this message arrived on.
+        conn = nullptr;
+      }
+    } else {
       msg->peersUpdate.nDeadPeers = 0;
+    }
 
-    INFO(NCCL_RAS, "RAS finished local processing of peersUpdate "
+    INFO(NCCL_RAS,
+         "RAS finished local processing of peersUpdate "
          "(new nRasPeers %d, nRasDeadPeers %d, nPeers %d, nDeadPeers %d)",
          nRasPeers, nRasDeadPeers, msg->peersUpdate.nPeers, msg->peersUpdate.nDeadPeers);
-    if (msg->peersUpdate.nPeers > 0)
-      rasPeersDump();
-    if (msg->peersUpdate.nDeadPeers > 0)
-      rasDeadPeersDump();
 
-    // If post-merge the hashes are still different, send our (dead) peers back.
-    updatePeers = (sock->conn->lastSentPeersHash != rasPeersHash && sock->conn->lastRecvPeersHash != rasPeersHash);
-    updateDeadPeers = (sock->conn->lastSentDeadPeersHash != rasDeadPeersHash &&
-                       sock->conn->lastRecvDeadPeersHash != rasDeadPeersHash);
-    if (updatePeers || updateDeadPeers) {
+    if (msg->peersUpdate.nPeers > 0) rasPeersDump();
+    if (msg->peersUpdate.nDeadPeers > 0) rasDeadPeersDump();
+
+    // If post-merge the hashes are still different, send our (dead) peers back.  If the connection
+    // is gone we cannot send anything through it, but still propagate below any dead peers we have
+    // just learned about (if any -- that's the only way the connection could be gone).
+    updatePeers = (conn && conn->lastSentPeersHash != rasPeersHash && conn->lastRecvPeersHash != rasPeersHash);
+    updateDeadPeers =
+      (conn ? (conn->lastSentDeadPeersHash != rasDeadPeersHash && conn->lastRecvDeadPeersHash != rasDeadPeersHash) :
+              (msg->peersUpdate.nDeadPeers > 0));
+    if (conn && (updatePeers || updateDeadPeers)) {
       newMsg->peersUpdate.peersHash = rasPeersHash;
       newMsg->peersUpdate.deadPeersHash = rasDeadPeersHash;
       if (updatePeers) {
@@ -632,7 +647,7 @@ ncclResult_t rasMsgHandlePeersUpdate(struct rasMsg* msg, struct rasSocket* sock)
           // Should never happen.
           INFO(NCCL_RAS, "RAS peersUpdate discrepancy: updatePeers is true but nPeers is 0 -- internal error?");
         }
-        sock->conn->lastSentPeersHash = rasPeersHash;
+        conn->lastSentPeersHash = rasPeersHash;
       } else {
         // If hashes match, make sure that we don't send the rasPeers back.
         newMsg->peersUpdate.nPeers = 0;
@@ -647,29 +662,29 @@ ncclResult_t rasMsgHandlePeersUpdate(struct rasMsg* msg, struct rasSocket* sock)
           INFO(NCCL_RAS, "RAS peersUpdate discrepancy: updateDeadPeers is true but nRasDeadPeers is 0 -- "
                          "internal error?");
         }
-        sock->conn->lastSentDeadPeersHash = rasDeadPeersHash;
+        conn->lastSentDeadPeersHash = rasDeadPeersHash;
 
         ALIGN_SIZE(newMsgLen, alignof(union ncclSocketAddress));
         deadPeersOffset = newMsgLen;
-        newMsgLen += nRasDeadPeers*sizeof(*rasDeadPeers);
+        newMsgLen += nRasDeadPeers * sizeof(*rasDeadPeers);
 
-        memcpy(((char*)newMsg)+deadPeersOffset, rasDeadPeers, nDeadPeers * sizeof(*rasDeadPeers));
-        sock->conn->lastSentDeadPeersHash = rasDeadPeersHash;
+        memcpy(((char*)newMsg) + deadPeersOffset, rasDeadPeers, nDeadPeers * sizeof(*rasDeadPeers));
+        conn->lastSentDeadPeersHash = rasDeadPeersHash;
         newMsg->peersUpdate.nDeadPeers = nRasDeadPeers;
       } else {
         newMsg->peersUpdate.nDeadPeers = 0;
       }
 
-      INFO(NCCL_RAS, "RAS sending back a peersUpdate (nPeers %d, nDeadPeers %d)",
-           newMsg->peersUpdate.nPeers, newMsg->peersUpdate.nDeadPeers);
+      INFO(NCCL_RAS, "RAS sending back a peersUpdate (nPeers %d, nDeadPeers %d)", newMsg->peersUpdate.nPeers,
+           newMsg->peersUpdate.nDeadPeers);
 
-      rasConnEnqueueMsg(sock->conn, newMsg, newMsgLen);
+      rasConnEnqueueMsg(conn, newMsg, newMsgLen);
       newMsg = nullptr;
     } // if (updatePeers || updateDeadPeers)
 
     // Propagate the changes through our RAS network links.
-    NCCLCHECKGOTO(rasNetUpdatePeers(msg->peersUpdate.peers, msg->peersUpdate.nPeers, updateDeadPeers, nullptr, 0,
-                                    sock->conn), ret, fail);
+    NCCLCHECKGOTO(rasNetUpdatePeers(msg->peersUpdate.peers, msg->peersUpdate.nPeers, updateDeadPeers, nullptr, 0, conn),
+                  ret, fail);
   }
 
 exit:
