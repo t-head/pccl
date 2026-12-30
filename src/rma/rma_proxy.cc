@@ -410,11 +410,15 @@ ncclResult_t ncclRmaProxyConnectOnce(struct pcclComm* comm) {
   if (rmaProxyState->connected) return ncclSuccess;
 
   struct deviceInfo { int count; ncclResult_t result; };
+  struct listenInfo {
+    alignas(8) char handle[NCCL_NET_HANDLE_MAXSIZE];
+    ncclResult_t result;
+  };
   deviceInfo* allDevs = nullptr;
   int localGinDevs[NCCL_GIN_MAX_CONNECTIONS];
   int ginCommCount = NCCL_GIN_MAX_CONNECTIONS;
   void** handles = NULL;
-  char* allHandles = NULL;
+  listenInfo* allHandles = nullptr;
   void* pendingListen = NULL;
   int connectedCount = 0;
   int createdCtxCount = 0;
@@ -437,20 +441,28 @@ ncclResult_t ncclRmaProxyConnectOnce(struct pcclComm* comm) {
   rmaProxyState->ginType = rmaProxyState->props[0].netDeviceType;
   rmaProxyState->ginCommCount = ginCommCount;
 
-  NCCLCHECKGOTO(ncclCalloc(&allHandles, (size_t)comm->nRanks * NCCL_NET_HANDLE_MAXSIZE), ret, fail);
+  NCCLCHECKGOTO(ncclCalloc(&allHandles, comm->nRanks), ret, fail);
   NCCLCHECKGOTO(ncclCalloc(&handles, comm->nRanks), ret, fail);
-  for (int r = 0; r < comm->nRanks; r++) handles[r] = allHandles + r * NCCL_NET_HANDLE_MAXSIZE;
+  for (int r = 0; r < comm->nRanks; r++) handles[r] = allHandles[r].handle;
 
   for (int n = 0; n < ginCommCount; n++) {
     void* listenComm = NULL;
     void* collComm = NULL;
-    NCCLCHECKGOTO(
-      rmaProxyState->ncclGin->listen(rmaProxyState->ginInstance, localGinDevs[n],
-                                allHandles + NCCL_NET_HANDLE_MAXSIZE * comm->rank, &listenComm),
-      ret, fail);
-    pendingListen = listenComm;
-    NCCLCHECKGOTO(bootstrapAllGather(comm->bootstrap, allHandles, NCCL_NET_HANDLE_MAXSIZE), ret,
-                  fail);
+    // Even a failed listener must participate so no peer enters connect alone.
+    listenInfo& local = allHandles[comm->rank];
+    local = {};
+    local.result = rmaProxyState->ncclGin->listen(rmaProxyState->ginInstance, localGinDevs[n],
+                                                 local.handle, &listenComm);
+    if (local.result == ncclSuccess) pendingListen = listenComm;
+    else memset(local.handle, 0, sizeof(local.handle));
+    NCCLCHECKGOTO(bootstrapAllGather(comm->bootstrap, allHandles, sizeof(*allHandles)), ret, fail);
+    for (int r = 0; r < comm->nRanks; r++) {
+      if (allHandles[r].result != ncclSuccess) {
+        ERROR("RMA proxy: listen failed on rank %d for connection %d", r, n);
+        ret = allHandles[r].result;
+        goto fail;
+      }
+    }
     NCCLCHECKGOTO(
       rmaProxyState->ncclGin->connect(rmaProxyState->ginInstance, handles, comm->nRanks, comm->rank,
                                       listenComm, &collComm),
