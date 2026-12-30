@@ -270,7 +270,7 @@ ncclResult_t ncclRmaProxyDestroyContext(ncclGin_t* ginComm, void* rmaProxyCtx){
   if (ctx->signalsDev) NCCLCHECK(ncclHgMemFree(ctx->signalsDev));
 
   // Free host signals buffers
-  free(ctx->signalsHost);
+  NCCLCHECK(ncclFree(ctx->signalsHost));
 
   // Note: devHandle->handle points to ctx itself, so we don't free it separately
   NCCLCHECK(ncclFree(ctx->devHandle));

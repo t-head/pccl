@@ -715,7 +715,7 @@ leave:
 
 fail_mem_space_rma:
   symMemoryDeregisterGin(comm, mem);
-  free(mem->ginSegmentInfos);
+  NCCLCHECKIGNORE(ncclFree(mem->ginSegmentInfos), ret);
 fail_mem_space:
   symMemoryUnmap(devr, mem);
   ncclSpaceFree(&devr->bigSpace, bigOffset, mem->lsaMaxSize);
