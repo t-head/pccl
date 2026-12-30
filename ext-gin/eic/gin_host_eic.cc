@@ -808,15 +808,25 @@ ncclResult_t ncclGinEicCloseColl(void* coll) {
 ncclResult_t ncclGinEicProgress(void*) { return ncclSuccess; }
 
 static bool eicScanQpsForError(const EicContext* ctx) {
-  const int count = ctx->nContexts * (ctx->comm->net->nranks + 1);
+  const int nranks = ctx->comm->net->nranks;
+  const int issueQps = ctx->nContexts * nranks;
+  const int count = issueQps + ctx->nContexts;
   for (int i = 0; i < count; i++) {
     auto* qp = ctx->mainQps[i].qp;
     if (qp == nullptr) continue;
     // Modern verbs may fill the public rate_limit tail even for a state query.
     struct { struct ibv_qp_attr attr; uint32_t rateLimit; } state{};
     struct ibv_qp_init_attr init{};
-    if (wrap_ibv_query_qp(qp, &state.attr, IBV_QP_STATE, &init) != ncclSuccess ||
-        state.attr.qp_state == IBV_QPS_ERR) return true;
+    const ncclResult_t rc = wrap_ibv_query_qp(qp, &state.attr, IBV_QP_STATE, &init);
+    if (rc != ncclSuccess || state.attr.qp_state == IBV_QPS_ERR) {
+      const bool isResponder = i >= issueQps;
+      const int contextId = isResponder ? (i - issueQps) : (i / nranks);
+      const int peer = isResponder ? ctx->comm->net->rank : (i % nranks);
+      WARN("GIN/EIC: %s QP error detected (context=%d peer=%d qpn=0x%x state=%d rc=%d)",
+           isResponder ? "responder" : "issue", contextId, peer,
+           qp->qp_num, static_cast<int>(state.attr.qp_state), static_cast<int>(rc));
+      return true;
+    }
   }
   return false;
 }
