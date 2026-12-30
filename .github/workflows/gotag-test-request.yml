@@ -1,0 +1,34 @@
+name: GoTag Test request
+run-name: >-
+  ${{ (github.event.label.name == 'gotag test' ||
+      (github.event.action != 'labeled' && contains(github.event.pull_request.labels.*.name, 'gotag test'))) &&
+      format('GoTag Test v1 PR={0} SHA={1}', github.event.pull_request.number, github.event.pull_request.head.sha) ||
+      'No GoTag Test request' }}
+
+on:
+  pull_request_target:
+    branches: [main]
+    types: [labeled, synchronize, reopened]
+
+permissions: {}
+
+jobs:
+  publish-request:
+    name: Record GoTag Test request
+    if: >-
+      github.repository == 't-head/pccl' &&
+      (github.event.label.name == 'gotag test' ||
+       (github.event.action != 'labeled' && contains(github.event.pull_request.labels.*.name, 'gotag test')))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 1
+    steps:
+      # Keep this metadata-only: do not check out or execute PR code.
+      - name: Validate request
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -eu
+          [[ "$PR_NUMBER" =~ ^[1-9][0-9]{0,9}$ ]]
+          [[ "$PR_HEAD_SHA" =~ ^[a-f0-9]{40}$ ]]
+          echo 'GoTag Test requested. See the pull request check for the result.'
