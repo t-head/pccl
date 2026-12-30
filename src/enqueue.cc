@@ -399,6 +399,8 @@ ncclResult_t ncclLaunchKernel(ncclComm_t comm, struct ncclKernelPlan* plan) {
         comm->channels[0].hostDevIndexLevel1,
         workspace.progress
       };
+      // The core library and extkernel plugin must use the same PCCL version.
+      // Older v1 tables without this callback are unsupported.
       NCCLCHECK(comm->extKernel->kernelPluginExecuteMonitored(workspace.extKernelPluginParams, launchStream, &monitor));
 
       // Publish one FIFO entry for the entire grid on channel 0.

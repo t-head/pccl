@@ -96,6 +96,7 @@ static int getReduceScatterKernelIndex(pcclDataType_t dataType, int nRanks, int 
          eltWiseTail;
 }
 
-pcclResult_t customReduceScatterImpl(struct extKernelDevParams& devParams, struct extKernelHostParams& hostParams, hggcStream_t stream);
+pcclResult_t customReduceScatterImpl(struct extKernelDevParams& devParams, struct extKernelHostParams& hostParams,
+                                     hggcStream_t stream, const pcclExtKernelMonitor* monitor);
 
 #endif  // CUSTOM_REDUCE_SCATTER_H_

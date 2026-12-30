@@ -86,6 +86,7 @@ static int getAllGatherKernelIndex(int nRanks, int inputAlign, int outputAlign) 
          (inputAlign * 2 + outputAlign);
 }
 
-pcclResult_t customAllGatherImpl(struct extKernelDevParams& devParams, struct extKernelHostParams& hostParams, hggcStream_t stream);
+pcclResult_t customAllGatherImpl(struct extKernelDevParams& devParams, struct extKernelHostParams& hostParams,
+                                 hggcStream_t stream, const pcclExtKernelMonitor* monitor);
 
 #endif  // CUSTOM_ALL_GATHER_H_

@@ -202,7 +202,8 @@ __global__ void pcclKernel_twoShotRegAllReduceKernel(struct twoShotRegDevParams 
 template <typename T>
 pcclResult_t invokeOneOrTwoShotAllReduceKernel(struct extKernelDevParams& devParams, extKernelStrategyType strat, hggcStream_t stream);
 
-pcclResult_t customAllReduceImpl(struct extKernelDevParams& devParams, struct extKernelHostParams& hostParams, hggcStream_t stream);
+pcclResult_t customAllReduceImpl(struct extKernelDevParams& devParams, struct extKernelHostParams& hostParams,
+                                 hggcStream_t stream, const pcclExtKernelMonitor* monitor);
 
 #define ONE_SHOT_FUNCS_NAME(input_align, output_align, nRanks, dtype) \
   (void*)pcclKernel_oneShotAllReduceKernel<dtype, nRanks, input_align, output_align>,

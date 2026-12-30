@@ -147,7 +147,7 @@ static char* getReduceScatterExtFuncName(char* funcName, int maxLength, int nRan
 }
 
 ncclResult_t dispatchReduceScatterKernels(extKernelHostParams& hostParams, extKernelDevParams& devParams,
-                                          int blocksPerGrid, int threadsPerBlock, hggcStream_t stream) {
+                                          int blocksPerGrid, int threadsPerBlock, hggcStream_t stream, const pcclExtKernelMonitor* monitor) {
   char funcName[128];
   int inputAlign = ((uintptr_t)(devParams.sendbuff) % RMT_BULK_ALIGN_SIZE == 0 ? 1 : 0);
   int outputAlign = ((uintptr_t)(devParams.recvbuff) % RMT_BULK_ALIGN_SIZE == 0 ? 1 : 0);
@@ -178,13 +178,14 @@ ncclResult_t dispatchReduceScatterKernels(extKernelHostParams& hostParams, extKe
     dim3 gridDim = blocksPerGrid;
     dim3 blockDim = threadsPerBlock;
     struct oneShotDevParams arg(devParams);
-    NCCLCHECK(extKernelLaunch(func, gridDim, blockDim, &arg, stream, hostParams));
+    NCCLCHECK(extKernelLaunch(func, gridDim, blockDim, &arg, stream, hostParams, monitor));
   }
 
   return ncclSuccess;
 }
 
-ncclResult_t customReduceScatterImpl(struct extKernelDevParams& devParams, struct extKernelHostParams& hostParams, hggcStream_t stream) {
+ncclResult_t customReduceScatterImpl(struct extKernelDevParams& devParams, struct extKernelHostParams& hostParams,
+                                     hggcStream_t stream, const pcclExtKernelMonitor* monitor) {
   // Threads: maximize parallelism for both Phase 1 (warp-group copy) and Phase 2 (reduce).
   // nWarps must be a multiple of NRANKS so that warpGroupSize = nWarps/NRANKS is integer.
   // Use maxThreadNum as the target, rounded down to a multiple of NRANKS warps.
@@ -207,7 +208,7 @@ ncclResult_t customReduceScatterImpl(struct extKernelDevParams& devParams, struc
   // semantic if any dispatch code references it.
   devParams.eltsPerBlock = recvCount;
 
-  NCCLCHECK(dispatchReduceScatterKernels(hostParams, devParams, blocksPerGrid, threadsPerBlock, stream));
+  NCCLCHECK(dispatchReduceScatterKernels(hostParams, devParams, blocksPerGrid, threadsPerBlock, stream, monitor));
 
   return ncclSuccess;
 }

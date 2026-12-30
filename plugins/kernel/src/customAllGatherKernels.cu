@@ -133,7 +133,7 @@ static char* getAllGatherExtFuncName(char* funcName, int maxLength, int nRanks) 
 }
 
 ncclResult_t dispatchAllGatherKernels(extKernelHostParams& hostParams, extKernelDevParams& devParams, int blocksPerGrid,
-                                      int threadsPerBlock, hggcStream_t stream) {
+                                      int threadsPerBlock, hggcStream_t stream, const pcclExtKernelMonitor* monitor) {
   char funcName[128];
   int inputAlign = ((uintptr_t)(devParams.sendbuff) % RMT_BULK_ALIGN_SIZE == 0 ? 1 : 0);
   int outputAlign = ((uintptr_t)(devParams.recvbuff) % RMT_BULK_ALIGN_SIZE == 0 ? 1 : 0);
@@ -164,13 +164,14 @@ ncclResult_t dispatchAllGatherKernels(extKernelHostParams& hostParams, extKernel
     dim3 gridDim = blocksPerGrid;
     dim3 blockDim = threadsPerBlock;
     struct oneShotDevParams arg(devParams);
-    NCCLCHECK(extKernelLaunch(func, gridDim, blockDim, &arg, stream, hostParams));
+    NCCLCHECK(extKernelLaunch(func, gridDim, blockDim, &arg, stream, hostParams, monitor));
   }
 
   return ncclSuccess;
 }
 
-ncclResult_t customAllGatherImpl(struct extKernelDevParams& devParams, struct extKernelHostParams& hostParams, hggcStream_t stream) {
+ncclResult_t customAllGatherImpl(struct extKernelDevParams& devParams, struct extKernelHostParams& hostParams,
+                                 hggcStream_t stream, const pcclExtKernelMonitor* monitor) {
   size_t eltsPerThread = PACKED_ELEMS_SIZE / hostParams.dtypeSize;
   int blocksPerGrid = 1;
   int threadsPerBlock = WARP_SIZE;
@@ -189,7 +190,7 @@ ncclResult_t customAllGatherImpl(struct extKernelDevParams& devParams, struct ex
   devParams.eltsPerBlock = ROUNDUP(devParams.eltsPerBlock, hostParams.nRanks);
   devParams.eltsPerBlock = std::min(devParams.eltsPerBlock, (uint32_t)devParams.eltsTotal);
 
-  NCCLCHECK(dispatchAllGatherKernels(hostParams, devParams, blocksPerGrid, threadsPerBlock, stream));
+  NCCLCHECK(dispatchAllGatherKernels(hostParams, devParams, blocksPerGrid, threadsPerBlock, stream, monitor));
 
   return ncclSuccess;
 }

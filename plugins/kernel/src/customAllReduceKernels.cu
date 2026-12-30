@@ -784,7 +784,7 @@ static char* getExtFuncName(char* funcName, int maxLength, extKernelStrategyType
 
 
 ncclResult_t dispatchAllReduceKernels(extKernelHostParams& hostParams, extKernelDevParams& devParams, int blocksPerGrid,
-                                      int threadsPerBlock, hggcStream_t stream) {
+                                      int threadsPerBlock, hggcStream_t stream, const pcclExtKernelMonitor* monitor) {
   char funcName[128];
   void* func = NULL;
   // TODO: use the branch code to choose the template function, late add a more elegant way.
@@ -806,28 +806,28 @@ ncclResult_t dispatchAllReduceKernels(extKernelHostParams& hostParams, extKernel
       case ONESHOT:
       case ONESHOT_REG: {
         struct oneShotDevParams arg(devParams);
-        NCCLCHECK(extKernelLaunch(func, gridDim, blockDim, &arg, stream, hostParams));
+        NCCLCHECK(extKernelLaunch(func, gridDim, blockDim, &arg, stream, hostParams, monitor));
         break;
       }
       case TWOSHOT: {
         struct twoShotDevParams arg(devParams);
         // TODO: analyze the performance drop reason after enable sub dispatch
-        NCCLCHECK(extKernelLaunch(func, gridDim, blockDim, &arg, stream, hostParams));
+        NCCLCHECK(extKernelLaunch(func, gridDim, blockDim, &arg, stream, hostParams, monitor));
         break;
       }
       case TWOSHOT_REG: {
         struct twoShotRegDevParams arg(devParams);
-        NCCLCHECK(extKernelLaunch(func, gridDim, blockDim, &arg, stream, hostParams));
+        NCCLCHECK(extKernelLaunch(func, gridDim, blockDim, &arg, stream, hostParams, monitor));
         break;
       }
       case ONESHOT_PUSH: {
         struct oneShotPushDevParams arg(devParams, hostParams.pushStrideVecs);
-        NCCLCHECK(extKernelLaunch(func, gridDim, blockDim, &arg, stream, hostParams));
+        NCCLCHECK(extKernelLaunch(func, gridDim, blockDim, &arg, stream, hostParams, monitor));
         break;
       }
       case ONESHOT_LL: {
         struct oneShotLLDevParams arg(devParams);
-        NCCLCHECK(extKernelLaunch(func, gridDim, blockDim, &arg, stream, hostParams));
+        NCCLCHECK(extKernelLaunch(func, gridDim, blockDim, &arg, stream, hostParams, monitor));
         break;
       }
       default: {
@@ -840,11 +840,12 @@ ncclResult_t dispatchAllReduceKernels(extKernelHostParams& hostParams, extKernel
   return ncclSuccess;
 }
 
-ncclResult_t customAllReduceImpl(struct extKernelDevParams& devParams, struct extKernelHostParams& hostParams, hggcStream_t stream) {
+ncclResult_t customAllReduceImpl(struct extKernelDevParams& devParams, struct extKernelHostParams& hostParams,
+                                 hggcStream_t stream, const pcclExtKernelMonitor* monitor) {
   size_t eltsPerThread = PACKED_ELEMS_SIZE / hostParams.dtypeSize;
   int blocksPerGrid = 1;
   int threadsPerBlock = WARP_SIZE;
   NCCLCHECK(kernelLaunchConfig(devParams, hostParams, eltsPerThread, &blocksPerGrid, &threadsPerBlock));
-  NCCLCHECK(dispatchAllReduceKernels(hostParams, devParams, blocksPerGrid, threadsPerBlock, stream));
+  NCCLCHECK(dispatchAllReduceKernels(hostParams, devParams, blocksPerGrid, threadsPerBlock, stream, monitor));
   return ncclSuccess;
 }

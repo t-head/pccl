@@ -13,7 +13,8 @@
 #include "pccl/ext_kernel_dispatch.h"
 #include <sys/types.h>
 
-// Keep the four launch arguments separate so the device can use them directly.
+// With a by-value monitor, HGCC emits a load and wait for the progress
+// pointer even when StateMonitor is disabled. Keep these arguments scalar.
 #define EXT_KERNEL_MONITOR_ARGS uint64_t kernelIdx, uint64_t timeoutCycles, uint64_t* timeoutIndex, pcclExtKernelProgress* progress
 
 // ============================================================================
@@ -155,7 +156,6 @@ struct extKernelHostParams {
   struct ncclFuncDispatchStrategy *funcStrategy;
   struct ncclDispatchStrategy defaultStrategy;
   ncclFunc_t currentFunc;
-  const pcclExtKernelMonitor* monitor;  // Set only during a monitored launch.
 };
 
 struct extKernelParams {

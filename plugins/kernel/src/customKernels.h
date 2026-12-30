@@ -33,9 +33,10 @@
 #define EXT_TOTAL_FUNCS_NUM (AR_EXT_FUNCS_NUM + AG_ONESHOT_FUNCS_NUM + RS_ONESHOT_FUNCS_NUM)
 
 static inline ncclResult_t extKernelLaunch(void* func, dim3 grid, dim3 block, void* params,
-                                         hggcStream_t stream, const extKernelHostParams& hostParams) {
+                                         hggcStream_t stream, const extKernelHostParams& hostParams,
+                                         const pcclExtKernelMonitor* monitor) {
   const auto& config = hostParams.funcStrategy[hostParams.funcIndex].launchConfig;
-  pcclExtKernelMonitor m = hostParams.monitor ? *hostParams.monitor : pcclExtKernelMonitor{};
+  pcclExtKernelMonitor m = monitor ? *monitor : pcclExtKernelMonitor{};
   void* args[] = {params, &m.kernelIdx, &m.timeoutCycles, &m.timeoutIndex, &m.progress};
   LAUNCH_KERNEL(func, grid, block, args, 0, stream, 0, config);
   return ncclSuccess;
