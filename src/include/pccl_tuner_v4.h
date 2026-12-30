@@ -26,8 +26,8 @@ typedef struct {
   // storage. Cast to float (*)[NCCL_NUM_PROTOCOLS] after checking numProto.
   // Only edit available entries. The lowest nonnegative cost wins. Leave
   // nChannels at zero for automatic selection. Errors discard all edits.
-  // numPipeOps is the number of operations per channel, rounded up.
-  // regBuff indicates local registration of both buffers or graph registration.
+  // numPipeOps estimates operations per channel before scheduling, rounded up.
+  // regBuff indicates local registration of both buffers or eligibility for graph registration.
   pcclResult_t (*getCollInfo)(void* context, ncclFunc_t collType, size_t nBytes, int numPipeOps,
                               float** collCostTable, int numAlgo, int numProto, int regBuff, int* nChannels);
   pcclResult_t (*destroy)(void* context);

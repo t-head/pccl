@@ -700,7 +700,9 @@ struct alignas(float*) CollCostTable {
 };
 
 static ncclResult_t tunerRegBuff(ncclComm_t comm, ncclTaskColl* info, int* regBuff) {
-  if (comm->planner.persistent && ncclParamGraphRegister()) {
+  // Graph capture can only trigger registration with a backend enabled in ncclRegisterCollBuffers.
+  if (comm->planner.persistent && ncclParamGraphRegister() &&
+      (ncclCuMemEnable() || ncclLegacyCudaRegister())) {
     *regBuff = 1;
     return ncclSuccess;
   }
@@ -725,6 +727,8 @@ static int channelLimit(ncclComm_t comm, int algorithm) {
 static bool applyTunerV4(ncclComm_t comm, ncclTaskColl* info, const CollCostTable& base, int* channels) {
   int regBuff;
   if (tunerRegBuff(comm, info, &regBuff) != ncclSuccess) return false;
+  // Follow NCCL 2.27.3's estimate before per-task channel counts are known.
+  // It can underestimate pipeline depth when grouped collectives span multiple channels.
   int numPipeOps = DIVUP(comm->planner.nTasksColl, std::max(1, comm->nChannels));
   CollCostTable proposal = base;
   int nc = 0;
