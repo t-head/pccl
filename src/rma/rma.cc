@@ -12,11 +12,15 @@
 #include "checks.h"
 #include "comm.h"
 #include "compiler.h"
+#include "param.h"
 #include "dev_runtime.h"
 #include "rma/rma.h"
 
+NCCL_PARAM(RMADisable, "RMA_DISABLE", 0);
+
 bool ncclRmaProxyEnabled(struct pcclComm* comm) {
-  return !ncclDevrIsOneLsaTeam(comm) && comm->config.numRmaCtx > 0 && comm->globalRmaProxySupport;
+  return !ncclDevrIsOneLsaTeam(comm) && comm->config.numRmaCtx > 0 && comm->globalRmaProxySupport &&
+         !ncclParamRMADisable();
 }
 
 bool ncclRmaInitialized(struct pcclComm* comm) {
