@@ -399,7 +399,7 @@ ncclResult_t ncclLaunchKernel(ncclComm_t comm, struct ncclKernelPlan* plan) {
         comm->channels[0].hostDevIndexLevel1,
         workspace.progress
       };
-      NCCLCHECK(workspace.executeMonitored(workspace.extKernelPluginParams, launchStream, &monitor));
+      NCCLCHECK(comm->extKernel->kernelPluginExecuteMonitored(workspace.extKernelPluginParams, launchStream, &monitor));
 
       // Publish one FIFO entry for the entire grid on channel 0.
       const ncclTaskColl* task = ncclIntruQueueHead(&plan->collTaskQueue);

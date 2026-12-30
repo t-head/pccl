@@ -210,7 +210,7 @@ __inline__ __device__ void exchangePtrs(volatile void** ptrs, uintptr_t sendbuff
 }
 
 // Time only the slow path. Any polling lane can be the only one missing a
-// peer. Report the launch once and continue waiting for the peer or abort.
+// peer. Each polling lane reports once per wait and keeps checking for abort.
 static __device__ __forceinline__ void extCheckTimeout(uint64_t& start, const pcclExtKernelMonitor& monitor) {
   if (!monitor.timeoutIndex || !monitor.timeoutCycles || start == UINT64_MAX) return;
   const uint64_t now = clock64();
@@ -218,9 +218,7 @@ static __device__ __forceinline__ void extCheckTimeout(uint64_t& start, const pc
     start = now;
   } else if (now - start >= monitor.timeoutCycles) {
     const uint64_t kernelIdx = monitor.kernelIdx;
-    if (atomicExch(&monitor.progress->lastReported, kernelIdx) != kernelIdx) {
-      __ppu_global_store_volatile_b32x2(monitor.timeoutIndex, make_uint2((uint32_t)kernelIdx, (uint32_t)(kernelIdx >> 32)));
-    }
+    __ppu_global_store_volatile_b32x2(monitor.timeoutIndex, make_uint2((uint32_t)kernelIdx, (uint32_t)(kernelIdx >> 32)));
     start = UINT64_MAX;
   }
 }
@@ -232,14 +230,9 @@ static __device__ __forceinline__ void extKernelComplete(uint64_t kernelIdx, pcc
   if (!progress) return;
   static_assert(PCCL_EXT_PROGRESS_SLOTS <= WARP_SIZE, "The first warp must cover all completion slots");
   const uint2 index = make_uint2((uint32_t)kernelIdx, (uint32_t)(kernelIdx >> 32));
-  if (gridDim.x <= PCCL_EXT_PROGRESS_SLOTS) {
-    for (unsigned slot = blockIdx.x + threadIdx.x * gridDim.x; slot < PCCL_EXT_PROGRESS_SLOTS; slot += blockDim.x * gridDim.x) {
-      __ppu_global_store_b32x2(&progress->completed[slot], index);
-    }
-  } else if (threadIdx.x == 0 && atomicInc(&progress->completedBlocks, gridDim.x - 1) == gridDim.x - 1) {
-    // Every block arrives once, including empty blocks and abort exits.
-    // The last arrival resets completedBlocks to zero via atomicInc.
-    __ppu_global_store_b32x2(&progress->largeGridCompleted, index);
+  for (unsigned slot = blockIdx.x + threadIdx.x * gridDim.x; slot < PCCL_EXT_PROGRESS_SLOTS;
+       slot += blockDim.x * gridDim.x) {
+    __ppu_global_store_b32x2(&progress->completed[slot], index);
   }
 }
 

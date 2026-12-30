@@ -62,7 +62,7 @@ ncclResult_t configHostParams(int nRanks, extTopo topo, struct extKernelHostPara
   hostParams->rsBoundHigh = topoConfigs[topo].rsBoundHigh;
   hostParams->oneShotLLBoundHigh = topoConfigs[topo].oneShotLLBoundHigh;
   hostParams->twoShotSwitchPoint = topoConfigs[topo].twoShotSwitchPoint;
-  hostParams->maxBlockNum = topoConfigs[topo].maxBlockNum;
+  int64_t maxBlockNum = topoConfigs[topo].maxBlockNum;
   hostParams->maxThreadNum = MAX_BLOCK_SIZE;
   hostParams->useUsrConfigBlockNum = false;
   hostParams->useUsrConfigThreadNum = false;
@@ -72,8 +72,10 @@ ncclResult_t configHostParams(int nRanks, extTopo topo, struct extKernelHostPara
   // process user config;
   if (pcclParamCustomAllReduceBlocks() > 0) {
     hostParams->useUsrConfigBlockNum = true;
-    hostParams->maxBlockNum = pcclParamCustomAllReduceBlocks();
+    maxBlockNum = pcclParamCustomAllReduceBlocks();
   }
+  // Each block needs at least one completion slot.
+  hostParams->maxBlockNum = std::min<int64_t>(maxBlockNum, PCCL_EXT_PROGRESS_SLOTS);
 
   if (pcclParamCustomAllReduceThreads() > 0) {
     hostParams->useUsrConfigThreadNum = true;
@@ -430,8 +432,7 @@ ncclResult_t pluginExecute(void* params, hggcStream_t stream) {
   return ncclSuccess;
 }
 
-extern "C" pcclResult_t pcclExtKernelExecuteMonitored_v1(void* params, hggcStream_t stream,
-                                                        const pcclExtKernelMonitor* monitor) {
+static pcclResult_t pluginExecuteMonitored(void* params, hggcStream_t stream, const pcclExtKernelMonitor* monitor) {
   auto& hostParams = static_cast<extKernelParams*>(params)->hostParams;
   hostParams.monitor = monitor;
   ncclResult_t result = pluginExecute(params, stream);
@@ -504,5 +505,6 @@ pcclExtKernel_v1_t pcclExtKernelPlugin_v1 = {
   .kernelPluginBuildParams = pluginBuildParams,
   .kernelPluginExecute = pluginExecute,
   .kernelPluginDump = pluginDump,
-  .kernelPluginDestroy = pluginDestroy
+  .kernelPluginDestroy = pluginDestroy,
+  .kernelPluginExecuteMonitored = pluginExecuteMonitored
 };

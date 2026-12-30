@@ -1798,7 +1798,8 @@ static ncclResult_t initTransportsRank(ncclComm_t comm, ncclComm_t parent, uint6
     NCCLCHECK(buildConnectionForExtKernelPlugin(comm));
     auto& workspace = comm->extKernelPluginWorkspace;
     const int level = comm->hostDevComm.comm.stateMonitorLevel;
-    if (workspace.executeMonitored && (level == 1 || level == 2)) {
+    // Connection setup can unload the plugin and fall back to regular kernels.
+    if (comm->extKernel && (level == 1 || level == 2)) {
       NCCLCHECKGOTO(ncclHggcCallocLegacy(&workspace.progress, 1, &comm->devMemUsed, comm->memManager), res, fail);
     }
   }

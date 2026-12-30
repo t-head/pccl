@@ -326,14 +326,14 @@ hggcError_t readExtKernelProgress(ncclComm_t comm, int channelId, uint64_t* inde
   auto* progress = comm->extKernelPluginWorkspace.progress;
   if (!progress) return hggcSuccess;
 
-  // Every small grid updates every slot, even when consecutive grid sizes
+  // Every grid updates every slot, even when consecutive grid sizes
   // differ. A stalled block leaves at least one slot at the previous index.
   pcclExtKernelProgress snapshot = {};
   hggcError_t err = hggcEitInterface::getInstance().wrapHggcMemDump(&snapshot, (HGdeviceptr)progress, sizeof(snapshot));
   if (err != hggcSuccess) return err;
   uint64_t completed = snapshot.completed[0];
   for (uint64_t seq : snapshot.completed) completed = std::min(completed, seq);
-  *index = std::max(*index, std::max(completed, snapshot.largeGridCompleted));
+  *index = std::max(*index, completed);
   return hggcSuccess;
 }
 

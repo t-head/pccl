@@ -84,7 +84,6 @@ struct pcclExtKernelPluginWorkspace {
   void* peerIpcPtrs[NCCL_MAX_LOCAL_RANKS];
 
   void* extKernelPluginParams;
-  pcclExtKernelExecuteMonitored_t executeMonitored;
   pcclExtKernelProgress* progress;
   uint64_t timeoutCycles;
 };

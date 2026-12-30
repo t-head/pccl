@@ -45,6 +45,8 @@ struct pcclExtTaskColl {
   uintptr_t* recvbuffRmtAddrs;
 };
 
+struct pcclExtKernelMonitor;
+
 typedef struct {
   const char* name;
 
@@ -55,6 +57,7 @@ typedef struct {
   pcclResult_t (*kernelPluginExecute)(void* params, hggcStream_t stream);
   pcclResult_t (*kernelPluginDump)(void* params, const char* filename);
   pcclResult_t (*kernelPluginDestroy)(void* params);
+  pcclResult_t (*kernelPluginExecuteMonitored)(void* params, hggcStream_t stream, const struct pcclExtKernelMonitor* monitor);
 } pcclExtKernel_v1_t;
 
 typedef pcclExtKernel_v1_t pcclExtKernel_t;
@@ -62,28 +65,19 @@ typedef pcclExtKernel_v1_t pcclExtKernel_t;
 #define PCCL_EXT_KERNEL_PLUGIN_SYMBOL "pcclExtKernelPlugin_v1"
 
 // Each block owns one or more slots. The host samples the minimum to avoid
-// serializing small collectives on a single last-block atomic. Larger grids
-// publish a single index after all blocks have arrived.
+// serializing collectives on a single last-block atomic.
 #define PCCL_EXT_PROGRESS_SLOTS 32
 struct pcclExtKernelProgress {
   uint64_t completed[PCCL_EXT_PROGRESS_SLOTS];
-  uint64_t largeGridCompleted;
-  unsigned long long lastReported;
-  uint32_t completedBlocks;
 };
 
-// Optional entry point alongside pcclExtKernelPlugin_v1. The plugin copies these
-// launch-specific values into the kernel arguments before returning.
+// The plugin copies these launch-specific values into the kernel arguments before returning.
 struct pcclExtKernelMonitor {
   uint64_t kernelIdx;
   uint64_t timeoutCycles;
   uint64_t* timeoutIndex;   // Both levels use this device hang marker for diagnostics.
   struct pcclExtKernelProgress* progress;
 };
-
-typedef pcclResult_t (*pcclExtKernelExecuteMonitored_t)(void* params, hggcStream_t stream,
-                                                       const struct pcclExtKernelMonitor* monitor);
-#define PCCL_EXT_KERNEL_MONITOR_SYMBOL "pcclExtKernelExecuteMonitored_v1"
 
 ncclResult_t pcclExtKernelPluginLoad(ncclComm_t comm);
 
