@@ -1,0 +1,23 @@
+{
+  "classification": {
+    "base_ref": "main",
+    "head_sha": "29268eee325302bdbe1fa391201a77496841116d",
+    "input_fingerprint": "405ed41ffa11f9f66da184eb321788382693ac83d1a8e6b0cf4d4ed663181730",
+    "omitted_patches": [],
+    "pr_number": 479,
+    "proposal": {
+      "additional_modules": [],
+      "modules": [
+        "copy-engine",
+        "graph-search"
+      ],
+      "reason": "- copy-engine: `src/ce_coll/ce_coll_shm.cc` and `src/ce_coll/ce_coll_direct.cc` implement the core behavior change\u2014new CE broadcast execution paths (DIRECT/SCATTER_AG/PIPELINED and DIRECT/SINGLE_TREE/MULTI_TREE), slice/partition logic, batch-op launch/coalescing, and SHM/Direct synchronization semantics\u2014so CE/DMA execution ownership is primary.\n- graph-search: `src/ce_coll/ce_coll_direct_tree.h` adds a new topology-driven tree-construction engine (min-cut/max-flow, BFS single-tree, CSP-packed edge-disjoint multi-tree plans) that independently changes logical broadcast tree planning and thus needs graph-search review."
+    },
+    "run_number": 1169
+  },
+  "pending_run_id": 52896041907,
+  "reviewers": {
+    "copy-engine": 333277982,
+    "graph-search": 335834228
+  }
+}
