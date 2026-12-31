@@ -117,6 +117,7 @@ struct ncclTopoNode {
       int hggcCompCap;
       int gdrSupport;
       int64_t netAffinity; // netId
+      float icnWidth, pciWidth; // Outgoing bandwidth before graph search
     }gpu;
     struct {
       int dev; // Plugin dev number
@@ -160,8 +161,13 @@ struct ncclTopoSystem {
   float maxWidth;
   float totalWidth;
   float totalNetWidth;
-  int icnFullyConnected; // all devices in this topo can connect through icnlink
+  int icnFullyConnected; // ICN connects the entire communicator
+  bool localIcnFullyConnected; // ICN connects the local search domain
   bool useEic;
+  // NVS search order by host, optional NIC affinity group, then device.
+  int gpuOrder[NCCL_TOPO_MAX_NODES];
+  int gpuPrev[NCCL_TOPO_MAX_NODES];
+  int gpuNext[NCCL_TOPO_MAX_NODES];
 };
 
 struct ncclHostNeighborInfo {
