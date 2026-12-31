@@ -51,13 +51,15 @@ enabling users to perform inter-GPU communication within their own kernels.
 
 ### [04_lsa_peer_read](04_lsa_peer_read/)
 
-Start here for a minimal host and device call. Each rank registers one window,
-passes its handle and a device communicator to a single CTA, and checks one integer read from its peer.
+Compare a C++ kernel with a kernel linked against Device API bitcode. Both use the same host code
+to register a window, prepare a device communicator and check one integer read from the next LSA rank.
 
 ## Does a PPU kernel need PCCL bitcode?
 
 The PCCL callers below can compile the installed C++ device headers with `hgcc`.
-The reviewed PPU paths establish no requirement to ship a separate `libpccl_device.bc`.
+They can continue to use that path. A frontend that emits external device calls instead can
+link the [optional bitcode library](../../../bindings/ir/Makefile) before PPU code generation.
+The choice depends on how the compiler obtains the function definitions, independently of when it runs.
 
 - **PCCL examples and pccl-tests.** `hgcc` compiles kernel source ahead of time.
   LSA AllReduce uses team barriers and peer window pointers. GIN AllToAll uses puts, signals and flushes.
@@ -90,12 +92,9 @@ with Clang in CUDA device-only mode for a selected SM. It produces the bitcode i
 · [FFI link](https://github.com/NVIDIA/nccl/blob/v2.30.7-1/bindings/nccl4py/nccl/core/device/cute/_helpers.py)
 · [Put and wait example](https://github.com/NVIDIA/nccl/blob/v2.30.7-1/bindings/nccl4py/examples/cute/main.py)
 
-PCCL headers contain conditional C-linkage declarations such as `pcclGetLsaPointer`.
-A PPU front end that emits an unresolved call would also need a definition built for
-its PPU architecture and LLVM version. To scope such a port, identify the caller,
-the unresolved device symbols and their argument layouts, then link and run that kernel
-with DevComm and window handles from the matching host library.
-[PCCL declarations](../../../src/include/pccl_device/core.h) · [Linkage macros](../../../src/include/pccl_device/utility.h)
+PCCL follows the 2.30.7 device wrapper interface. It uses the SAIL SDK's device compiler
+and LLVM tools for a single PPU target. Both the native and compatibility libraries contain PPU IR.
+The [example](04_lsa_peer_read/) shows how to link them and describes the host ABI boundary.
 
 ## Choosing the Right Pattern
 
@@ -158,6 +157,7 @@ if (props.nLsaTeams != 1) {
 make 01_allreduce_lsa
 make 02_alltoall_gin
 make 03_alltoall_hybrid
+make 04_lsa_peer_read
 ```
 
 ### **Individual Examples**

@@ -48,6 +48,13 @@ Common options:
 
 The build places `libpccl.so` in `build/lib/` and public headers in `build/include/`.
 
+### Optional Device API bitcode
+
+Use `make ir.build BITCODE_LIB_ARCH=ppu_15` for a compiler that links device functions as LLVM IR.
+Set `EMIT_LLVM_IR=1` on the default make target to include bitcode in a full build.
+See the [PPU link example](docs/examples/06_device_api/04_lsa_peer_read/) for architecture selection,
+installation, compatibility headers and a two-rank test.
+
 ## Compatibility after CollNet removal
 
 CollNet is no longer supported. `PCCL_COLLNET_ENABLE` / `NCCL_COLLNET_ENABLE` no longer enable it,

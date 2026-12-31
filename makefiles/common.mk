@@ -133,6 +133,13 @@ ifeq ($(CC), 1)
   LDFLAGS +=  -fprofile-arcs
 endif
 
+# Device bitcode contains target-specific intrinsics and is single-architecture.
+BITCODE_LIB_ARCH ?= ppu_15
+# Multi-LLVM SDKs select the device frontend by architecture. The unversioned
+# LLVM tools can point to a different major (e.g. LLVM 18 vs 13 for ppu_15).
+# Expand only when building or consuming bitcode. Older SDKs use plain clang.
+PCCL_IR_TOOL_SUFFIX = $(shell $(HGCC) --dryrun --bc -x hg -arch=$(BITCODE_LIB_ARCH) /dev/null -o /dev/null 2>&1 | \
+  sed -nE 's@.*/clang(-[0-9]+) -cc1 -triple ppu .*@\1@p')
 PPU_ARCHS := all-ppu
 PPU_ARCH_FLAGS := $(addprefix -arch=,$(shell echo "$(PPU_ARCHS)" | tr ',' ' '))
 HGFLAGS += $(PPU_ARCH_FLAGS)

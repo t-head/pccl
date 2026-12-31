@@ -40,6 +40,8 @@ docs/examples/**/allreduce_lsa
 docs/examples/**/alltoall_gin
 docs/examples/**/alltoall_hybrid
 docs/examples/**/lsa_peer_read
+docs/examples/**/lsa_peer_read_ir
+docs/examples/**/peer.hgbin
 
 # Test build artifacts and dependencies
 tests/3rd_party/
