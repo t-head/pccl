@@ -15,7 +15,7 @@
 #include "check_items.h"
 
 // API to be implemented by external tuner. v1 keeps its original algorithm IDs:
-// Tree=0, Ring=1, CollNet=2 (reserved and unsupported), FC=3, PAT=4.
+// Tree=0, Ring=1, CollNet=2 (reserved and unsupported), FC=3, PAT=4, Hier2D=5.
 // Internal tables use the same IDs, with an empty slot for CollNet.
 typedef struct {
   // Name of the tuner

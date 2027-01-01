@@ -175,6 +175,10 @@ static ncclResult_t ncclCollPreconnect(ncclComm_t comm, bool* algoNeedConnect) {
           NCCLCHECK(ncclTransportPatConnect(comm));
           break;
         }
+        case NCCL_ALGO_HIER2D: {
+          NCCLCHECK(pcclTransportHier2DConnect(comm));
+          break;
+        }
         // Yes, it's a dead code.  That's fine...
         // coverity[dead_error_begin]
         default: {

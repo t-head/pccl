@@ -581,12 +581,9 @@ static ncclResult_t SaveProxyProfiler(ncclComm_t comm, struct ncclProxyOp* op, b
   return ncclSuccess;
 }
 
-static ncclResult_t SaveProxy(ncclComm_t comm, struct ncclChannel* channel, int type, int peer, struct ncclProxyOp* op, int connIndex, bool* justInquire) {
+static ncclResult_t SaveProxyConnector(ncclComm_t comm, struct ncclChannel* channel, int type, int peer, struct ncclConnector* connector, struct ncclProxyOp* op, int connIndex, bool* justInquire) {
   if (peer < 0) return ncclSuccess;
-
-  struct ncclChannelPeer* peerComm = channel->peers[peer];
-  struct ncclConnector* connector = type == proxyRecv ? peerComm->recv + connIndex : peerComm->send + connIndex;
-  if (connector->transportComm == NULL) {
+  if (connector == NULL || connector->transportComm == NULL) {
     ERROR("Rank %d has no transport for %s peer %d on channel %d/%d", comm->rank,
         type == proxyRecv ? "recv" : "send", peer, channel->id, connIndex);
     return ncclInternalError;
@@ -601,6 +598,13 @@ static ncclResult_t SaveProxy(ncclComm_t comm, struct ncclChannel* channel, int 
     NCCLCHECK(ncclLocalOpAppend(comm, &connector->proxyConn, op));
   }
   return ncclSuccess;
+}
+
+static ncclResult_t SaveProxy(ncclComm_t comm, struct ncclChannel* channel, int type, int peer, struct ncclProxyOp* op, int connIndex, bool* justInquire) {
+  if (peer < 0) return ncclSuccess;
+  struct ncclChannelPeer* peerComm = channel->peers[peer];
+  struct ncclConnector* connector = type == proxyRecv ? peerComm->recv + connIndex : peerComm->send + connIndex;
+  return SaveProxyConnector(comm, channel, type, peer, connector, op, connIndex, justInquire);
 }
 
 // justInquire != nullptr means don't actually do anything, just ascertain need of
@@ -618,6 +622,13 @@ ncclResult_t ncclProxySaveOp(ncclComm_t comm, struct ncclProxyOp* op, bool* just
         NCCLCHECK(SaveProxy(comm, channel, proxyRecv, ring->prev, op, 0, justInquire));
       if (NeedProxy(proxySend, op->pattern, op->root, ring, comm->nRanks))
         NCCLCHECK(SaveProxy(comm, channel, proxySend, ring->next, op, 0, justInquire));
+    } break;
+    case ncclPatternHier2DRing: {
+      struct ncclHier2D* hier = &channel->hier2d;
+      struct ncclConnector* railRecv = comm->hier2d.railRecv ? (comm->hier2d.railRecv + channel->id) : NULL;
+      struct ncclConnector* railSend = comm->hier2d.railSend ? (comm->hier2d.railSend + channel->id) : NULL;
+      NCCLCHECK(SaveProxyConnector(comm, channel, proxyRecv, hier->railPrev, railRecv, op, 0, justInquire));
+      NCCLCHECK(SaveProxyConnector(comm, channel, proxySend, hier->railNext, railSend, op, 0, justInquire));
     } break;
     case ncclPatternTreeUp:
     case ncclPatternTreeDown:
@@ -2073,6 +2084,13 @@ exit:
   if (ncclProxyFreeConnections(&connectionPool, proxyState) != ncclSuccess) {
     ERROR("[Proxy Service] connection cleanup failed");
   }
+  ncclResult_t poolRet = pcclNetCtrlPoolDestroy(proxyState);
+  if (poolRet != ncclSuccess) {
+    ERROR("[Proxy Service] net ctrl pool cleanup failed");
+    ncclResult_t expected = ncclSuccess;
+    __atomic_compare_exchange_n(&proxyState->asyncResult, &expected, poolRet, false,
+                                __ATOMIC_RELEASE, __ATOMIC_RELAXED);
+  }
   ncclFree(proxyState->listenSock);
   proxyOpsFree(proxyState);
   return NULL;
@@ -2293,6 +2311,7 @@ ncclResult_t ncclProxyDestroy(ncclComm_t comm) {
         ncclProxyStates[sharedProxyState->localRank] == sharedProxyState) {
       ncclProxyStates[sharedProxyState->localRank] = NULL;
     }
+    NCCLCHECK(pcclNetCtrlPoolDestroy(sharedProxyState));
     NCCLCHECK(ncclFree(sharedProxyState->peerAddresses));
     NCCLCHECK(ncclFree(sharedProxyState->peerAddressesUDS));
     NCCLCHECK(ncclFree(sharedProxyState->peerSocks));

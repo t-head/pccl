@@ -27,6 +27,7 @@ typedef enum : uint8_t {
   ncclPatternSend,
   ncclPatternRecv,
   ncclPatternProfiler,
+  ncclPatternHier2DRing,
 } ncclPattern_t;
 
 // Used to pass NCCL call information between functions

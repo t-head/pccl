@@ -109,5 +109,17 @@ ncclResult_t ncclNetDeregBuffer(ncclComm_t comm, struct ncclProxyConnector* prox
 ncclResult_t ncclRegisterCollBuffers(ncclComm_t comm, struct ncclTaskColl* info, void* outRegBufSend[NCCL_MAX_LOCAL_RANKS], void* outRegBufRecv[NCCL_MAX_LOCAL_RANKS], struct ncclIntruQueue<struct ncclCommCallback, &ncclCommCallback::next>* cleanupQueue);
 ncclResult_t ncclRegisterP2pIpcBuffer(ncclComm_t comm, void* userbuff, size_t size, int peerRank, int* regFlag, void** regAddr, struct ncclIntruQueue<struct ncclCommCallback, &ncclCommCallback::next>* cleanupQueue);
 
+// Local-compact NET helpers, control slab pool, and Hier2D topology/connect helpers
+int pcclNetLocalCompactBuffSize(const struct pcclComm* comm);
+ncclResult_t pcclNetCtrlPoolAlloc(struct ncclProxyState* proxyState, uint64_t** gpuPtrOut, uint64_t** cpuPtrOut, int* slabIdxOut, int* slotIdxOut, bool allowLockFail);
+ncclResult_t pcclNetCtrlPoolFree(struct ncclProxyState* proxyState, int slabIdx, int slotIdx);
+ncclResult_t pcclNetCtrlPoolDestroy(struct ncclProxyState* proxyState);
+bool pcclHier2dIsValidConfig(ncclComm_t comm, const struct ncclTaskColl* info, int nChannels);
+ncclResult_t pcclHier2dGetAlgoInfo(ncclComm_t comm, struct ncclTaskColl* info);
+ncclResult_t pcclHier2dCalcCollChunking(ncclComm_t comm, const struct ncclTaskColl* task, int nChannels, size_t nBytes, size_t* outLastChunkSize, struct ncclProxyOp* proxyOp);
+void pcclHier2dGatherLocalInfo(ncclComm_t comm, int64_t myNetId, uint8_t* eligibleOut, uint8_t* baseRingsOut, float* perGpuNetBwOut, float* perGpuIcnBwOut);
+ncclResult_t pcclPrepareHier2D(ncclComm_t comm);
+ncclResult_t pcclTransportHier2DConnect(ncclComm_t comm);
+ncclResult_t pcclHier2dFree(ncclComm_t comm);
 
 #endif

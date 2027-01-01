@@ -25,7 +25,8 @@
   NCCL_FUNC5(func, RING,    devredop, type, nullify), \
   nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, /* Reserved CollNet slot */ \
   NCCL_FUNC5(func, FC,      devredop, type, nullify), \
-  NCCL_FUNC5(func, PAT,     devredop, type, nullify)
+  NCCL_FUNC5(func, PAT,     devredop, type, nullify), \
+  NCCL_FUNC5(func, HIER2D,  devredop, type, nullify)
 
 // Must be consistent with ncclDataType_t
 #define NCCL_FUNCS3A(func, devredop, nullForFloat) \

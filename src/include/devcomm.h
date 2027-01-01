@@ -130,9 +130,12 @@ struct ncclProxyConnector {
   proxyProgressFunc_t proxyProgress;
 };
 
+#define NCCL_CONN_FLAG_LOCAL_COMPACT 0x01
+
 struct ncclConnector {
   int connected;
-  int p2pOnly;
+  uint8_t p2pOnly;
+  uint8_t flags;
   struct ncclProxyConnector proxyConn;
   struct ncclTransportComm* transportComm;
   void* transportResources; // Host-side resources
@@ -171,6 +174,19 @@ struct ncclFC {
   ncclConn_t connType;
 };
 
+struct ncclHier2D {
+  int intraPrev;
+  int intraNext;
+  int railPrev;
+  int railNext;
+  int* devRankTable;
+  struct ncclConnInfo* devRailConns; // [0] = railRecv, [1] = railSend
+  int netStepBytes;
+  uint16_t nNodes;
+  uint16_t node;
+  uint16_t localRanks;
+};
+
 #define NCCL_MAX_CONNS 2
 #define MAX_PROFILER_EVENTS_PER_CHANNEL 64
 struct ncclDevProfiler {
@@ -198,6 +214,7 @@ struct alignas(16) ncclDevChannel {
   struct ncclRing ring;
   struct ncclTree tree;
   struct ncclFC fc;
+  struct ncclHier2D hier2d;
   uint64_t perKernelBatchCounter;
   uint64_t workCounter;
 };
@@ -448,6 +465,7 @@ struct ncclChannel {
       struct ncclRing ring;
       struct ncclTree tree;
       struct ncclFC fc;
+      struct ncclHier2D hier2d;
 
       int id;
 

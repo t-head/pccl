@@ -9,6 +9,7 @@
 #include "devcomm.h"
 #include "collectives.h"
 #include "primitives.h"
+#include "hierarchical.h"
 
 namespace {
   template<class FUNC, typename T, int UNROLL, typename Proto>
@@ -269,6 +270,24 @@ class RunWorkColl<ncclFuncAllGather, NCCL_ALGO_RING, NCCL_PROTO_SIMPLE_BULK_AR, 
 #if defined(__HGGC_ARCH__) && __HGGC_ARCH__ >= 150
       using Proto = ProtoSimpleBulkAR<UNROLL, ALLGATHER_CHUNKSTEPS/ALLGATHER_SLICESTEPS, ALLGATHER_SLICESTEPS, CONN_ICN, CONN_ICN>;
       runRing<FUNC, T, UNROLL, Proto>(work);
+#endif
+    }
+};
+
+template<class FUNC, typename T, int UNROLL>
+class RunWorkColl<ncclFuncAllGather, NCCL_ALGO_HIER2D, NCCL_PROTO_SIMPLE_BULK, FUNC, T, UNROLL> {
+  public:
+    __device__ void run(struct ncclDevWorkColl* work) {
+      runHier2DRing<ncclFuncAllGather, T, FUNC, UNROLL, RTMD_PA>(work);
+    }
+};
+
+template<class FUNC, typename T, int UNROLL>
+class RunWorkColl<ncclFuncAllGather, NCCL_ALGO_HIER2D, NCCL_PROTO_SIMPLE_BULK_AR, FUNC, T, UNROLL> {
+  public:
+    __device__ void run(struct ncclDevWorkColl* work) {
+#if defined(__HGGC_ARCH__) && __HGGC_ARCH__ >= 150
+      runHier2DRing<ncclFuncAllGather, T, FUNC, UNROLL, RTMD_AR>(work);
 #endif
     }
 };

@@ -11,6 +11,7 @@
 #include "comm.h"
 #include "topo.h"
 #include "channel.h"
+#include "transport.h"
 
 #include <unordered_map>
 #include <array>
@@ -179,6 +180,7 @@ static const int kernelEnabled[NCCL_NUM_FUNCTIONS][NCCL_NUM_ALGORITHMS][NCCL_NUM
     /* Reserved CollNet slot */ {0, 0, 0, 0, 0, 0, 0},
     /* FC (LL/LL128/Simple/Signal/SimpleBulk/SignalBulk/SimpleBulkAR) */      {80, 0,  80, 0,  80, 0,  0 },
     /* PAT (LL/LL128/Simple/Signal/SimpleBulk/SignalBulk/SimpleBulkAR) */     {0,  0,  0,  0,  0,  0,  0 },
+    /* Hier2D (LL/LL128/Simple/Signal/SimpleBulk/SignalBulk/SimpleBulkAR) */  {0,  0,  0,  0,  0,  0,  0 },
   },
   { /* Reduce */
     /* Tree (LL/LL128/Simple/Signal/SimpleBulk/SignalBulk/SimpleBulkAR) */    {0,  0,  0,  0,  0,  0,  0 },
@@ -186,6 +188,7 @@ static const int kernelEnabled[NCCL_NUM_FUNCTIONS][NCCL_NUM_ALGORITHMS][NCCL_NUM
     /* Reserved CollNet slot */ {0, 0, 0, 0, 0, 0, 0},
     /* FC (LL/LL128/Simple/Signal/SimpleBulk/SignalBulk/SimpleBulkAR) */      {80, 0,  80, 0,  80, 0,  0 },
     /* PAT (LL/LL128/Simple/Signal/SimpleBulk/SignalBulk/SimpleBulkAR) */     {0,  0,  0,  0,  0,  0,  0 },
+    /* Hier2D (LL/LL128/Simple/Signal/SimpleBulk/SignalBulk/SimpleBulkAR) */  {0,  0,  0,  0,  0,  0,  0 },
   },
   { /* AllGather */
     /* Tree (LL/LL128/Simple/Signal/SimpleBulk/SignalBulk/SimpleBulkAR) */    {0,  0,  0,  0,  0,  0,  0 },
@@ -193,6 +196,7 @@ static const int kernelEnabled[NCCL_NUM_FUNCTIONS][NCCL_NUM_ALGORITHMS][NCCL_NUM
     /* Reserved CollNet slot */ {0, 0, 0, 0, 0, 0, 0},
     /* FC (LL/LL128/Simple/Signal/SimpleBulk/SignalBulk/SimpleBulkAR) */      {80, 0,  80, 0,  80, 0,  0 },
     /* PAT (LL/LL128/Simple/Signal/SimpleBulk/SignalBulk/SimpleBulkAR) */     {0,  0,  80, 0,  0,  0,  0 },
+    /* Hier2D (LL/LL128/Simple/Signal/SimpleBulk/SignalBulk/SimpleBulkAR) */  {0,  0,  0,  0,  80, 0,  89},
   },
   { /* ReduceScatter */
     /* Tree (LL/LL128/Simple/Signal/SimpleBulk/SignalBulk/SimpleBulkAR) */    {0,  0,  0,  0,  0,  0,  0 },
@@ -200,6 +204,7 @@ static const int kernelEnabled[NCCL_NUM_FUNCTIONS][NCCL_NUM_ALGORITHMS][NCCL_NUM
     /* Reserved CollNet slot */ {0, 0, 0, 0, 0, 0, 0},
     /* FC (LL/LL128/Simple/Signal/SimpleBulk/SignalBulk/SimpleBulkAR) */      {80, 0,  80, 0,  80, 0,  0 },
     /* PAT (LL/LL128/Simple/Signal/SimpleBulk/SignalBulk/SimpleBulkAR) */     {0,  0,  80, 0,  0,  0,  0 },
+    /* Hier2D (LL/LL128/Simple/Signal/SimpleBulk/SignalBulk/SimpleBulkAR) */  {0,  0,  0,  0,  80, 0,  89},
   },
   { /* AllReduce */
     /* Tree (LL/LL128/Simple/Signal/SimpleBulk/SignalBulk/SimpleBulkAR) */    {80, 80, 80, 80, 80, 80, 0 },
@@ -207,6 +212,7 @@ static const int kernelEnabled[NCCL_NUM_FUNCTIONS][NCCL_NUM_ALGORITHMS][NCCL_NUM
     /* Reserved CollNet slot */ {0, 0, 0, 0, 0, 0, 0},
     /* FC (LL/LL128/Simple/Signal/SimpleBulk/SignalBulk/SimpleBulkAR) */      {80, 0,  80, 0,  80, 0,  0 },
     /* PAT (LL/LL128/Simple/Signal/SimpleBulk/SignalBulk/SimpleBulkAR) */     {0,  0,  0,  0,  0,  0,  0 },
+    /* Hier2D (LL/LL128/Simple/Signal/SimpleBulk/SignalBulk/SimpleBulkAR) */  {0,  0,  0,  0,  80, 0,  89},
   }
 };
 
@@ -243,7 +249,8 @@ static const float baseLat  [NCCL_NUM_ALGORITHMS][NCCL_NUM_PROTOCOLS] = {
   { 4.4, 4.4,  0, 0, 0, 0, 0 }, { 3.6, 10.0, 8.4, 8.4, 8.4, 8.4, 8.4 },
   { 0, 0, 0, 0, 0, 0, 0 }, /* Reserved CollNet slot */
   { 3.6, 10.0, 8.0, 8.4, 8.4, 8.4, 8.4 },
-  { 4.4, 4.4,  0, 0, 0, 0, 0 } };
+  { 4.4, 4.4,  0, 0, 0, 0, 0 },
+  { 0,   0,    0, 0, 8.4, 0, 8.4 } };
 
 // NVLink, PCI, Network
 #define NCCL_HW_NVLINK 0
@@ -256,21 +263,24 @@ static const float hwLat [3][NCCL_NUM_ALGORITHMS][NCCL_NUM_PROTOCOLS] =
     /* Ring (LL/LL128/Simple/Signal/SimpleBulk/SignalBulk/simpleBulkAR)*/ { .47, 1.9, 3.4, 3.4, 3.4, 3.4, 3.4 },
     /* Reserved CollNet slot */ {0, 0, 0, 0, 0, 0, 0},
     /* FC (LL/LL128/Simple/Signal/SimpleBulk/SignalBulk/simpleBulkAR)*/ { .47, 1.9, 3.4, 3.4, 3.4, 3.4, 3.4 },
-    /* PAT (LL/LL128/Simple/Signal/SimpleBulk/SignalBulk/simpleBulkAR)*/ { .47, 1.9, 3.4, 3.4, 3.4, 3.4, 3.4 }
+    /* PAT (LL/LL128/Simple/Signal/SimpleBulk/SignalBulk/simpleBulkAR)*/ { .47, 1.9, 3.4, 3.4, 3.4, 3.4, 3.4 },
+    /* Hier2D (LL/LL128/Simple/Signal/SimpleBulk/SignalBulk/simpleBulkAR)*/ { 0, 0, 0, 0, 3.4, 0, 3.4 }
   },
   /* PCI */
   { /* Tree (LL/LL128/Simple/Signal/SimpleBulk/SignalBulk/simpleBulkAR)*/ { 1.0, 1.9, 28, 28, 28, 28, 28 },
     /* Ring (LL/LL128/Simple/Signal/SimpleBulk/SignalBulk/simpleBulkAR)*/ { 1.0, 2.5, 5.7, 5.7, 5.7, 5.7, 5.7 },
     /* Reserved CollNet slot */ {0, 0, 0, 0, 0, 0, 0},
     /* FC (LL/LL128/Simple/Signal/SimpleBulk/SignalBulk/simpleBulkAR)*/ { 1.0, 2.5, 5.7, 5.7, 5.7, 5.7, 5.7 },
-    /* PAT (LL/LL128/Simple/Signal/SimpleBulk/SignalBulk/simpleBulkAR)*/ { 1.0, 2.5, 5.7, 5.7, 5.7, 5.7, 5.7 }
+    /* PAT (LL/LL128/Simple/Signal/SimpleBulk/SignalBulk/simpleBulkAR)*/ { 1.0, 2.5, 5.7, 5.7, 5.7, 5.7, 5.7 },
+    /* Hier2D (LL/LL128/Simple/Signal/SimpleBulk/SignalBulk/simpleBulkAR)*/ { 0, 0, 0, 0, 5.7, 0, 5.7 }
   },
   /* NET */
   { /* Tree (LL/LL128/Simple/Signal/SimpleBulk/SignalBulk/simpleBulkAR)*/ { 5.0, 8.5, 28, 28, 28, 28, 28 },
     /* Ring (LL/LL128/Simple/Signal/SimpleBulk/SignalBulk/simpleBulkAR)*/ { 2.7, 4.0, 9.6, 9.6, 9.6, 9.6, 9.6 },
     /* Reserved CollNet slot */ {0, 0, 0, 0, 0, 0, 0},
     /* FC (LL/LL128/Simple/Signal/SimpleBulk/SignalBulk/simpleBulkAR)*/ { 2.7, 4.0, 9.6, 9.6, 9.6, 9.6, 9.6 },
-    /* PAT (LL/LL128/Simple/Signal/SimpleBulk/SignalBulk/simpleBulkAR)*/ { 2.7, 4.0, 9.6, 9.6, 9.6, 9.6, 9.6 }
+    /* PAT (LL/LL128/Simple/Signal/SimpleBulk/SignalBulk/simpleBulkAR)*/ { 2.7, 4.0, 9.6, 9.6, 9.6, 9.6, 9.6 },
+    /* Hier2D (LL/LL128/Simple/Signal/SimpleBulk/SignalBulk/simpleBulkAR)*/ { 0, 0, 0, 0, 9.6, 0, 9.6 }
   }
 };
 
@@ -288,6 +298,43 @@ int pcclPatEnable(ncclComm_t comm) {
   return 1;
 }
 
+// Per-collective availability check: requires Hier2D prepared (and connected for eager mode),
+// multi-node uniform topology, and this collective permitted by the per-function bandwidth gate.
+static bool isHier2DAvailable(ncclComm_t comm, int coll) {
+  return comm->hier2d.enabled &&
+      (comm->runtimeConn || comm->hier2d.connected) &&
+      comm->nNodes >= 2 && comm->localRanks >= 2 && comm->nRanks > comm->localRanks &&
+      coll >= 0 && coll < NCCL_NUM_FUNCTIONS &&
+      ((comm->hier2d.allowedFuncMask & (1u << coll)) != 0);
+}
+
+// Model steady-state Hier2D bandwidth and latency: scales ring algBw by the effective
+// channel ratio and min(railGain, dual-bottleneck bwGainRatio), with (L-1) intra-node
+// ICN hops plus (N-1) inter-node rail hops (x2 for AllReduce RS+AG).
+static void tuneHier2DEntry(ncclComm_t comm, int coll, int p, float busBw, int nsteps,
+    float intraLat, float interLat) {
+  const int nRanks = comm->nRanks;
+  const int nNodes = comm->nNodes;
+  float algBw = busBw * ((1.0f * nRanks) / nsteps);
+  const int hierCh = comm->hier2d.nChannels > 0 ? comm->hier2d.nChannels : comm->nChannels;
+  if (hierCh > 0 && comm->nChannels > 0) {
+    algBw *= (float)hierCh / (float)comm->nChannels;
+  }
+  const float railGain = (float)(nRanks - 1) / (float)(nRanks - comm->localRanks);
+  const float effGain = (comm->hier2d.bwGainRatio > 0.0f)
+      ? std::min(railGain, comm->hier2d.bwGainRatio) : railGain;
+  algBw *= effGain;
+  comm->bandwidths[coll][NCCL_ALGO_HIER2D][p] = algBw;
+
+  if (coll == ncclFuncAllReduce) {
+    comm->latencies[coll][NCCL_ALGO_HIER2D][p] = 2 * baseLat[NCCL_ALGO_HIER2D][p] +
+        2 * (comm->localRanks - 1) * intraLat + 3 * (nNodes - 1) * interLat;
+  } else {
+    comm->latencies[coll][NCCL_ALGO_HIER2D][p] = baseLat[NCCL_ALGO_HIER2D][p] +
+        (comm->localRanks - 1) * intraLat + (nNodes - 1) * interLat;
+  }
+}
+
 ncclResult_t ncclTopoTuneModel(ncclComm_t comm, int minCompCap, int maxCompCap, struct ncclTopoGraph* treeGraph,
     struct ncclTopoGraph* ringGraph, struct ncclTopoGraph* fcGraph) {
   // on 810e single node tp16 scenario, use less warps for simplebulk/ll128 proto when use ring algo will achieve better performance.
@@ -299,6 +346,7 @@ ncclResult_t ncclTopoTuneModel(ncclComm_t comm, int minCompCap, int maxCompCap, 
   comm->maxThreads[NCCL_ALGO_TREE][NCCL_PROTO_SIMPLE_BULK_AR] =
     getNthreads("PCCL_NTHREADS", ncclParamNthreads(), 2*WARP_SIZE, NCCL_SIMPLE_MAX_NTHREADS, NCCL_SIMPLE_MAX_NTHREADS);
   comm->maxThreads[NCCL_ALGO_FC][NCCL_PROTO_SIMPLE_BULK_AR] = comm->maxThreads[NCCL_ALGO_TREE][NCCL_PROTO_SIMPLE_BULK_AR];
+  comm->maxThreads[NCCL_ALGO_HIER2D][NCCL_PROTO_SIMPLE_BULK_AR] = comm->maxThreads[NCCL_ALGO_RING][NCCL_PROTO_SIMPLE_BULK_AR];
   // SIGNAL_BULK
   comm->maxThreads[NCCL_ALGO_RING][NCCL_PROTO_SIGNAL_BULK] =
     getNthreads("PCCL_NTHREADS", ncclParamNthreads(), 2*WARP_SIZE, NCCL_SIMPLE_MAX_NTHREADS, simpleDefaultThreads);
@@ -311,6 +359,7 @@ ncclResult_t ncclTopoTuneModel(ncclComm_t comm, int minCompCap, int maxCompCap, 
   comm->maxThreads[NCCL_ALGO_TREE][NCCL_PROTO_SIMPLE_BULK] =
     getNthreads("PCCL_NTHREADS", ncclParamNthreads(), 2*WARP_SIZE, NCCL_SIMPLE_MAX_NTHREADS, NCCL_SIMPLE_MAX_NTHREADS);
   comm->maxThreads[NCCL_ALGO_FC][NCCL_PROTO_SIMPLE_BULK] = comm->maxThreads[NCCL_ALGO_TREE][NCCL_PROTO_SIMPLE_BULK];
+  comm->maxThreads[NCCL_ALGO_HIER2D][NCCL_PROTO_SIMPLE_BULK] = comm->maxThreads[NCCL_ALGO_RING][NCCL_PROTO_SIMPLE_BULK];
   // SIGNAL
   comm->maxThreads[NCCL_ALGO_RING][NCCL_PROTO_SIGNAL] =
     getNthreads("PCCL_NTHREADS", ncclParamNthreads(), 2*WARP_SIZE, NCCL_SIMPLE_MAX_NTHREADS, simpleDefaultThreads);
@@ -353,7 +402,7 @@ ncclResult_t ncclTopoTuneModel(ncclComm_t comm, int minCompCap, int maxCompCap, 
   float ppn = (float)nRanks / nNodes; // if ppn < 2, then we are sending/receiving at the same GPU through the NIC, apply some bw discount
   int multiHostsBulkMode = pcclParamMultiHostsBulkMode();
 
-  struct ncclTopoGraph* graphs[NCCL_NUM_ALGORITHMS] = { treeGraph, ringGraph, nullptr, fcGraph, treeGraph };
+  struct ncclTopoGraph* graphs[NCCL_NUM_ALGORITHMS] = { treeGraph, ringGraph, nullptr, fcGraph, treeGraph, ringGraph };
   int intraHw[NCCL_NUM_ALGORITHMS] = {}, hw[NCCL_NUM_ALGORITHMS];
   for (int a=0; a<NCCL_NUM_ALGORITHMS; a++) {
     if (graphs[a] == nullptr) continue;
@@ -375,6 +424,9 @@ ncclResult_t ncclTopoTuneModel(ncclComm_t comm, int minCompCap, int maxCompCap, 
       for (int p=0; p<NCCL_NUM_PROTOCOLS; p++) {
         if (kernelEnabled[coll][a][p] == 0 || kernelEnabled[coll][a][p] > maxCompCap) continue;
         if (a == NCCL_ALGO_PAT && ((coll != ncclFuncAllGather && coll != ncclFuncReduceScatter) || p != NCCL_PROTO_SIMPLE || pcclPatEnable(comm) == 0)) continue;
+        if (a == NCCL_ALGO_HIER2D &&
+            (!isHier2DAvailable(comm, coll) ||
+             (p == NCCL_PROTO_SIMPLE_BULK_AR && minCompCap < 89))) continue;
         float speed = nNodes <= 2 ? graphs[a]->speedIntra : graphs[a]->speedInter;
         float busBw = graphs[a]->nChannels * speed;
 
@@ -387,6 +439,12 @@ ncclResult_t ncclTopoTuneModel(ncclComm_t comm, int minCompCap, int maxCompCap, 
             float normalLoadStoreDecayFac = (512.f+26.f)*1.f/(512.f+26.f*4.f);
             if (p != NCCL_PROTO_SIMPLE_BULK && p != NCCL_PROTO_SIGNAL_BULK) busBw *= normalLoadStoreDecayFac;
           }
+        }
+
+        if (a == NCCL_ALGO_HIER2D) {
+          tuneHier2DEntry(comm, coll, p, busBw, nsteps,
+              hwLat[intraHw[a]][a][p], hwLat[NCCL_HW_NET][a][p]);
+          continue;
         }
 
         // disable remote bulk proto for none icn connection, do not consider inter/intra use different protoEnable
@@ -505,6 +563,7 @@ ncclResult_t ncclTopoTuneModel(ncclComm_t comm, int minCompCap, int maxCompCap, 
       if (a == NCCL_ALGO_FC &&
           (fcGraph->nChannels == 0 ||
             (comm->icnRmtType == PCCL_ICNLINK_SWITCH && algoEnable[f*NCCL_NUM_ALGORITHMS+a] == ncclTuningCustomEnable))) disable = 1;
+      if (a == NCCL_ALGO_HIER2D && !isHier2DAvailable(comm, f)) disable = 1;
       if (disable) algoEnable[f*NCCL_NUM_ALGORITHMS+a] = 0;
       if (fallBack && algoEnable[f*NCCL_NUM_ALGORITHMS+a] >= 1) hasAvailableAlgo = true;
     }
@@ -513,7 +572,8 @@ ncclResult_t ncclTopoTuneModel(ncclComm_t comm, int minCompCap, int maxCompCap, 
       // if fc is not available, set the default val to 0
       int algoDefaultEnable[NCCL_NUM_ALGORITHMS] =
           {ncclTuningEnable, ncclTuningEnable, ncclTuningDisable,
-           fcGraph->nChannels == 0 ? ncclTuningDisable : ncclTuningCustomEnable, ncclTuningDisable};
+           fcGraph->nChannels == 0 ? ncclTuningDisable : ncclTuningCustomEnable,
+           ncclTuningDisable, ncclTuningDisable};
       for (int a=0; a<NCCL_NUM_ALGORITHMS; a++) {
         algoEnable[f*NCCL_NUM_ALGORITHMS+a] = algoDefaultEnable[a];
       }
@@ -635,7 +695,9 @@ ncclResult_t ncclTopoTuneModel(ncclComm_t comm, int minCompCap, int maxCompCap, 
   const char* str = pcclGetEnvWithDualPrefix("PCCL_THREAD_THRESHOLDS");
   if (str) {
     INFO(NCCL_ENV, "PCCL_THREAD_THRESHOLDS set by environment to %s", str);
+    // Preserve native initialization for existing rows and mark only Hier2D unset (-2).
     ssize_t t[NCCL_NUM_ALGORITHMS][NCCL_NUM_PROTOCOLS] = {{ -2, -2, -2, -2, -2, -2 }, { -2, -2, -2, -2, -2, -2}};
+    for (int p=0; p<NCCL_NUM_PROTOCOLS; p++) t[NCCL_ALGO_HIER2D][p] = -2;
     sscanf(str, "%ld %ld %ld %ld %ld %ld %ld %ld %ld %ld %ld %ld",
         t[0], t[0]+1, t[0]+2, t[0]+3, t[0]+4, t[0]+5, t[1], t[1]+1, t[1]+2, t[1]+3, t[1]+4, t[1]+5);
     for (int a=0; a<NCCL_NUM_ALGORITHMS; a++) {
@@ -704,11 +766,41 @@ static const std::unordered_map<uint64_t, std::array<float, NUM_FACTORS>> fcCorr
     {  .3,  .3,  .3,  .3,  .3,  .3,  .3,  .3,  .3,  .3,  .3,  .3,  .3,  .3,  .3,  .3,  .3,  .3,  .3,  .3,  .3,  .3,  .3,  .3,  .3, 1.0, 1.0, 1.0 }},
 };
 
+// Compute per-message Hier2D cost; penalizes sub-saturation payloads so small messages
+// stay on native Ring/Tree, and scales AllReduce plateau latency to preserve Tree crossover.
+static ncclResult_t getHier2DAlgoTime(ncclComm_t comm, int coll, int protocol,
+    size_t nBytes, float bw, float lat, float* time) {
+  if (!isHier2DAvailable(comm, coll)) {
+    *time = -1.0f;
+    return ncclSuccess;
+  }
+  const int hierCh = comm->hier2d.nChannels > 0 ? comm->hier2d.nChannels : comm->nChannels;
+  const size_t minHierBytes = (size_t)hierCh *
+      comm->maxThreads[NCCL_ALGO_HIER2D][protocol] *
+      comm->threadThresholds[NCCL_ALGO_HIER2D][protocol];
+  if (nBytes < minHierBytes) {
+    // Below full-channel saturation, prefer native Ring/Tree.
+    lat += 1e3f;
+  } else if (coll == ncclFuncAllReduce && nBytes >= comm->nRanks / 16.0 * 65536) {
+    // Match Ring's plateau ramp-up factor (higher on 16-GPU non-switch topologies) so Tree wins below crossover.
+    lat *= (comm->localRanks >= 16 && comm->icnRmtType != PCCL_ICNLINK_SWITCH) ? 2.6f : 1.9f;
+  }
+  *time = lat + (nBytes) / (1000 * bw);
+  if (comm->rank == 0) {
+    TRACE(NCCL_TUNING, "Tuning algo %d proto %d nBytes %ld lat %f bw %f time %f\n",
+        NCCL_ALGO_HIER2D, protocol, nBytes, lat, bw, *time);
+  }
+  return ncclSuccess;
+}
+
 ncclResult_t ncclTopoGetAlgoTime(ncclComm_t comm, int coll, int algorithm, int protocol, size_t nBytes, int nChannels, float* time) {
   float bw = comm->bandwidths[coll][algorithm][protocol];
   float lat = comm->latencies[coll][algorithm][protocol];
   if (bw == 0) {
     *time = -1.0; return ncclSuccess;
+  }
+  if (algorithm == NCCL_ALGO_HIER2D) {
+    return getHier2DAlgoTime(comm, coll, protocol, nBytes, bw, lat, time);
   }
 
   int logSize = log2i(nBytes>>6);

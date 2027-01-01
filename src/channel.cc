@@ -57,6 +57,7 @@ ncclResult_t initChannel(ncclComm_t comm, int channelId) {
   // Ring index to user rank table.
   NCCLCHECK(ncclHggcCallocAsync(&channel->ring.devUserRanks, comm->nRanks, &(comm->devMemUsed), comm->sharedRes->deviceStream.hggcStream, comm->memManager, ncclMemOffload));
   NCCLCHECK(ncclCalloc(&channel->ring.userRanks, comm->nRanks));
+  channel->hier2d = {-1, -1, -1, -1, nullptr, nullptr, 0, 0, 0, 0};
 
   channel->nSpinsBeforeReportHang = DIVUP(ncclParamStateMonitorTimeoutMs, 1e3) * SPINS_BEFORE_REPORT_HANG_PER_SEC;
   NCCLCHECK(ncclHggcHostCalloc(&channel->hostDevIndexLevel1, 1, &(comm->pinnedMemUsed)));
@@ -100,6 +101,9 @@ ncclResult_t freeChannel(struct ncclChannel* channel, int nRanks, ncclComm_t com
   // Free Ring index to rank tables
   NCCLCHECK(ncclFree(channel->ring.userRanks));
   NCCLCHECK(ncclHggcFree(channel->ring.devUserRanks, MEM_NORMAL, manager));
+  // Shared communicator-level Hier2D device arrays; freed once in commFree() via pcclHier2dFree().
+  channel->hier2d.devRankTable = nullptr;
+  channel->hier2d.devRailConns = nullptr;
 
   /* channel peers are only valid when async init thread completes commAlloc() and
    * the channel is initialized with initChannel(); if either is not done, this channel

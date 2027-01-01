@@ -45,6 +45,14 @@
         "npernode": {"8": 16}
       }
     },
+    "hier2d_rdma_shm": {
+      "nodes": [2],
+      "numeric": {
+        "ranks": {"16": 32},
+        "np": {"16": 32},
+        "npernode": {"8": 16}
+      }
+    },
     "postsil_daily_shm": {
       "nodes": [1],
       "numeric": {"ranks": {"8": 16}, "np": {"8": 16},

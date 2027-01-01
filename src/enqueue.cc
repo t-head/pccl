@@ -38,7 +38,8 @@
   (void*)NCCL_FUNC5(func, RING,    devredop, type), \
   nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, /* Reserved CollNet slot */ \
   (void*)NCCL_FUNC5(func, FC,      devredop, type), \
-  (void*)NCCL_FUNC5(func, PAT,     devredop, type)
+  (void*)NCCL_FUNC5(func, PAT,     devredop, type), \
+  (void*)NCCL_FUNC5(func, HIER2D,  devredop, type)
 
 // Must be consistent with ncclDataType_t
 #define NCCL_FUNCS3A(func, devredop) \
@@ -691,6 +692,32 @@ static bool algoSupportsRedOp(ncclTaskColl* info, int algorithm) {
   return true;
 }
 
+static void computeDefaultCollGeometry(ncclComm_t comm, ncclTaskColl* info) {
+  int nc = (info->nChannels > 0) ? info->nChannels :
+           (info->algorithm == NCCL_ALGO_FC) ? comm->fcnChannels : comm->nChannels;
+  int nt = comm->maxThreads[info->algorithm][info->protocol];
+  int threadThreshold = comm->threadThresholds[info->algorithm][info->protocol];
+  while (info->nBytes < (size_t)nc*nt*threadThreshold) {
+    if (nc >= 2) nc--;
+    else if ((nt % 128) == 0) nt/=2;
+    else break;
+  }
+  if (info->protocol == NCCL_PROTO_SIMPLE || info->protocol == NCCL_PROTO_SIGNAL
+      || info->protocol == NCCL_PROTO_SIMPLE_BULK || info->protocol == NCCL_PROTO_SIGNAL_BULK
+      || info->protocol == NCCL_PROTO_SIMPLE_BULK_AR) {
+    nt += WARP_SIZE; // Extra warp for sync
+  }
+  if ((info->protocol == NCCL_PROTO_SIMPLE || info->protocol == NCCL_PROTO_SIGNAL
+        || info->protocol == NCCL_PROTO_SIMPLE_BULK || info->protocol == NCCL_PROTO_SIGNAL_BULK
+        || info->protocol == NCCL_PROTO_SIMPLE_BULK_AR) &&
+      info->algorithm == NCCL_ALGO_TREE) {
+    nt += WARP_SIZE;
+  }
+  if (info->algorithm == NCCL_ALGO_PAT) nt = NCCL_MAX_NTHREADS;
+  info->nChannels = nc;
+  info->nThreads = nt;
+}
+
 static ncclResult_t defaultGetAlgoInfo(ncclComm_t comm, ncclTaskColl* info) {
   float minTime = 3600000000.0; // Hopefully no operation will take an hour to complete.
   // Find algorithm / protocol.
@@ -719,29 +746,11 @@ static ncclResult_t defaultGetAlgoInfo(ncclComm_t comm, ncclTaskColl* info) {
   if (comm->rank == 0) TRACE(NCCL_TUNING, "%ld Bytes -> Algo %d proto %d time %f", info->nBytes, info->algorithm, info->protocol, minTime);
   TRACE(NCCL_COLL, "%ld Bytes -> Algo %d proto %d time %f", info->nBytes, info->algorithm, info->protocol, minTime);
 
-  int nc = (info->nChannels > 0) ? info->nChannels :
-           (info->algorithm == NCCL_ALGO_FC) ? comm->fcnChannels : comm->nChannels;
-  int nt = comm->maxThreads[info->algorithm][info->protocol];
-  int threadThreshold = comm->threadThresholds[info->algorithm][info->protocol];
-  while (info->nBytes < nc*nt*threadThreshold) {
-    if (nc >= 2) nc--;
-    else if ((nt % 128) == 0) nt/=2;
-    else break;
+  if (info->algorithm == NCCL_ALGO_HIER2D) {
+    return pcclHier2dGetAlgoInfo(comm, info);
   }
-  if (info->protocol == NCCL_PROTO_SIMPLE || info->protocol == NCCL_PROTO_SIGNAL
-      || info->protocol == NCCL_PROTO_SIMPLE_BULK || info->protocol == NCCL_PROTO_SIGNAL_BULK
-      || info->protocol == NCCL_PROTO_SIMPLE_BULK_AR) {
-    nt += WARP_SIZE; // Extra warp for sync
-  }
-  if ((info->protocol == NCCL_PROTO_SIMPLE || info->protocol == NCCL_PROTO_SIGNAL
-        || info->protocol == NCCL_PROTO_SIMPLE_BULK || info->protocol == NCCL_PROTO_SIGNAL_BULK
-        || info->protocol == NCCL_PROTO_SIMPLE_BULK_AR) &&
-      info->algorithm == NCCL_ALGO_TREE) {
-    nt += WARP_SIZE;
-  }
-  if (info->algorithm == NCCL_ALGO_PAT) nt = NCCL_MAX_NTHREADS;
-  info->nChannels = nc;
-  info->nThreads = nt;
+
+  computeDefaultCollGeometry(comm, info);
   return ncclSuccess;
 }
 
@@ -785,6 +794,12 @@ static ncclResult_t getAlgoInfo(ncclComm_t comm, ncclTaskColl* info, ncclSimInfo
           ncclAlgoStr[info->algorithm], ncclFuncStr[info->func]);
       nChannels = 0;
     }
+
+    if (nChannels > 0 && info->algorithm == NCCL_ALGO_HIER2D && !pcclHier2dIsValidConfig(comm, info, nChannels)) {
+      WARN("Tuner plugin selected invalid Hier2D config (func %s proto %s nChannels %d nThreads %d); using the internal tuner instead",
+          ncclFuncStr[info->func], ncclProtoStr[info->protocol], nChannels, info->nThreads);
+      nChannels = 0;
+    }
   }
   // if plugin do not provide valid config, use default;
   if (nChannels <= 0) {
@@ -819,6 +834,9 @@ static ncclResult_t getAlgoInfo(ncclComm_t comm, ncclTaskColl* info, ncclSimInfo
 static ncclResult_t calcCollChunking(
     ncclComm_t comm, const struct ncclTaskColl* task, int nChannels, size_t nBytes,
     size_t* outLastChunkSize, struct ncclProxyOp* proxyOp) {
+  if (task->algorithm == NCCL_ALGO_HIER2D) {
+    return pcclHier2dCalcCollChunking(comm, task, nChannels, nBytes, outLastChunkSize, proxyOp);
+  }
   ncclPattern_t pattern;
   switch (task->func) {
     case ncclFuncBroadcast:
@@ -910,7 +928,7 @@ static ncclResult_t calcCollChunking(
   if (task->protocol == NCCL_PROTO_LL128) chunkEffectiveSize = (chunkSize / NCCL_LL128_LINEELEMS) * NCCL_LL128_DATAELEMS;
   if (comm->rank == 0) VERBOSE(NCCL_COLL, "Coll %d, size %ld -> nChannels: %d nThreads: %d, chunkSize %d (algo %d proto %d)\n",
       task->func, nBytes, nChannels, task->nThreads, chunkSize, task->algorithm, task->protocol);
-  int nLoops = (int)(DIVUP(nBytes, (((size_t)(nChannels))*nchunksPerLoop*chunkEffectiveSize)));
+  int nLoops = (int)(DIVUP(nBytes, (size_t)nChannels*nchunksPerLoop*chunkEffectiveSize));
   proxyOp->nsteps = nstepsPerLoop * nLoops * chunkSteps;
   proxyOp->sliceSteps = sliceSteps;
   proxyOp->chunkSteps = chunkSteps;
@@ -1710,13 +1728,15 @@ static ncclResult_t scheduleCollTasksToPlan(ncclComm_t comm, struct ncclKernelPl
   while (planner->collBytesTotal < channelSize * comm->nChannels && channelSize > NCCL_MIN_CHANNEL_SIZE) channelSize /= 2;
   int channelUsed = 0;
   while (!ncclIntruQueueEmpty(&planner->collTaskQueue)) {
-    struct ncclTaskColl* head = ncclIntruQueueHead(&planner->collTaskQueue);
+    struct ncclTaskColl* task = ncclIntruQueueHead(&planner->collTaskQueue);
     struct ncclWorkList* workNode = ncclIntruQueueHead(&planner->collWorkQueue);
     struct ncclDevWorkColl* devWork = (struct ncclDevWorkColl*)(workNode+1);
-    int taskChannels = head->nChannels;
 
-    if (planner->nTasksColl > 1 || channelUsed > 0) {
-      taskChannels = std::min(std::max(1, (int)DIVUP(head->nBytes, channelSize)), comm->nChannels); // assign number of channels
+    const bool isHier2D = (task->algorithm == NCCL_ALGO_HIER2D);
+    int taskChannels = task->nChannels;
+
+    if (!isHier2D && (planner->nTasksColl > 1 || channelUsed > 0)) {
+      taskChannels = std::min(std::max(1, (int)DIVUP(task->nBytes, channelSize)), comm->nChannels); // assign number of channels
       channelUsed += taskChannels;
     }
     if (!plan->usingExtKernel) {
@@ -1725,35 +1745,43 @@ static ncclResult_t scheduleCollTasksToPlan(ncclComm_t comm, struct ncclKernelPl
         return ncclSuccess;
       }
 
-      NCCLCHECK(ncclUserBuffAlignmentCheck(head->sendbuff, head->recvbuff));
+      NCCLCHECK(ncclUserBuffAlignmentCheck(task->sendbuff, task->recvbuff));
 
       struct ncclProxyOp proxyOp = {};
-      const uint16_t funcIndex = FUNC_INDEX(head->func, head->opDev.op, head->datatype, head->algorithm, head->protocol);
+      const uint16_t funcIndex = FUNC_INDEX(task->func, task->opDev.op, task->datatype, task->algorithm, task->protocol);
       size_t lastChunkSize;
-      NCCLCHECK(calcCollChunking(comm, head, taskChannels, head->nBytes, &lastChunkSize, &proxyOp));
+      NCCLCHECK(calcCollChunking(comm, task, taskChannels, task->nBytes, &lastChunkSize, &proxyOp));
+      if (isHier2D && comm->rank == 0) {
+        const int netPerGrid = (task->func == ncclFuncAllReduce ? 2 : 1) * std::max(1, comm->nNodes - 1);
+        INFO(NCCL_COLL, "Hier2DRing %s bytes %zu nNodes %d channels %d nThreads %d netSteps %d chunk %d slot %d grids %d proto %s",
+             ncclFuncStr[task->func], (size_t)task->nBytes, comm->nNodes, taskChannels, task->nThreads, proxyOp.nsteps,
+             proxyOp.chunkSize, proxyOp.nbytes,
+             proxyOp.nsteps / netPerGrid, ncclProtoStr[task->protocol]);
+      }
       devWork->lastChunkSize = lastChunkSize;
       devWork->nChannels = taskChannels;
 
       // Update number of channels propagated to the profiler
-      head->nChannels = proxyOp.nsteps ? taskChannels : 0;
+      task->nChannels = proxyOp.nsteps ? taskChannels : 0;
 
       int nChannels = devWork->nChannels;
 
       uint64_t opCount = uint64_t(plan->collOpCount++)<<1 | 0;
 
-      devWork->startChannelId = comm->lastChannel % comm->nChannels;
+      // Hier2D always launches channels 0..nChannels-1 without advancing comm->lastChannel.
+      devWork->startChannelId = isHier2D ? 0 : (comm->lastChannel % comm->nChannels);
       devWork->commNChannels = comm->nChannels;
       if (nChannels > comm->nChannels) {
         ERROR("nChannels(%d) is greater than comm->nChannels(%d)", nChannels, comm->nChannels);
         return ncclInternalError;
       }
       for (int bid=0; bid<nChannels; bid++) {
-        int channelId = comm->lastChannel % comm->nChannels;
+        int channelId = isHier2D ? bid : (comm->lastChannel % comm->nChannels);
         // Proxy
-        proxyOp.task.coll = head;
-        proxyOp.coll = head->func;
+        proxyOp.task.coll = task;
+        proxyOp.coll = task->func;
         proxyOp.rank = comm->rank;
-        proxyOp.eActivationMask = head->eActivationMask;
+        proxyOp.eActivationMask = task->eActivationMask;
         proxyOp.incWorkCounter = true;
         proxyOp.channelId = channelId;
         if (proxyOp.nsteps) {
@@ -1765,11 +1793,11 @@ static ncclResult_t scheduleCollTasksToPlan(ncclComm_t comm, struct ncclKernelPl
         addWorkBatchToPlan(comm, plan, channelId, workNode->workType, funcIndex, plan->workBytes);
         plan->channelWorks[channelId]++;
 
-        comm->lastChannel++;
+        if (!isHier2D) comm->lastChannel++;
         plan->channelMask |= uint64_t(1)<<channelId;
       }
 
-      plan->threadPerBlock = std::max<unsigned>(plan->threadPerBlock, head->nThreads);
+      plan->threadPerBlock = std::max<unsigned>(plan->threadPerBlock, task->nThreads);
 
     #ifdef KERNEL_LOOPBACK
       if (comm->nRanks == 1) {
@@ -1786,18 +1814,18 @@ static ncclResult_t scheduleCollTasksToPlan(ncclComm_t comm, struct ncclKernelPl
     }
 
     // Profiler
-    plan->groupApiEventHandle = head->groupApiEventHandle;
+    plan->groupApiEventHandle = task->groupApiEventHandle;
 
-    for (int i=0; i < head->nCleanupQueueElts; i++) {
+    for (int i=0; i < task->nCleanupQueueElts; i++) {
       ncclIntruQueueEnqueue(&plan->cleanupQueue, ncclIntruQueueDequeue(&planner->collCleanupQueue));
     }
 
-    planner->collBytesTotal -= head->nBytes;
+    planner->collBytesTotal -= task->nBytes;
     ncclIntruQueueDequeue(&planner->collTaskQueue);
     ncclIntruQueueDequeue(&planner->collWorkQueue);
 
     planner->nTasksColl -= 1;
-    ncclIntruQueueEnqueue(&plan->collTaskQueue, head);
+    ncclIntruQueueEnqueue(&plan->collTaskQueue, task);
     ncclIntruQueueEnqueue(&plan->workQueue, workNode);
     plan->workBytes += workNode->size;
   }
@@ -2819,6 +2847,18 @@ static ncclResult_t tuneCollTask(ncclComm_t comm, ncclTaskColl* task, ncclSimInf
 
 // Called once per ncclGroup to organize the user submitted tasks in
 // comm->planner so that they can be peeled off into plans.
+static inline void markAlgoNeedConnect(
+    ncclComm_t comm, int algo, bool* algoNeedConnect, bool* needConnect) {
+  if (!comm->runtimeConn || comm->initAlgoChannels[algo]) return;
+  if (algo == NCCL_ALGO_HIER2D && !comm->initAlgoChannels[NCCL_ALGO_RING]) {
+    comm->initAlgoChannels[NCCL_ALGO_RING] = true;
+    algoNeedConnect[NCCL_ALGO_RING] = true;
+  }
+  comm->initAlgoChannels[algo] = true;
+  algoNeedConnect[algo] = true;
+  *needConnect = true;
+}
+
 ncclResult_t ncclPrepareTasks(ncclComm_t comm, bool* algoNeedConnect, bool* needConnect, ncclSimInfo_t* simInfo) {
   struct ncclKernelPlanner* planner = &comm->planner;
   planner->persistent = ncclCudaGraphValid(planner->capturingGraph);
@@ -2852,11 +2892,7 @@ ncclResult_t ncclPrepareTasks(ncclComm_t comm, bool* algoNeedConnect, bool* need
     }
     if (!task->isExtKernel) {
       NCCLCHECK(tuneCollTask(comm, task, simInfo));
-      if (comm->runtimeConn && comm->initAlgoChannels[task->algorithm] == false) {
-        comm->initAlgoChannels[task->algorithm] = true;
-        algoNeedConnect[task->algorithm] = true;
-        *needConnect = true;
-      }
+      markAlgoNeedConnect(comm, task->algorithm, algoNeedConnect, needConnect);
     } else {
       if (task->eActivationMask) {
         static bool profilerKernelPluginLogged = false;
@@ -2882,11 +2918,7 @@ ncclResult_t ncclPrepareTasks(ncclComm_t comm, bool* algoNeedConnect, bool* need
 
   task = ncclIntruQueueHead(&planner->collTaskQueue);
   while(task) {
-    if (comm->runtimeConn && comm->initAlgoChannels[task->algorithm] == false) {
-      comm->initAlgoChannels[task->algorithm] = true;
-      algoNeedConnect[task->algorithm] = true;
-      *needConnect = true;
-    }
+    markAlgoNeedConnect(comm, task->algorithm, algoNeedConnect, needConnect);
     task = task->next;
   }
   return ncclSuccess;

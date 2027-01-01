@@ -201,6 +201,7 @@ struct ncclSharedNetComms {
 };
 
 struct ncclProxyPool;
+struct ncclNetCtrlPool;
 int64_t pcclParamCpuFlushAsync();
 struct ncclProxyProgressState {
   // Used by main threads to send work to progress thread
@@ -326,6 +327,7 @@ struct ncclProxyState {
   int localRank; // local rank index used to register/unregister in ncclProxyStates[]
   uint64_t* pDevMemUsed;
   uint64_t* pPinnedMemUsed;
+  struct ncclNetCtrlPool* netCtrlPool;
 
   // Queue of expected responses from the proxy
   struct ncclExpectedProxyResponse* expectedResponses;
