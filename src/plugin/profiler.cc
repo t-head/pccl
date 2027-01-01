@@ -362,12 +362,10 @@ ncclResult_t ncclProfilerStartTaskEvents(struct ncclKernelPlan* plan) {
         ncclProfiler->startEvent(plan->comm->profilerContext, &ct->eventHandle, &eDescr);
       }
     }
-    // comm->seqNumber values are updated even if the plugin is not active, since they are used by RAS as well.
-    // The test for "persistent" is a workaround for graph-captured collectives.  In their case this function may not be
-    // consistently invoked on all the ranks, which would lead to mismatched counter values and thus false-positive
-    // reports from RAS.  Instead, we choose not to include graph-captured collectives in our counts.  An exception is
-    // made if ncclProfileKernelCh profiler events are active, as they result in proxy events always being added, which
-    // gives the consistency.
+    // Graph callbacks need not run on every rank. Count only eager tasks for RAS.
+    if (!plan->persistent)
+      __atomic_fetch_add(&plan->comm->rasCollOpCount, 1, __ATOMIC_RELAXED);
+    // The profiler also sequences captured tasks with active kernel channel events.
     if (!plan->persistent || (__builtin_expect(ncclProfiler != NULL, 0) && (plan->groupEventHandle || ct->collApiEventHandle) &&
                               (ct->eActivationMask & ncclProfileKernelCh)))
       __atomic_fetch_add(&plan->comm->seqNumber[ct->func], 1, __ATOMIC_RELAXED);

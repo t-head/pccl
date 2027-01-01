@@ -734,12 +734,7 @@ static ncclResult_t rasCollCommsInit(struct rasCollRequest** pReq, size_t* pReqL
       // rasNetSendCollReq initializes coll->peers[0] to our rasNetListeningSocket.addr, so peerIdx is initially
       // always 0.  It will increase after we send this response back to the peer we got the request from.
       rank->peerIdx = 0;
-      // Task sequence numbers cover ranks without proxy work and already
-      // account for graph callbacks that do not run on every rank.
-      rank->collOpCount = 0;
-      for (int f = 0; f < NCCL_NUM_FUNCTIONS; f++) {
-        rank->collOpCount += __atomic_load_n(&ncclComm->seqNumber[f], __ATOMIC_RELAXED);
-      }
+      rank->collOpCount = __atomic_load_n(&ncclComm->rasCollOpCount, __ATOMIC_RELAXED);
       rank->status.initState = (uint32_t)__atomic_load_n(&ncclComm->initState, __ATOMIC_ACQUIRE);
       rank->status.asyncError = (uint32_t)__atomic_load_n(&ncclComm->asyncResult, __ATOMIC_ACQUIRE);
       // TODO: check proxyState asyncResult
