@@ -530,10 +530,9 @@ static void addWorkBatchToPlan(
 static ncclResult_t uploadProxyOps(ncclComm_t comm, struct ncclKernelPlan* plan) {
   uint64_t collOpCount = comm->sharedRes->collOpCount;
   uint64_t p2pOpBump[MAXCHANNELS] = {/*0...*/};
-  // Advance comm's collOpCount by number of colls in this plan.
   int hasp2p = 0;
+  // Reserve proxy IDs for all collectives in this plan, including gaps.
   comm->sharedRes->collOpCount += plan->collOpCount;
-  comm->collOpCount += plan->collOpCount;
 
   struct ncclProxyOp* op = ncclIntruQueueHead(&plan->proxyOpQueue);
   while (op != nullptr) {
@@ -571,8 +570,12 @@ static ncclResult_t uploadProxyOps(ncclComm_t comm, struct ncclKernelPlan* plan)
 static ncclResult_t hostStreamPlanTask(ncclComm_t comm, struct ncclKernelPlan* plan) {
   NCCLCHECK(ncclProfilerStartGroupEvent(plan));
   NCCLCHECK(ncclProfilerStartTaskEvents(plan));
-  NCCLCHECK(uploadProxyOps(comm, plan));
-  NCCLCHECK(ncclProxyStart(comm));
+  // A plan without proxy work can run inline while a host callback is
+  // staging another plan. Only the producer may access or post that chain.
+  if (ncclIntruQueueHead(&plan->proxyOpQueue)) {
+    NCCLCHECK(uploadProxyOps(comm, plan));
+    NCCLCHECK(ncclProxyStart(comm));
+  }
 
   NCCLCHECK(ncclProfilerStopTaskEvents(plan));
   NCCLCHECK(ncclProfilerStopGroupEvent(plan));

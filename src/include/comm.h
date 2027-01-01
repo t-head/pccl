@@ -484,8 +484,6 @@ struct pcclComm {
   // Counter to make sure collectives match (needed for bcast/reduce
   // where syncs are not symmetric).
   uint64_t opCount;
-  // // Collective operation counter
-  uint64_t collOpCount;
 
   // Channels for collectives
   int nChannels;
