@@ -1,0 +1,23 @@
+{
+  "classification": {
+    "base_ref": "main",
+    "head_sha": "8208e28e9112b8d7af59ba1e7fea1ef3523560d7",
+    "input_fingerprint": "0a822796688f42f248480e1da09bc2a3f626febfb0abf8ef463e7bc2dbd8eb64",
+    "omitted_patches": [],
+    "pr_number": 482,
+    "proposal": {
+      "additional_modules": [],
+      "modules": [
+        "enqueue",
+        "ras"
+      ],
+      "reason": "- enqueue: `src/enqueue.cc` changes `hostStreamPlanTask` to call `uploadProxyOps`/`ncclProxyStart` only when `plan->proxyOpQueue` is non-empty, preventing double-posting of a shared pending proxy chain during inline eager execution vs host-callback staging; this is the core runtime plan/launch behavior change, so it is primary over broader proxy/network ownership.\n- ras: `src/ras/collectives.cc` replaces `ncclComm->collOpCount` with a sum of `seqNumber[f]` atomics when building snapshots, changing collective-progress diagnostics semantics for ranks with no proxy work; `src/include/comm.h` removes the obsolete `collOpCount` field supporting that RAS contract shift."
+    },
+    "run_number": 1196
+  },
+  "pending_run_id": 53111507026,
+  "reviewers": {
+    "enqueue": 341355176,
+    "ras": 262349997
+  }
+}
