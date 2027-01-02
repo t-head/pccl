@@ -16,8 +16,21 @@
 #include "checks.h"
 #include "comm.h"
 #include "diagnostics_checks_common.h"
+#include "graph/topo.h"
 #include "ras_internal.h"
 #include "transport.h"
+
+// Matches a known verbs plugin name (InfiniBand or RoCE) exactly or followed by a delimiter, rejecting
+// prefix-sharing names. Only these plugins name their devices the way sysfs does.
+static bool rasDiagnosticsNetPluginSupported(const char* name) {
+  static const char* const kPluginNames[] = {"IB", "IBext", "SPCX", "NCCL RDMA Plugin"};
+  if (name == nullptr) return false;
+  for (const char* plugin : kPluginNames) {
+    const size_t len = strlen(plugin);
+    if (strncmp(name, plugin, len) == 0 && (name[len] == '\0' || name[len] == '_' || name[len] == ' ')) return true;
+  }
+  return false;
+}
 
 void rasDiagnosticsCommSnapshotInit(struct rasDiagnosticsCommSnapshot* snapshot, const struct pcclComm* comm) {
   snapshot->rank.commId.commHash = comm->commHash;
@@ -32,6 +45,10 @@ void rasDiagnosticsCommSnapshotInit(struct rasDiagnosticsCommSnapshot* snapshot,
   // before their initialization.
   snapshot->localRank = -1;
   snapshot->localRanks = 0;
+  snapshot->hostHash = comm->peerInfo[comm->rank].hostHash;
+  snapshot->netIbVerbs = comm->ncclNet != nullptr && rasDiagnosticsNetPluginSupported(comm->ncclNet->name);
+  snapshot->netProps = nullptr;
+  snapshot->nNetProps = 0;
 }
 
 int rasDiagnosticsCommIdCompare(const struct rasCommId* id1, const struct rasCommId* id2) {
@@ -65,11 +82,54 @@ static ncclResult_t rasDiagnosticsFillLocalRecord(char* record, const struct ras
   return ncclSuccess;
 }
 
+ncclResult_t rasDiagnosticsCollectCommSnapshots(const struct rasDiagnosticsContext* ctx, bool collectNetDevices,
+                                                struct rasDiagnosticsCommSnapshot** snapshots, int* nSnapshots) {
+  struct rasDiagnosticsCommSnapshot* result = nullptr;
+
+  *snapshots = nullptr;
+  *nSnapshots = 0;
+
+  // Init diagnostics follow the topology AllGather. Monitor requests also filter by comm but request a dump.
+  const bool requireCommInitialized = !ctx->hasCommFilter || ctx->triggerLocalDump;
+
+  std::lock_guard<std::recursive_mutex> lock(ncclCommsMutex);
+  for (int i = 0; i < nNcclComms; i++) {
+    struct pcclComm* comm = ncclComms[i].comm;
+    if (comm != nullptr && __atomic_load_n(&comm->peerInfoValid, __ATOMIC_ACQUIRE) &&
+        rasDiagnosticsCommMatchesContext(ctx, comm))
+      (*nSnapshots)++;
+  }
+  if (*nSnapshots == 0) return ncclSuccess;
+  NCCLCHECK(ncclCalloc(&result, *nSnapshots));
+  for (int i = 0, j = 0; i < nNcclComms && j < *nSnapshots; i++) {
+    struct pcclComm* comm = ncclComms[i].comm;
+    if (comm != nullptr && __atomic_load_n(&comm->peerInfoValid, __ATOMIC_ACQUIRE) &&
+        rasDiagnosticsCommMatchesContext(ctx, comm)) {
+      struct rasDiagnosticsCommSnapshot* snapshot = result + j++;
+      rasDiagnosticsCommSnapshotInit(snapshot, comm);
+      if (collectNetDevices && snapshot->netIbVerbs) {
+        (void)ncclTopoGetNetPropertiesSnapshot(comm, requireCommInitialized,
+                                               &snapshot->netProps, &snapshot->nNetProps);
+      }
+    }
+  }
+  *snapshots = result;
+  return ncclSuccess;
+}
+
+void rasDiagnosticsFreeCommSnapshots(struct rasDiagnosticsCommSnapshot* snapshots, int nSnapshots) {
+  if (snapshots == nullptr) return;
+  for (int i = 0; i < nSnapshots; i++) {
+    free(snapshots[i].netProps);
+  }
+  free(snapshots);
+}
+
 ncclResult_t rasDiagnosticsCollectLocalRecords(const struct rasDiagnosticsContext* ctx, size_t checkDataSize,
                                                rasDiagnosticsFillLocalDataFn fillCheckData,
                                                struct rasDiagnosticsLocalData* data) {
   ncclResult_t ret = ncclSuccess;
-  struct rasDiagnosticsCommSnapshot* snapshots = nullptr;
+  struct rasDiagnosticsCommSnapshot* snapshotData = nullptr;
   char* records = nullptr;
   size_t recordStride;
   int nRecords = 0;
@@ -96,32 +156,12 @@ ncclResult_t rasDiagnosticsCollectLocalRecords(const struct rasDiagnosticsContex
     return ncclInternalError;
   }
 
-  {
-    std::lock_guard<std::recursive_mutex> lock(ncclCommsMutex);
-
-    for (int i = 0; i < nNcclComms; i++) {
-      struct pcclComm* comm = ncclComms[i].comm;
-      if (comm == nullptr) continue;
-      if (!__atomic_load_n(&comm->peerInfoValid, __ATOMIC_ACQUIRE)) continue;
-      if (!rasDiagnosticsCommMatchesContext(ctx, comm)) continue;
-      nRecords++;
-    }
-
-    if (nRecords == 0) return ncclSuccess;
-    if ((size_t)nRecords > (size_t)INT_MAX / recordStride) {
-      WARN("RAS diagnostics check local data too large");
-      return ncclInternalError;
-    }
-
-    NCCLCHECKGOTO(ncclCalloc(&snapshots, nRecords), ret, exit);
-    for (int i = 0, recordIdx = 0; i < nNcclComms && recordIdx < nRecords; i++) {
-      struct pcclComm* comm = ncclComms[i].comm;
-      if (comm == nullptr) continue;
-      if (!__atomic_load_n(&comm->peerInfoValid, __ATOMIC_ACQUIRE)) continue;
-      if (!rasDiagnosticsCommMatchesContext(ctx, comm)) continue;
-      rasDiagnosticsCommSnapshotInit(snapshots + recordIdx, comm);
-      recordIdx++;
-    }
+  NCCLCHECK(rasDiagnosticsCollectCommSnapshots(ctx, /*collectNetDevices=*/false, &snapshotData, &nRecords));
+  if (nRecords == 0) return ncclSuccess;
+  if ((size_t)nRecords > (size_t)INT_MAX / recordStride) {
+    WARN("RAS diagnostics check local data too large");
+    ret = ncclInternalError;
+    goto exit;
   }
 
   nBytes = (size_t)nRecords * recordStride;
@@ -129,8 +169,9 @@ ncclResult_t rasDiagnosticsCollectLocalRecords(const struct rasDiagnosticsContex
 
   // Check-specific probes consume snapshots after releasing ncclCommsMutex.
   for (int recordIdx = 0; recordIdx < nRecords; recordIdx++) {
-    NCCLCHECKGOTO(rasDiagnosticsFillLocalRecord(records + recordIdx * recordStride, snapshots + recordIdx,
-                                              fillCheckData), ret, exit);
+    NCCLCHECKGOTO(rasDiagnosticsFillLocalRecord(records + recordIdx * recordStride, snapshotData + recordIdx,
+                                                fillCheckData),
+                  ret, exit);
   }
 
   data->records = records;
@@ -139,7 +180,7 @@ ncclResult_t rasDiagnosticsCollectLocalRecords(const struct rasDiagnosticsContex
   data->nRecords = nRecords;
   records = nullptr;
 exit:
-  free(snapshots);
+  rasDiagnosticsFreeCommSnapshots(snapshotData, nRecords);
   free(records);
   return ret;
 }

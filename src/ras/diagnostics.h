@@ -16,6 +16,7 @@
 #include "ras_internal.h"
 
 struct pcclComm;
+struct ncclTopoNetPropertiesSnapshot;
 
 typedef enum {
   // Keep checks ported from NCCL in upstream relative order.
@@ -25,6 +26,7 @@ typedef enum {
   RAS_DIAG_CHECK_NCCL_ENV,
   RAS_DIAG_CHECK_SYSTEM_DRIVER_VERSION,
   RAS_DIAG_CHECK_PATHS,
+  RAS_DIAG_CHECK_NET_DEVICE,
   // PCCL-specific checks.
   RAS_DIAG_CHECK_COMM_STATE,
   RAS_DIAG_CHECK_HGGC_RUNTIME_VERSION,
@@ -76,7 +78,8 @@ struct rasDiagnosticsCheck {
 };
 
 // Local-only view of a communicator. The collector builds this while holding ncclCommsMutex,
-// then check-specific code consumes it after the lock is released.
+// then check-specific code consumes it after the lock is released. Owned values only; nothing
+// points into the communicator, the plugin, or the topology.
 struct rasDiagnosticsCommSnapshot {
   struct rasDiagnosticsRankHeader rank;
   int hggcDev;
@@ -84,6 +87,10 @@ struct rasDiagnosticsCommSnapshot {
   int64_t busId;
   int localRank;
   int localRanks;
+  uint64_t hostHash;
+  bool netIbVerbs; // known verbs plugin (InfiniBand or RoCE), so sysfs describes its devices (comm lock held)
+  struct ncclTopoNetPropertiesSnapshot* netProps; // owned; properties of every device the plugin exposes
+  int nNetProps;
 };
 
 // One RAS diagnostics gather contribution from one peer:
