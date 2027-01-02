@@ -157,6 +157,8 @@ ncclResult_t ncclTransportP2pSetup(ncclComm_t comm, struct ncclTopoGraph* graph,
   struct ncclConnect** sendData = NULL; // Points to entries inside data for given send connection within a channel
   int done = 0;
   int maxPeers = ncclParamConnectRoundMaxPeers();
+  ncclCudaGraph noGraph = ncclCudaGraphNone(comm->config.graphUsageMode);
+  hggcStream_t hostStream = nullptr, deviceStream = nullptr;
 
   struct timeval timeStart, timeLast;
   gettimeofday(&timeStart, NULL);
@@ -167,8 +169,10 @@ ncclResult_t ncclTransportP2pSetup(ncclComm_t comm, struct ncclTopoGraph* graph,
   NCCLCHECKGOTO(ncclCalloc(&recvData, maxPeers), ret, fail);
   NCCLCHECKGOTO(ncclCalloc(&sendData, maxPeers), ret, fail);
 
-  NCCLCHECKGOTO(ncclStrongStreamAcquireUncaptured(&comm->sharedRes->hostStream, comm->config.graphUsageMode), ret, fail);
-  NCCLCHECKGOTO(ncclStrongStreamAcquireUncaptured(&comm->sharedRes->deviceStream, comm->config.graphUsageMode), ret, fail);
+  NCCLCHECKGOTO(ncclStrongStreamAcquire(noGraph, &comm->sharedRes->hostStream, /*concurrent=*/false, &hostStream),
+                ret, fail);
+  NCCLCHECKGOTO(ncclStrongStreamAcquire(noGraph, &comm->sharedRes->deviceStream, /*concurrent=*/false, &deviceStream),
+                ret, fail);
 
   for (int i=1; i<comm->nRanks; i++) {
     int bootstrapTag = (i<<8) + (graph ? graph->id+1 : 0);
@@ -242,7 +246,9 @@ ncclResult_t ncclTransportP2pSetup(ncclComm_t comm, struct ncclTopoGraph* graph,
                     NCCLCHECKGOTO(dumpConnInfo(conn->conn, c, comm->rank, sendPeer, 1), ret, fail);
                   }
                   /* comm->channels[c].devPeers[sendPeer]->send is a device memory access. */
-                  HGGCCHECKGOTO(hggcMemcpyAsync(&comm->channels[c].devPeersHostPtr[sendPeer]->send[connIndex], &conn->conn, sizeof(struct ncclConnInfo), hggcMemcpyHostToDevice, comm->sharedRes->hostStream.hggcStream), ret, fail);
+                  HGGCCHECKGOTO(hggcMemcpyAsync(&comm->channels[c].devPeersHostPtr[sendPeer]->send[connIndex],
+                                                &conn->conn, sizeof(struct ncclConnInfo),
+                                                hggcMemcpyHostToDevice, hostStream), ret, fail);
                 } else if (ret == ncclInProgress) {
                   allChannelsConnected = false;
                 }
@@ -261,7 +267,9 @@ ncclResult_t ncclTransportP2pSetup(ncclComm_t comm, struct ncclTopoGraph* graph,
                     NCCLCHECKGOTO(dumpConnInfo(conn->conn, c, comm->rank, recvPeer, 0), ret, fail);
                   }
                   /* comm->channels[c].devPeers[recvPeer]->recv is a device memory access. */
-                  HGGCCHECKGOTO(hggcMemcpyAsync(&comm->channels[c].devPeersHostPtr[recvPeer]->recv[connIndex], &conn->conn, sizeof(struct ncclConnInfo), hggcMemcpyHostToDevice, comm->sharedRes->hostStream.hggcStream), ret, fail);
+                  HGGCCHECKGOTO(hggcMemcpyAsync(&comm->channels[c].devPeersHostPtr[recvPeer]->recv[connIndex],
+                                                &conn->conn, sizeof(struct ncclConnInfo),
+                                                hggcMemcpyHostToDevice, hostStream), ret, fail);
                 } else if (ret == ncclInProgress) {
                   allChannelsConnected = false;
                 }
@@ -330,9 +338,15 @@ exit:
   NCCLCHECK(ncclFree(sendData));
   NCCLCHECK(ncclFree(recvData));
 
-  NCCLCHECK(ncclStrongStreamWaitStream(ncclCudaGraphNone(comm->config.graphUsageMode), &comm->sharedRes->deviceStream, &comm->sharedRes->hostStream));
-  NCCLCHECK(ncclStrongStreamRelease(ncclCudaGraphNone(comm->config.graphUsageMode), &comm->sharedRes->hostStream));
-  NCCLCHECK(ncclStrongStreamRelease(ncclCudaGraphNone(comm->config.graphUsageMode), &comm->sharedRes->deviceStream));
+  if (deviceStream && hostStream) {
+    NCCLCHECKIGNORE(ncclStreamWaitStream(deviceStream, hostStream, comm->sharedRes->scratchEvent), ret);
+  }
+  if (hostStream) {
+    NCCLCHECKIGNORE(ncclStrongStreamRelease(noGraph, &comm->sharedRes->hostStream, /*concurrent=*/false), ret);
+  }
+  if (deviceStream) {
+    NCCLCHECKIGNORE(ncclStrongStreamRelease(noGraph, &comm->sharedRes->deviceStream, /*concurrent=*/false), ret);
+  }
   return ret;
 fail:
   goto exit;

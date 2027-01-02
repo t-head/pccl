@@ -634,10 +634,10 @@ ncclResult_t ncclLaunchFinish(ncclComm_t comm) {
 
   hggcStream_t launchStream = planner->streams->stream; // First user stream gets launch
 
-  if (comm->workFifoProduced - comm->workFifoProducedLastRecorded > comm->workFifoBytes/8) {
-    hggcEvent_t finishedEvent = comm->sharedRes->scratchEvent;
-    HGGCCHECK(hggcEventRecord(finishedEvent, launchStream));
+  hggcEvent_t finishedEvent = comm->sharedRes->scratchEvent;
+  HGGCCHECK(hggcEventRecord(finishedEvent, launchStream));
 
+  if (comm->workFifoProduced - comm->workFifoProducedLastRecorded > comm->workFifoBytes/8) {
     comm->workFifoProducedLastRecorded = comm->workFifoProduced;
     struct KernelFinishCallback* cb;
     NCCLCHECK(ncclCalloc(&cb, 1));
@@ -649,30 +649,20 @@ ncclResult_t ncclLaunchFinish(ncclComm_t comm) {
     // We just stole scratchEvent so must create a new one.
     // coverity[leaked_storage]
     HGGCCHECK(hggcEventCreateWithFlags(&comm->sharedRes->scratchEvent, hggcEventDisableTiming));
-
-    // coverity[leaked_storage]
   }
 
-  // Enqueue event after NCCL kernel
-
-  // Create dependency for deviceStream on launchStream. We know that deviceStream
-  // hasn't been modified since launchStream waited on it (in ncclLaunchPrepare),
-  // so we can say that launchStream subsumes it.
-  NCCLCHECKGOTO(ncclStrongStreamWaitStream(planner->capturingGraph, &comm->sharedRes->deviceStream, launchStream, /*b_subsumes_a=*/true), result, resume1);
-  resume1:
-    // Create dependency for other user streams (skip launch stream) on deviceStream.
-    // Again, the user streams haven't been touched since deviceStream waited on them
-    // so we can say they are subsumed by deviceStream.
-    struct ncclCudaStreamList* sl = planner->streams->next;
-    while (sl != nullptr) {
-      NCCLCHECKGOTO(ncclStrongStreamWaitStream(planner->capturingGraph, sl->stream, &comm->sharedRes->deviceStream, /*b_subsumes_a=*/true), result, resume2);
-    resume2:
-      sl = sl->next;
-    }
-    // Release device stream as acquired in ncclLaunchPrepare()
-
-    NCCLCHECKGOTO(ncclStrongStreamRelease(planner->capturingGraph, &comm->sharedRes->deviceStream), result, resume3);
-  resume3:;
+  // Prepare made the launch stream wait on all of these streams. Its
+  // completion therefore replaces their capture dependencies. Adding a
+  // wait to every user stream would accumulate edges across groups.
+  hggcStream_t deviceStream;
+  NCCLCHECK(ncclStrongStreamAcquiredWorkStream(planner->capturingGraph, &comm->sharedRes->deviceStream,
+                                              /*concurrent=*/false, &deviceStream));
+  NCCLCHECKIGNORE(ncclStreamAdvanceToEvent(planner->capturingGraph, deviceStream, launchStream, finishedEvent), result);
+  for (ncclCudaStreamList* l = planner->streams->next; l != nullptr; l = l->next) {
+    NCCLCHECKIGNORE(ncclStreamAdvanceToEvent(planner->capturingGraph, l->stream, launchStream, finishedEvent), result);
+  }
+  NCCLCHECKIGNORE(ncclStrongStreamRelease(planner->capturingGraph, &comm->sharedRes->deviceStream,
+                                         /*concurrent=*/false), result);
   return result;
 }
 
@@ -1119,11 +1109,13 @@ static ncclResult_t uploadWork(ncclComm_t comm, struct ncclKernelPlan* plan) {
       struct uploadWork_cleanup_t* cleanup = nullptr;
       hggcStreamCaptureMode mode = hggcStreamCaptureModeRelaxed;
       void* fifoBufDev = nullptr;
-      hggcStream_t deviceStream = comm->sharedRes->deviceStream.hggcStream; // todo
+      ncclCudaGraph noGraph = ncclCudaGraphNone(comm->config.graphUsageMode);
+      hggcStream_t deviceStream;
 
       HGGCCHECKGOTO(hggcThreadExchangeStreamCaptureMode(&mode), result, fail);
 
-      NCCLCHECKGOTO(ncclStrongStreamAcquire(ncclCudaGraphNone(comm->config.graphUsageMode), &comm->sharedRes->deviceStream), result, fail);
+      NCCLCHECKGOTO(ncclStrongStreamAcquire(noGraph, &comm->sharedRes->deviceStream, /*concurrent=*/false,
+                                            &deviceStream), result, fail);
 
       HGGCCHECKGOTO(hggcMallocAsync(&fifoBufDev, workBytes, comm->memPool, deviceStream), result, fail);
       plan->workBufPersistent = fifoBufDev;
@@ -1141,7 +1133,8 @@ static ncclResult_t uploadWork(ncclComm_t comm, struct ncclKernelPlan* plan) {
       cleanup->hostBuf = fifoBufHost;
       ncclIntruQueueEnqueue(&comm->eventCallbackQueue, (struct ncclCommEventCallback *)cleanup);
 
-      NCCLCHECKGOTO(ncclStrongStreamRelease(ncclCudaGraphNone(comm->config.graphUsageMode), &comm->sharedRes->deviceStream), result, fail);
+      NCCLCHECKGOTO(ncclStrongStreamRelease(noGraph, &comm->sharedRes->deviceStream, /*concurrent=*/false),
+                    result, fail);
       NCCLCHECKGOTO(ncclCommPollEventCallbacks(comm, /*waitSome=*/false), result, fail);
 
     finish_scope:
@@ -1928,6 +1921,7 @@ ncclResult_t ncclLaunchPrepare(ncclComm_t comm) {
   planner->uploadKernelSeq = 0;
   int nPlans = 0;
   hggcStream_t launchStream = planner->streams->stream;
+  hggcStream_t deviceStream;
   struct ncclKernelPlan* planHead = nullptr;
 
   if (planner->nTasksColl + planner->nTasksP2p != 0 ||
@@ -2056,30 +2050,14 @@ ncclResult_t ncclLaunchPrepare(ncclComm_t comm) {
   // Nothing enqueued: no kernel to launch and nothing persistent to reclaim.
   if (nPlans == 0) return ncclSuccess;
 
-  // Semantically we want these dependencies for the kernels launched:
-  //   1. Launch host task on hostStream.
-  //   2. Launch kernel, depends on all of {deviceStream, hostStream, userStream[i]...}
-  //   3. {deviceStream, userStream[i]...} depend on kernel.
-  // We achieve this by:
-  //   1. deviceStream waits on each of userStream[1...]
-  //   2. userStream[0] waits on deviceStream
-  //   3. host task launch on hostStream
-  //   4. userStream[0] waits on hostStream
-  //   5. kernel launch on userStream[0]
-  //   6. deviceStream waits on userStream[0]
-  //   7. userStream[1...] each waits on deviceStream
-  // The two-level fan-in fan-out is because ncclStrongStreamWaitStream() requires
-  // at least one of the two streams to be strong-stream.
-
-  NCCLCHECKGOTO(ncclStrongStreamAcquire(planner->capturingGraph, &comm->sharedRes->deviceStream), result, failure);
-
-  // Create dependency for device stream on user streams. First from extra user
-  // streams to deviceStream. Then deviceStream to first user stream.
-  for (struct ncclCudaStreamList* l = planner->streams->next; l != nullptr; l = l->next) {
-    NCCLCHECKGOTO(ncclStrongStreamWaitStream(planner->capturingGraph, &comm->sharedRes->deviceStream, l->stream), result, failure);
+  // The first user stream launches the kernels. It waits directly on all
+  // other user streams and the work published by the device strong stream.
+  NCCLCHECKGOTO(ncclStrongStreamAcquire(planner->capturingGraph, &comm->sharedRes->deviceStream,
+                                        /*concurrent=*/false, &deviceStream), result, failure);
+  for (ncclCudaStreamList* l = planner->streams->next; l != nullptr; l = l->next) {
+    NCCLCHECKGOTO(ncclStreamWaitStream(launchStream, l->stream, comm->sharedRes->scratchEvent), result, failure);
   }
-
-  NCCLCHECKGOTO(ncclStrongStreamWaitStream(planner->capturingGraph, launchStream, &comm->sharedRes->deviceStream), result, failure);
+  NCCLCHECKGOTO(ncclStreamWaitStream(launchStream, deviceStream, comm->sharedRes->scratchEvent), result, failure);
 
   // A captured host node retains a plan pointer. Give the graph the entire
   // list before adding any such node, including for mixed Symk/proxy groups.
@@ -2104,15 +2082,24 @@ ncclResult_t ncclLaunchPrepare(ncclComm_t comm) {
     // We have to launch host tasks to push proxy args. We are careful to only
     // do this if necessary since host tasks impose a high performance cost in HGGC.
 
-    for (struct ncclKernelPlan* plan=planHead; plan != nullptr; plan = plan->next) {
-      if (plan->hasProxyOps) {
-        NCCLCHECK(ncclStrongStreamAcquire(planner->capturingGraph, &comm->sharedRes->hostStream));
-        NCCLCHECK(ncclStrongStreamLaunchHost(planner->capturingGraph, &comm->sharedRes->hostStream, hostStreamPlanCallback, plan));
-        plan->isHostCbEnq = true;
-        // Make to-be-launched kernels dependent on just-launched host stream tasks.
-        NCCLCHECK(ncclStrongStreamWaitStream(planner->capturingGraph, launchStream, &comm->sharedRes->hostStream));
-        NCCLCHECK(ncclStrongStreamRelease(planner->capturingGraph, &comm->sharedRes->hostStream));
+    hggcStream_t hostStream = nullptr;
+    for (ncclKernelPlan* plan = planHead; plan != nullptr; plan = plan->next) {
+      if (!plan->hasProxyOps) continue;
+      if (hostStream == nullptr) {
+        NCCLCHECK(ncclStrongStreamAcquire(planner->capturingGraph, &comm->sharedRes->hostStream,
+                                         /*concurrent=*/false, &hostStream));
       }
+      HGGCCHECKGOTO(hggcLaunchHostFunc(hostStream, hostStreamPlanCallback, plan), result, finishHost);
+      plan->isHostCbEnq = true;
+    }
+  finishHost:
+    // Submitted callbacks or the graph already own their plans. Do not
+    // return them to the pre-submission failure path.
+    if (hostStream != nullptr) {
+      NCCLCHECKIGNORE(ncclStreamWaitStream(launchStream, hostStream, comm->sharedRes->scratchEvent), result);
+      NCCLCHECKIGNORE(ncclStrongStreamRelease(planner->capturingGraph, &comm->sharedRes->hostStream,
+                                             /*concurrent=*/false), result);
+      return result;
     }
   }
 

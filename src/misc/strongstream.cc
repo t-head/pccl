@@ -8,320 +8,285 @@
 
 #include "strongstream.h"
 #include "checks.h"
-#include "param.h"
 #include "drv_extension.h"
 #include "utils.h"
 
-// Tracks the chain of graph nodes for a given graph captured identified by
-// its graph id. This state has to live for as long as captured work is being
-// submitted. HGGC doesn't have mechanism to inform us when the user ends capture
-// so the best we can do is get notified when the graph is destroyed.
-struct ncclStrongStreamGraph {
-  struct ncclStrongStreamGraph* next;
-  // Atomically exchanged to false by both the main thread or the graph destructor
-  // callback. The last to arrive deletes the node.
-  bool alive;
+#include <new>
+
+// Each active capture gets an HGGC stream. Once capture ends the stream can
+// be reused without waiting for the corresponding graph to be destroyed.
+struct ncclStrongStreamCapture {
+  struct ncclStrongStreamCapture* next;
   unsigned long long graphId;
-  // For each graph we track the "tip" of the chain of graph nodes. A linear
-  // chain would always have just one node at its tip, but since we have to merge
-  // in chains from other streams (via ncclStrongStreamWaitStream) some spots
-  // in the chain can be wider than a single node and thus need a list, so we
-  // maintain a dynamically sized array of tip nodes.
-  int tipCount, tipCapacity;
-  hggcGraphNode_t* tipNodes;
+  hggcStream_t captureStream;
+  bool hasMixingWait;
 };
 
-static void ncclStrongStreamGraphDelete(struct ncclStrongStreamGraph* g) {
-  free(g->tipNodes);
-  free(g);
-}
-
-////////////////////////////////////////////////////////////////////////////////
-
-ncclResult_t ncclCudaGetCapturingGraph(
-    struct ncclCudaGraph* graph, hggcStream_t stream, int graphUsageMode
-  ) {
+ncclResult_t ncclCudaGetCapturingGraph(struct ncclCudaGraph* graph, hggcStream_t stream, int graphUsageMode) {
   hggcStreamCaptureStatus status;
-  unsigned long long gid;
+  *graph = ncclCudaGraphNone(graphUsageMode);
 #if HGGCRT_VERSION >= 13000
-  HGGCCHECK(hggcStreamGetCaptureInfo(stream, &status, &gid, &graph->graph, nullptr, nullptr, nullptr));
+  HGGCCHECK(hggcStreamGetCaptureInfo(stream, &status, &graph->graphId, &graph->graph, nullptr, nullptr, nullptr));
 #else
-  HGGCCHECK(hggcStreamGetCaptureInfo_v2(stream, &status, &gid, &graph->graph, nullptr, nullptr));
+  HGGCCHECK(hggcStreamGetCaptureInfo_v2(stream, &status, &graph->graphId, &graph->graph, nullptr, nullptr));
 #endif
-  if (status != hggcStreamCaptureStatusActive) {
-    graph->graph = nullptr;
-    gid = ULLONG_MAX;
+  if (status == hggcStreamCaptureStatusActive) {
+    graph->origin = stream;
+  } else {
+    *graph = ncclCudaGraphNone(graphUsageMode);
   }
-  graph->graphId = gid;
-  graph->graphUsageMode = graphUsageMode;
   return ncclSuccess;
 }
-
-ncclResult_t ncclCudaGraphAddDestructor(struct ncclCudaGraph graph, hggcHostFn_t fn, void* arg) {
-  hggcUserObject_t object;
-  HGGCCHECK(hggcUserObjectCreate(
-    &object, arg, fn, /*initialRefcount=*/1, hggcUserObjectNoDestructorSync
-  ));
-  // Hand over ownership to HGGC Graph
-  HGGCCHECK(hggcGraphRetainUserObject(graph.graph, object, 1, hggcGraphUserObjectMove));
-  return ncclSuccess;
-}
-
-////////////////////////////////////////////////////////////////////////////////
 
 ncclResult_t ncclStrongStreamConstruct(struct ncclStrongStream* ss) {
-  HGGCCHECK(hggcEitInterface::getInstance().wrapHggcStreamCreateForCopyEngine(&ss->hggcStream));
-  HGGCCHECK(hggcEventCreateWithFlags(&ss->serialEvent, hggcEventDisableTiming));
-  ss->everCaptured = false;
-  ss->serialEventNeedsRecord = false;
-  ss->graphHead = nullptr;
-  return ncclSuccess;
-}
-
-static void graphDestructor(void* arg) {
-  struct ncclStrongStreamGraph* g = (struct ncclStrongStreamGraph*)arg;
-  if (false == __atomic_exchange_n(&g->alive, false, __ATOMIC_ACQ_REL)) {
-    // Last to arrive deletes list node.
-    ncclStrongStreamGraphDelete(g);
+  // Shared resources come from ncclCalloc, so construct the mutex explicitly.
+  new (ss) ncclStrongStream{};
+  ncclResult_t result = ncclSuccess;
+  HGGCCHECKGOTO(hggcEitInterface::getInstance().wrapHggcStreamCreateForCopyEngine(&ss->liveStream), result, fail);
+  if (ss->liveStream == nullptr) {
+    WARN("Failed to create the strong stream for the copy engine");
+    result = ncclInternalError;
+    goto fail;
   }
+  HGGCCHECKGOTO(hggcEventCreateWithFlags(&ss->serialEvent, hggcEventDisableTiming), result, fail);
+  return ncclSuccess;
+
+fail:
+  if (ss->liveStream) HGGCCHECKIGNORE(hggcStreamDestroy(ss->liveStream));
+  ss->~ncclStrongStream();
+  return result;
 }
 
 ncclResult_t ncclStrongStreamDestruct(struct ncclStrongStream* ss) {
-  HGGCCHECK(hggcStreamDestroy(ss->hggcStream));
-  HGGCCHECK(hggcEventDestroy(ss->serialEvent));
-  // Delete list of per-graph chains.
-  struct ncclStrongStreamGraph* g = ss->graphHead;
-  while (g != nullptr) {
-    struct ncclStrongStreamGraph* next = g->next;
-    if (false == __atomic_exchange_n(&g->alive, false, __ATOMIC_ACQ_REL)) {
-      // Last to arrive deletes list node.
-      ncclStrongStreamGraphDelete(g);
-    }
-    g = next;
+  hggcError_t error = hggcStreamDestroy(ss->liveStream);
+  while (ss->captureHead != nullptr) {
+    ncclStrongStreamCapture* cap = ss->captureHead;
+    ss->captureHead = cap->next;
+    hggcError_t status = hggcStreamDestroy(cap->captureStream);
+    if (error == hggcSuccess) error = status;
+    NCCLCHECK(ncclFree(cap));
   }
+  hggcError_t status = hggcEventDestroy(ss->serialEvent);
+  ss->~ncclStrongStream();
+  HGGCCHECK(error);
+  HGGCCHECK(status);
   return ncclSuccess;
 }
 
-static void ensureTips(struct ncclStrongStreamGraph* g, int n) {
-  if (g->tipCapacity < n) {
-    g->tipNodes = (hggcGraphNode_t*)realloc(g->tipNodes, n*sizeof(hggcGraphNode_t));
-    g->tipCapacity = n;
-  }
-}
+// HGGC 13 exposes edge annotations in the base APIs. Older runtimes use
+// GetCaptureInfo_v2 and the four-argument dependency update.
+struct CaptureDependencies {
+  const hggcGraphNode_t* nodes;
+  size_t count;
+#if HGGCRT_VERSION >= 13000
+  const hggcGraphEdgeData* edges;
+#endif
+};
 
-ncclResult_t ncclStrongStreamAcquire(
-    struct ncclCudaGraph graph, struct ncclStrongStream* ss
-  ) {
-  bool mixing = graph.graphUsageMode == 2;
-  if (graph.graph == nullptr) {
-    if (mixing && ss->everCaptured) {
-      HGGCCHECK(hggcStreamWaitEvent(ss->hggcStream, ss->serialEvent, 0));
-      ss->serialEventNeedsRecord = false;
-    }
+static ncclResult_t getCaptureDependencies(ncclCudaGraph graph, hggcStream_t stream, CaptureDependencies* deps) {
+  hggcStreamCaptureStatus status;
+  unsigned long long graphId;
+#if HGGCRT_VERSION >= 13000
+  // Only query edge data when the runtime would otherwise drop annotations.
+  hggcError_t rc = hggcStreamGetCaptureInfo(stream, &status, &graphId, nullptr, &deps->nodes, nullptr, &deps->count);
+  if (rc == hggcErrorLossyQuery) {
+    (void)hggcGetLastError();
+    HGGCCHECK(hggcStreamGetCaptureInfo(stream, &status, &graphId, nullptr, &deps->nodes, &deps->edges, &deps->count));
   } else {
-    ss->everCaptured = true;
-    // Find the current graph in our list of graphs if it exists.
-    struct ncclStrongStreamGraph** pg = &ss->graphHead;
-    struct ncclStrongStreamGraph* g;
-    while (*pg != nullptr) {
-      g = *pg;
-      if (g->graphId == graph.graphId) {
-        // Move to front of list so that operations after acquire don't have to search the list.
-        *pg = g->next;
-        g->next = ss->graphHead;
-        ss->graphHead = g;
-        return ncclSuccess;
-      } else if (false == __atomic_load_n(&g->alive, __ATOMIC_ACQUIRE)) {
-        // Unrelated graph that has been destroyed. Remove and delete.
-        *pg = g->next;
-        ncclStrongStreamGraphDelete(g);
-      } else {
-        pg = &g->next;
-      }
-    }
-
-    // This is a new graph so add to the list.
-    g = (struct ncclStrongStreamGraph*)malloc(sizeof(struct ncclStrongStreamGraph));
-    g->graphId = graph.graphId;
-    g->tipNodes = nullptr;
-    g->tipCapacity = 0;
-    g->tipCount = 0;
-    g->next = ss->graphHead;
-    ss->graphHead = g;
-    g->alive = true;
-    NCCLCHECK(ncclCudaGraphAddDestructor(graph, graphDestructor, (void*)g));
-
-    if (mixing && ss->serialEventNeedsRecord) {
-      // Can only be here if previous release was for uncaptured work that
-      // elided updating the event because no capture had yet occurred.
-      HGGCCHECK(hggcStreamWaitEvent(ss->hggcStream, ss->serialEvent, 0));
-      HGGCCHECK(hggcEventRecord(ss->serialEvent, ss->hggcStream));
-    }
-    ss->serialEventNeedsRecord = false;
-
-    if (mixing) {
-      ensureTips(g, 1);
-      HGGCCHECK(hggcGraphAddEventWaitNode(&g->tipNodes[0], graph.graph, nullptr, 0, ss->serialEvent));
-      g->tipCount = 1;
-    }
+    HGGCCHECK(rc);
+  }
+#else
+  HGGCCHECK(hggcStreamGetCaptureInfo_v2(stream, &status, &graphId, nullptr, &deps->nodes, &deps->count));
+#endif
+  if (status != hggcStreamCaptureStatusActive || graphId != graph.graphId) {
+    WARN("Strong stream is not participating in the expected capture");
+    return ncclInvalidUsage;
   }
   return ncclSuccess;
 }
 
-ncclResult_t ncclStrongStreamAcquireUncaptured(struct ncclStrongStream* ss, int graphUsageMode) {
-  bool mixing = graphUsageMode == 2;
-  if (mixing && ss->everCaptured) {
-    HGGCCHECK(hggcStreamWaitEvent(ss->hggcStream, ss->serialEvent, 0));
-  }
-  ss->serialEventNeedsRecord = true; // Assume the caller is going to add work to stream.
+static ncclResult_t setCaptureDependencies(hggcStream_t stream, const CaptureDependencies& deps) {
+  hggcGraphNode_t* nodes = const_cast<hggcGraphNode_t*>(deps.nodes);
+#if HGGCRT_VERSION >= 13000
+  HGGCCHECK(hggcStreamUpdateCaptureDependencies(stream, nodes, deps.edges, deps.count,
+                                                hggcStreamSetCaptureDependencies));
+#else
+  HGGCCHECK(hggcStreamUpdateCaptureDependencies(stream, nodes, deps.count, hggcStreamSetCaptureDependencies));
+#endif
   return ncclSuccess;
 }
 
-static ncclResult_t checkGraphId(struct ncclStrongStreamGraph* g, unsigned long long id) {
-  if (g == nullptr || g->graphId != id) {
-    ERROR("Expected graph id=%llu was not at head of strong stream's internal list.", id);
-    return ncclInternalError;
-  }
+ncclResult_t ncclStreamWaitStream(hggcStream_t a, hggcStream_t b, hggcEvent_t scratchEvent) {
+  HGGCCHECK(hggcEventRecord(scratchEvent, b));
+  HGGCCHECK(hggcStreamWaitEvent(a, scratchEvent, 0));
   return ncclSuccess;
 }
 
-ncclResult_t ncclStrongStreamRelease(struct ncclCudaGraph graph, struct ncclStrongStream* ss) {
-  bool mixing = graph.graphUsageMode == 2;
-  if (mixing && ss->serialEventNeedsRecord) {
-    if (graph.graph == nullptr) {
-      if (ss->everCaptured) {
-        HGGCCHECK(hggcEventRecord(ss->serialEvent, ss->hggcStream));
-        ss->serialEventNeedsRecord = false;
-      }
-    } else {
-      struct ncclStrongStreamGraph* g = ss->graphHead;
-      NCCLCHECK(checkGraphId(g, graph.graphId));
-      ensureTips(g, 1);
-      HGGCCHECK(hggcGraphAddEventRecordNode(&g->tipNodes[0], graph.graph, g->tipNodes, g->tipCount, ss->serialEvent));
-      g->tipCount = 1;
-      ss->serialEventNeedsRecord = false;
+static ncclResult_t joinCapture(ncclCudaGraph graph, hggcStream_t stream) {
+  // Join through the origin, then remove that temporary dependency. The
+  // strong stream has its own ordering across graph launches.
+  hggcEvent_t scratch;
+  HGGCCHECK(hggcEventCreateWithFlags(&scratch, hggcEventDisableTiming));
+  ncclResult_t result = ncclStreamWaitStream(stream, graph.origin, scratch);
+  hggcError_t status = hggcEventDestroy(scratch);
+  NCCLCHECK(result);
+  HGGCCHECK(status);
+
+  return setCaptureDependencies(stream, {});
+}
+
+// A split communicator can enable mixing after its parent has already
+// joined this graph. Keep the parent's dependencies and add one wait per
+// capture, even if another graph already initialized the shared event.
+static ncclResult_t ensureMixingWait(ncclCudaGraph graph, ncclStrongStream* ss, ncclStrongStreamCapture* cap) {
+  if (graph.graphUsageMode != 2 || cap->hasMixingWait) return ncclSuccess;
+
+  // Bootstrap the first external wait with all earlier live work.
+  if (!__atomic_load_n(&ss->everCaptured, __ATOMIC_ACQUIRE)) {
+    HGGCCHECK(hggcEventRecord(ss->serialEvent, ss->liveStream));
+    __atomic_store_n(&ss->everCaptured, true, __ATOMIC_RELEASE);
+  }
+#if HGGCRT_VERSION >= 13000
+  HGGCCHECK(hggcStreamWaitEvent(cap->captureStream, ss->serialEvent, hggcEventWaitExternal));
+#else
+  hggcGraphNode_t waitNode;
+  HGGCCHECK(hggcGraphAddEventWaitNode(&waitNode, graph.graph, nullptr, 0, ss->serialEvent));
+  HGGCCHECK(hggcStreamUpdateCaptureDependencies(cap->captureStream, &waitNode, 1,
+                                                hggcStreamAddCaptureDependencies));
+#endif
+  cap->hasMixingWait = true;
+  return ncclSuccess;
+}
+
+ncclResult_t ncclStrongStreamAcquire(ncclCudaGraph graph, ncclStrongStream* ss, bool concurrent,
+                                     hggcStream_t* workStream) {
+  if (!ncclCudaGraphValid(graph)) {
+    if (graph.graphUsageMode == 2 && __atomic_load_n(&ss->everCaptured, __ATOMIC_ACQUIRE)) {
+      HGGCCHECK(hggcStreamWaitEvent(ss->liveStream, ss->serialEvent, 0));
     }
+    *workStream = ss->liveStream;
+    return ncclSuccess;
   }
-  return ncclSuccess;
-}
 
-ncclResult_t ncclStrongStreamLaunchHost(
-    struct ncclCudaGraph graph, struct ncclStrongStream* ss, hggcHostFn_t fn, void* arg
-  ) {
-  if (graph.graph == nullptr) {
-    HGGCCHECK(hggcLaunchHostFunc(ss->hggcStream, fn, arg));
-  } else {
-    hggcHostNodeParams p;
-    p.fn = fn;
-    p.userData = arg;
-    struct ncclStrongStreamGraph* g = ss->graphHead;
-    NCCLCHECK(checkGraphId(g, graph.graphId));
-    ensureTips(g, 1);
-    HGGCCHECK(hggcGraphAddHostNode(&g->tipNodes[0], graph.graph, g->tipNodes, g->tipCount, &p));
-    g->tipCount = 1;
-  }
-  ss->serialEventNeedsRecord = true;
-  return ncclSuccess;
-}
-
-// Merge node list `b` into list `a` but don't add duplicates.
-static void mergeTips(struct ncclStrongStreamGraph* a, hggcGraphNode_t const* bNodes, int bn) {
-  int an = a->tipCount;
-  ensureTips(a, an + bn);
-  for (int bi=0; bi < bn; bi++) {
-    for (int ai=0; ai < an; ai++) {
-      if (a->tipNodes[ai] == bNodes[bi]) goto next_b;
+  std::unique_lock<std::mutex> lock(ss->mutex, std::defer_lock);
+  if (concurrent) lock.lock();
+  ncclStrongStreamCapture** spare = nullptr;
+  ncclStrongStreamCapture** link = &ss->captureHead;
+  while (*link != nullptr) {
+    ncclStrongStreamCapture* cap = *link;
+    if (cap->graphId == graph.graphId) {
+      NCCLCHECK(ensureMixingWait(graph, ss, cap));
+      *workStream = cap->captureStream;
+      return ncclSuccess;
     }
-    a->tipNodes[a->tipCount++] = bNodes[bi];
-  next_b:;
-  }
-}
-
-ncclResult_t ncclStrongStreamWaitStream(
-    struct ncclCudaGraph graph, struct ncclStrongStream* a, struct ncclStrongStream* b,
-    bool b_subsumes_a
-  ) {
-  if (graph.graph == nullptr) {
-    if (b->serialEventNeedsRecord) {
-      b->serialEventNeedsRecord = false;
-      HGGCCHECK(hggcEventRecord(b->serialEvent, b->hggcStream));
-    }
-    HGGCCHECK(hggcStreamWaitEvent(a->hggcStream, b->serialEvent, 0));
-  } else {
-    struct ncclStrongStreamGraph* ag = a->graphHead;
-    NCCLCHECK(checkGraphId(ag, graph.graphId));
-    struct ncclStrongStreamGraph* bg = b->graphHead;
-    NCCLCHECK(checkGraphId(bg, graph.graphId));
-    if (b_subsumes_a) ag->tipCount = 0;
-    mergeTips(ag, bg->tipNodes, bg->tipCount);
-  }
-  a->serialEventNeedsRecord = true;
-  return ncclSuccess;
-}
-
-ncclResult_t ncclStrongStreamWaitStream(
-    struct ncclCudaGraph graph, struct ncclStrongStream* a, hggcStream_t b,
-    bool b_subsumes_a
-  ) {
-  if (graph.graph == nullptr) {
-    // It is ok to use a->serialEvent to record b since we'll be setting
-    // a->serialEventNeedsRecord so the event won't be considered accurate
-    // until re-recorded.
-    HGGCCHECK(hggcEventRecord(a->serialEvent, b));
-    HGGCCHECK(hggcStreamWaitEvent(a->hggcStream, a->serialEvent, 0));
-  } else {
     hggcStreamCaptureStatus status;
-    unsigned long long bGraphId;
-    hggcGraphNode_t const* bNodes;
-    size_t bCount = 0;
-#if HGGCRT_VERSION >= 13000
-    HGGCCHECK(hggcStreamGetCaptureInfo(b, &status, &bGraphId, nullptr, &bNodes, nullptr, &bCount));
-#else
-    HGGCCHECK(hggcStreamGetCaptureInfo_v2(b, &status, &bGraphId, nullptr, &bNodes, &bCount));
-#endif
-    if (status != hggcStreamCaptureStatusActive || graph.graphId != bGraphId) {
-      ERROR("Stream is not being captured by the expected graph.");
-      return ncclInvalidUsage;
+    HGGCCHECK(hggcStreamIsCapturing(cap->captureStream, &status));
+    if (status == hggcStreamCaptureStatusNone) {
+      if (spare != nullptr) {
+        HGGCCHECK(hggcStreamDestroy(cap->captureStream));
+        *link = cap->next;
+        NCCLCHECK(ncclFree(cap));
+        continue;
+      }
+      spare = link;
     }
-    struct ncclStrongStreamGraph* ag = a->graphHead;
-    NCCLCHECK(checkGraphId(ag, graph.graphId));
-    if (b_subsumes_a) ag->tipCount = 0;
-    mergeTips(ag, bNodes, bCount);
+    link = &cap->next;
   }
-  a->serialEventNeedsRecord = true;
 
-  return ncclSuccess;
-}
-
-ncclResult_t ncclStrongStreamWaitStream(
-    struct ncclCudaGraph graph, hggcStream_t a, struct ncclStrongStream* b,
-    bool b_subsumes_a
-  ) {
-  if (graph.graph == nullptr) {
-    if (b->serialEventNeedsRecord) {
-      b->serialEventNeedsRecord = false;
-      HGGCCHECK(hggcEventRecord(b->serialEvent, b->hggcStream));
-    }
-    HGGCCHECK(hggcStreamWaitEvent(a, b->serialEvent, 0));
+  // Keep an idle stream linked until the search succeeds. Only publish
+  // the new graph ID after the stream has fully joined its capture.
+  ncclStrongStreamCapture* cap;
+  if (spare != nullptr) {
+    cap = *spare;
+    *spare = cap->next;
   } else {
-    struct ncclStrongStreamGraph* bg = b->graphHead;
-    NCCLCHECK(checkGraphId(bg, graph.graphId));
-#if HGGCRT_VERSION >= 13000
-    HGGCCHECK(hggcStreamUpdateCaptureDependencies(a, bg->tipNodes, nullptr, bg->tipCount,
-      b_subsumes_a ? hggcStreamSetCaptureDependencies : hggcStreamAddCaptureDependencies
-    ));
-#else
-    HGGCCHECK(hggcStreamUpdateCaptureDependencies(a, bg->tipNodes, bg->tipCount,
-      b_subsumes_a ? hggcStreamSetCaptureDependencies : hggcStreamAddCaptureDependencies
-    ));
-#endif
+    NCCLCHECK(ncclCalloc(&cap, 1));
+    hggcError_t status = hggcStreamCreateWithFlags(&cap->captureStream, hggcStreamNonBlocking);
+    if (status != hggcSuccess) {
+      NCCLCHECK(ncclFree(cap));
+      HGGCCHECK(status);
+    }
   }
+  cap->hasMixingWait = false;
+  ncclResult_t result = joinCapture(graph, cap->captureStream);
+  if (result == ncclSuccess) result = ensureMixingWait(graph, ss, cap);
+  if (result != ncclSuccess) {
+    HGGCCHECKIGNORE(hggcStreamDestroy(cap->captureStream));
+    NCCLCHECK(ncclFree(cap));
+    return result;
+  }
+  cap->graphId = graph.graphId;
+  cap->next = ss->captureHead;
+  ss->captureHead = cap;
+  *workStream = cap->captureStream;
   return ncclSuccess;
 }
 
-ncclResult_t ncclStrongStreamSynchronize(struct ncclStrongStream* ss) {
-  HGGCCHECK(hggcStreamWaitEvent(ss->hggcStream, ss->serialEvent, 0));
-  ss->serialEventNeedsRecord = false;
-  HGGCCHECK(hggcStreamSynchronize(ss->hggcStream));
+ncclResult_t ncclStrongStreamAcquiredWorkStream(ncclCudaGraph graph, ncclStrongStream* ss, bool concurrent,
+                                                hggcStream_t* workStream) {
+  if (!ncclCudaGraphValid(graph)) {
+    *workStream = ss->liveStream;
+    return ncclSuccess;
+  }
+  std::unique_lock<std::mutex> lock(ss->mutex, std::defer_lock);
+  if (concurrent) lock.lock();
+  for (ncclStrongStreamCapture* cap = ss->captureHead; cap; cap = cap->next) {
+    if (cap->graphId == graph.graphId) {
+      *workStream = cap->captureStream;
+      return ncclSuccess;
+    }
+  }
+  WARN("Missing strong stream for capture %llu", graph.graphId);
+  return ncclInternalError;
+}
+
+ncclResult_t ncclStrongStreamRelease(ncclCudaGraph graph, ncclStrongStream* ss, bool concurrent) {
+  if (graph.graphUsageMode != 2) return ncclSuccess;
+  if (!ncclCudaGraphValid(graph)) {
+    if (__atomic_load_n(&ss->everCaptured, __ATOMIC_ACQUIRE)) {
+      HGGCCHECK(hggcEventRecord(ss->serialEvent, ss->liveStream));
+    }
+    return ncclSuccess;
+  }
+
+  hggcStream_t stream;
+  NCCLCHECK(ncclStrongStreamAcquiredWorkStream(graph, ss, concurrent, &stream));
+  // Publish a graph event with the current dependencies. Later work in this
+  // capture must follow the record node, including when the graph is updated.
+  hggcGraphNode_t record;
+  CaptureDependencies deps = {};
+#if HGGCRT_VERSION >= 13000
+  HGGCCHECK(hggcGraphAddEventRecordNode(&record, graph.graph, nullptr, 0, ss->serialEvent));
+  NCCLCHECK(getCaptureDependencies(graph, stream, &deps));
+  for (size_t i = 0; i < deps.count; ++i) {
+    const hggcGraphEdgeData* edge = deps.edges ? &deps.edges[i] : nullptr;
+    HGGCCHECK(hggcGraphAddDependencies(graph.graph, &deps.nodes[i], &record, edge, 1));
+  }
+#else
+  NCCLCHECK(getCaptureDependencies(graph, stream, &deps));
+  HGGCCHECK(hggcGraphAddEventRecordNode(&record, graph.graph, deps.nodes, deps.count, ss->serialEvent));
+#endif
+  CaptureDependencies next = {};
+  next.nodes = &record;
+  next.count = 1;
+  return setCaptureDependencies(stream, next);
+}
+
+ncclResult_t ncclStreamAdvanceToEvent(ncclCudaGraph graph, hggcStream_t stream, hggcStream_t launchStream,
+                                       hggcEvent_t event) {
+  if (!ncclCudaGraphValid(graph)) {
+    HGGCCHECK(hggcStreamWaitEvent(stream, event, 0));
+    return ncclSuccess;
+  }
+  // No work was submitted to launchStream after the record, so its current
+  // dependencies also describe the event. They include all prior work on stream.
+  CaptureDependencies deps = {};
+  NCCLCHECK(getCaptureDependencies(graph, launchStream, &deps));
+  return setCaptureDependencies(stream, deps);
+}
+
+ncclResult_t ncclStrongStreamSynchronize(ncclStrongStream* ss) {
+  HGGCCHECK(hggcStreamWaitEvent(ss->liveStream, ss->serialEvent, 0));
+  HGGCCHECK(hggcStreamSynchronize(ss->liveStream));
   return ncclSuccess;
 }

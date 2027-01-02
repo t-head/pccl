@@ -781,11 +781,14 @@ static ncclResult_t commAlloc(ncclComm_t comm, ncclComm_t parentComm, int ndev, 
 }
 
 static ncclResult_t devCommSetup(ncclComm_t comm) {
-  NCCLCHECK(ncclStrongStreamAcquireUncaptured(&comm->sharedRes->deviceStream, comm->config.graphUsageMode));
+  ncclCudaGraph noGraph = ncclCudaGraphNone(comm->config.graphUsageMode);
+  hggcStream_t deviceStream;
+  NCCLCHECK(ncclStrongStreamAcquire(noGraph, &comm->sharedRes->deviceStream, /*concurrent=*/false, &deviceStream));
   // Duplicate the channels on the device
   int nChannels = std::max(comm->nChannels, comm->p2pnChannels);
-  NCCLCHECK(ncclHggcCallocAsyncLegacy(&comm->hostDevComm.comm.channels, nChannels, &(comm->devMemUsed), comm->sharedRes->deviceStream.hggcStream, comm->memManager));
-  NCCLCHECK(ncclHggcMemcpyAsync(comm->hostDevComm.comm.channels, comm->channels, nChannels, comm->sharedRes->deviceStream.hggcStream));
+  NCCLCHECK(ncclHggcCallocAsyncLegacy(&comm->hostDevComm.comm.channels, nChannels,
+                                      &(comm->devMemUsed), deviceStream, comm->memManager));
+  NCCLCHECK(ncclHggcMemcpyAsync(comm->hostDevComm.comm.channels, comm->channels, nChannels, deviceStream));
 
   // Alloc profiler counters for the kernel
   NCCLCHECK(ncclHggcHostCalloc(&comm->profiler.workStarted, MAXCHANNELS, &(comm->pinnedMemUsed)));
@@ -796,12 +799,14 @@ static ncclResult_t devCommSetup(ncclComm_t comm) {
 
   // Copy userRanks and peers
   for (int r=0; r<comm->nChannels; r++) {
-    NCCLCHECK(ncclHggcMemcpyAsync(comm->channels[r].ring.devUserRanks, comm->channels[r].ring.userRanks, comm->nRanks, comm->sharedRes->deviceStream.hggcStream));
+    NCCLCHECK(ncclHggcMemcpyAsync(comm->channels[r].ring.devUserRanks, comm->channels[r].ring.userRanks,
+                                  comm->nRanks, deviceStream));
   }
 
   int* rankToLocalRank;
-  NCCLCHECK(ncclHggcCallocAsyncLegacy(&rankToLocalRank, comm->nRanks, &(comm->devMemUsed), comm->sharedRes->deviceStream.hggcStream, comm->memManager));
-  NCCLCHECK(ncclHggcMemcpyAsync(rankToLocalRank, comm->rankToLocalRank, comm->nRanks, comm->sharedRes->deviceStream.hggcStream));
+  NCCLCHECK(ncclHggcCallocAsyncLegacy(&rankToLocalRank, comm->nRanks,
+                                      &(comm->devMemUsed), deviceStream, comm->memManager));
+  NCCLCHECK(ncclHggcMemcpyAsync(rankToLocalRank, comm->rankToLocalRank, comm->nRanks, deviceStream));
   comm->hostDevComm.comm.rankToLocalRank = rankToLocalRank;
 
   comm->workArgsBytes = std::min<size_t>(ncclParamWorkArgsBytes(), ncclMaxKernelArgsSize());
@@ -838,16 +843,19 @@ static ncclResult_t devCommSetup(ncclComm_t comm) {
     comm->hostDevComm.channels[c].fc = comm->channels[c].fc;
 
     if (comm->channels[c].ring.userRanks != nullptr) {
-      NCCLCHECK(ncclHggcMemcpyAsync(comm->hostDevComm.channels[c].ring.userRanks, comm->channels[c].ring.userRanks, comm->nRanks, comm->sharedRes->deviceStream.hggcStream));
+      NCCLCHECK(ncclHggcMemcpyAsync(comm->hostDevComm.channels[c].ring.userRanks, comm->channels[c].ring.userRanks,
+                                    comm->nRanks, deviceStream));
     }
   }
 
   // Duplicate the dev comm on the device
-  NCCLCHECK(ncclHggcCallocAsyncLegacy(reinterpret_cast<ncclKernelCommAndChannels**>(&comm->devComm), 1, &(comm->devMemUsed), comm->sharedRes->deviceStream.hggcStream, comm->memManager));
-  NCCLCHECK(ncclHggcMemcpyAsync(reinterpret_cast<ncclKernelCommAndChannels*>(comm->devComm), &comm->hostDevComm, 1, comm->sharedRes->deviceStream.hggcStream));
+  NCCLCHECK(ncclHggcCallocAsyncLegacy(reinterpret_cast<ncclKernelCommAndChannels**>(&comm->devComm), 1,
+                                      &(comm->devMemUsed), deviceStream, comm->memManager));
+  NCCLCHECK(ncclHggcMemcpyAsync(reinterpret_cast<ncclKernelCommAndChannels*>(comm->devComm), &comm->hostDevComm,
+                                1, deviceStream));
 
   NCCLCHECK(ncclStrongStreamSynchronize(&comm->sharedRes->deviceStream));
-  NCCLCHECK(ncclStrongStreamRelease(ncclCudaGraphNone(comm->config.graphUsageMode), &comm->sharedRes->deviceStream));
+  NCCLCHECK(ncclStrongStreamRelease(noGraph, &comm->sharedRes->deviceStream, /*concurrent=*/false));
 
   return ncclSuccess;
 }
