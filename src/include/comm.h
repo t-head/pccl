@@ -457,6 +457,21 @@ struct pcclComm {
   int minCompCap, maxCompCap; // min/max compute capability in the communicator
   // All-rank agreement on SM89+, ICNS presence and no explicit algorithm/kernel selection.
   bool ceAutoAllGatherEligible;
+  struct ncclHier2DState {
+    bool enabled;
+    bool connected;
+    uint32_t allowedFuncMask;
+    int nChannels;
+    int baseRings;
+    int netBuffSize;
+    float perGpuNetBw;
+    float perGpuIcnBw;
+    float bwGainRatio;
+    int* devRankTable;
+    struct ncclConnector* railSend;
+    struct ncclConnector* railRecv;
+    struct ncclConnInfo* devRailConns;
+  } hier2d;
   PPU_TYPE ppuType; // PPU model type
   pcclICNRemoteDeviceType_t icnRmtType; // ICN remote device type
   int64_t busId;   // my PCI bus ID in int format

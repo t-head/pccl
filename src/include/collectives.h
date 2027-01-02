@@ -60,7 +60,8 @@
   DECL4(func, RING,    devredop, type, undef) \
   DECL4(func, TREE,    devredop, type, undef) \
   DECL4(func, FC,      devredop, type, undef) \
-  DECL4(func, PAT,     devredop, type, undef)
+  DECL4(func, PAT,     devredop, type, undef) \
+  DECL4(func, HIER2D,  devredop, type, undef)
 
 #define DECL2(func, devredop, undefForFloat) \
   DECL3(func, devredop, int8_t, /*undef=*/0) \

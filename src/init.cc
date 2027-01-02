@@ -57,7 +57,7 @@ std::chrono::high_resolution_clock::time_point ncclEpoch;
 #endif
 
 const char* ncclFuncStr[NCCL_NUM_FUNCTIONS+1] = { "Broadcast", "Reduce", "AllGather", "ReduceScatter", "AllReduce", "SendRecv"};
-const char* ncclAlgoStr[NCCL_NUM_ALGORITHMS] = { "Tree", "Ring", "CollNet", "FC", "PAT"};
+const char* ncclAlgoStr[NCCL_NUM_ALGORITHMS] = { "Tree", "Ring", "CollNet", "FC", "PAT", "Hier2D"};
 const char* ncclProtoStr[NCCL_NUM_PROTOCOLS] = { "LL", "LL128", "Simple", "Signal", "SimpleBulk", "SignalBulk", "SimpleBulkAR" };
 const bool ncclSendRecvProtoSupport[NCCL_NUM_PROTOCOLS] = {false, false, true, true, true, true, true};
 
@@ -495,6 +495,8 @@ static ncclResult_t commFree(ncclComm_t comm) {
   for (int channel=0; channel<MAXCHANNELS; channel++)
     NCCLCHECK(freeChannel(comm->channels+channel, comm->nRanks, comm));
 
+  NCCLCHECK(pcclHier2dFree(comm));
+
   if (hasSharedRes) NCCLCHECK(ncclGinHostFinalize(comm));
 
   int sharedResRefCount = 0;
@@ -747,7 +749,7 @@ static ncclResult_t commAlloc(ncclComm_t comm, ncclComm_t parentComm, int ndev, 
    * ring and tree are enabled by default
    * fc is enabled by default only in certain cases, other cases could be enabled by env
    * **/
-  int algoDefaultEnable[NCCL_NUM_ALGORITHMS] = {ncclTuningEnable, ncclTuningEnable, ncclTuningDisable, ncclTuningCustomEnable, ncclTuningEnable};
+  int algoDefaultEnable[NCCL_NUM_ALGORITHMS] = {ncclTuningEnable, ncclTuningEnable, ncclTuningDisable, ncclTuningCustomEnable, ncclTuningEnable, ncclTuningEnable};
   for (int f=0; f<NCCL_NUM_FUNCTIONS; f++) {
     for (int a=0; a<NCCL_NUM_ALGORITHMS; a++) {
       comm->algoEnable[f*NCCL_NUM_ALGORITHMS+a] = algoDefaultEnable[a];
@@ -836,6 +838,7 @@ static ncclResult_t devCommSetup(ncclComm_t comm) {
     comm->hostDevComm.channels[c].ring = comm->channels[c].ring;
     comm->hostDevComm.channels[c].tree = comm->channels[c].tree;
     comm->hostDevComm.channels[c].fc = comm->channels[c].fc;
+    comm->hostDevComm.channels[c].hier2d = comm->channels[c].hier2d;
 
     if (comm->channels[c].ring.userRanks != nullptr) {
       NCCLCHECK(ncclHggcMemcpyAsync(comm->hostDevComm.channels[c].ring.userRanks, comm->channels[c].ring.userRanks, comm->nRanks, comm->sharedRes->deviceStream.hggcStream));
@@ -967,6 +970,8 @@ static ncclResult_t fillInfo(ncclComm_t comm, struct ncclPeerInfo* info, uint64_
 
   return ncclSuccess;
 }
+
+PCCL_PARAM(HierAgRs, "HIER_AG_RS", 0);
 
 static ncclResult_t setupChannel(ncclComm_t comm, int channelId, int rank, int nranks, int* ringRanks) {
   TRACE(NCCL_INIT, "rank %d nranks %d", rank, nranks);
@@ -1246,6 +1251,10 @@ static ncclResult_t initTransportsRank(ncclComm_t comm, ncclComm_t parent, uint6
   struct allGatherInfo {
     int64_t netId;
     int hggcCompCap;
+    uint8_t hier2dEligible;
+    uint8_t hier2dBaseRings;
+    float hier2dPerGpuNetBw;
+    float hier2dPerGpuIcnBw;
     int nChannels;
     int nGraphChannels;
     int p2pnChannelsPerPeer;
@@ -1312,8 +1321,9 @@ static ncclResult_t initTransportsRank(ncclComm_t comm, ncclComm_t parent, uint6
         algoEnableFlag = true;
       }
     }
-    // Each algo counted only once in all functions
-    if (algoEnableFlag) algoEnableNum += 1;
+    // Each algo counted only once in all functions; exclude opt-in Hier2D when disabled
+    // so early Tree topology search retains its native single-algorithm channel budget.
+    if (algoEnableFlag && (a != NCCL_ALGO_HIER2D || pcclParamHierAgRs() == 1)) algoEnableNum += 1;
   }
 
   timers[TIMER_INIT_ALLGATHER] = clockNano();
@@ -1374,6 +1384,8 @@ static ncclResult_t initTransportsRank(ncclComm_t comm, ncclComm_t parent, uint6
     minCompCap = std::min(comm->peerInfo[i].hggcCompCap, minCompCap);
     maxCompCap = std::max(comm->peerInfo[i].hggcCompCap, maxCompCap);
   }
+  comm->minCompCap = minCompCap;
+  comm->maxCompCap = maxCompCap;
   TRACE(NCCL_INIT,"hostHash[%d] %lx intraRank %d intraRanks %d intraRank0 %d",
         rank, comm->peerInfo[rank].hostHash, intraRank, intraRanks, intraRank0);
   if (intraRank == -1 || intraRank0 == -1 || comm->peerInfo[intraRank0].comm == NULL) {
@@ -1501,6 +1513,17 @@ static ncclResult_t initTransportsRank(ncclComm_t comm, ncclComm_t parent, uint6
   allGather3Data[rank].nChannels = comm->nChannels;
   allGather3Data[rank].nGraphChannels = comm->nGraphChannels;
   allGather3Data[rank].ceShmMode = pcclCeShmRequestedMode(comm);
+  allGather3Data[rank].hier2dEligible = 0;
+  allGather3Data[rank].hier2dBaseRings = 0;
+  allGather3Data[rank].hier2dPerGpuNetBw = 0.0f;
+  allGather3Data[rank].hier2dPerGpuIcnBw = 0.0f;
+  if (pcclParamHierAgRs() == 1) {
+    pcclHier2dGatherLocalInfo(comm, allGather3Data[rank].netId,
+        &allGather3Data[rank].hier2dEligible,
+        &allGather3Data[rank].hier2dBaseRings,
+        &allGather3Data[rank].hier2dPerGpuNetBw,
+        &allGather3Data[rank].hier2dPerGpuIcnBw);
+  }
   allGather3Data[rank].ceAutoAllGatherEligible =
       minCompCap >= 89 && algoStr == nullptr &&
       pcclGetEnvWithDualPrefix("PCCL_SYM_KERNEL") == nullptr && pcclParamSymKernelId() < 0 &&
@@ -1510,13 +1533,34 @@ static ncclResult_t initTransportsRank(ncclComm_t comm, ncclComm_t parent, uint6
 
   // All ranks must agree before any collective can switch between CE and kernels.
   comm->ceAutoAllGatherEligible = true;
+  comm->hier2d.enabled = allGather3Data[0].hier2dEligible != 0;
+  comm->hier2d.baseRings = allGather3Data[0].hier2dBaseRings;
+  comm->hier2d.perGpuNetBw = allGather3Data[0].hier2dPerGpuNetBw;
+  comm->hier2d.perGpuIcnBw = allGather3Data[0].hier2dPerGpuIcnBw;
   comm->ceColl.shmMode = allGather3Data[0].ceShmMode;
   for (int r = 0; r < nranks; r++) {
     comm->ceAutoAllGatherEligible &= allGather3Data[r].ceAutoAllGatherEligible != 0;
+    comm->hier2d.enabled &= (allGather3Data[r].hier2dEligible != 0);
+    if (allGather3Data[r].hier2dBaseRings != comm->hier2d.baseRings) comm->hier2d.baseRings = 0;
+    if (allGather3Data[r].hier2dPerGpuNetBw <= 0.0f || comm->hier2d.perGpuNetBw <= 0.0f) {
+      comm->hier2d.perGpuNetBw = 0.0f;
+    } else {
+      comm->hier2d.perGpuNetBw = std::min(comm->hier2d.perGpuNetBw, allGather3Data[r].hier2dPerGpuNetBw);
+    }
+    if (allGather3Data[r].hier2dPerGpuIcnBw <= 0.0f || comm->hier2d.perGpuIcnBw <= 0.0f) {
+      comm->hier2d.perGpuIcnBw = 0.0f;
+    } else {
+      comm->hier2d.perGpuIcnBw = std::min(comm->hier2d.perGpuIcnBw, allGather3Data[r].hier2dPerGpuIcnBw);
+    }
     if (allGather3Data[r].ceShmMode != comm->ceColl.shmMode) comm->ceColl.shmMode = ceShmKernel;
     minLocalNetCount = std::min(minLocalNetCount, allGather3Data[r].localNetDeviceCount);
     maxLocalNetCount = std::max(maxLocalNetCount, allGather3Data[r].localNetDeviceCount);
     ignoreNetMismatch &= allGather3Data[r].ignoreNetMismatch != 0;
+  }
+  if (!comm->hier2d.enabled) {
+    comm->hier2d.baseRings = 0;
+    comm->hier2d.perGpuNetBw = 0.0f;
+    comm->hier2d.perGpuIcnBw = 0.0f;
   }
   if (rank == 0) {
     INFO(NCCL_INIT, "Local Net device counts across ranks: min %d max %d", minLocalNetCount, maxLocalNetCount);
@@ -1747,6 +1791,9 @@ static ncclResult_t initTransportsRank(ncclComm_t comm, ncclComm_t parent, uint6
     NCCLCHECKGOTO(ncclConnTypeCollect(comm, &comm->graphs[NCCL_ALGO_RING]), res, fail);
     NCCLCHECKGOTO(ncclConnTypeCollect(comm, &comm->graphs[NCCL_ALGO_TREE]), res, fail);
   }
+  if (comm->hier2d.enabled) {
+    NCCLCHECKGOTO(pcclPrepareHier2D(comm), res, fail);
+  }
 
   if (fcGraph->nChannels > 0) {
     for (int c=0; c<comm->fcnChannels; c++) {
@@ -1768,6 +1815,11 @@ static ncclResult_t initTransportsRank(ncclComm_t comm, ncclComm_t parent, uint6
     // Connect fc graphs
     if (fcGraph->nChannels > 0) {
       NCCLCHECKGOTO(ncclTransportFcConnect(comm), res, fail);
+    }
+
+    // Connect Hier2D graphs (reuses matching Ring connIndex=0 intra-node edges)
+    if (comm->hier2d.enabled) {
+      NCCLCHECKGOTO(pcclTransportHier2DConnect(comm), res, fail);
     }
 
   }

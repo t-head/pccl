@@ -57,6 +57,8 @@ const char* ncclAlgoToString(int algo) {
   case NCCL_ALGO_RING: return "RING";
   case NCCL_ALGO_COLLNET: return "COLLNET"; // Reserved ID; execution is unsupported.
   case NCCL_ALGO_FC: return "FC";
+  case NCCL_ALGO_PAT: return "PAT";
+  case NCCL_ALGO_HIER2D: return "HIER2D";
   default: return "Unknown";
   }
 }
