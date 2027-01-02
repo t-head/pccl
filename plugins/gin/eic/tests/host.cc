@@ -35,11 +35,10 @@ extern "C" hggcError_t hggcGetDevice(int* id) {
   *id = 0;
   return validDevice ? hggcSuccess : hggcErrorInvalidDevice;
 }
-extern "C" HGresult hgDeviceGetAttribute(int* value, HGdevice_attribute attr, HGdevice device) {
-  assert(device == 0 && attr == HG_DEVICE_ATTRIBUTE_DMA_BUF_SUPPORTED);
+bool ncclHggcDmaBufSupported(int device) {
+  assert(device == 0);
   ++dmaQueries;
-  *value = gpuDmaBuf;
-  return HGGC_SUCCESS;
+  return gpuDmaBuf;
 }
 int64_t ncclParamDmaBufEnable() { return dmaBufEnabled; }
 static hggcError_t mockMalloc(void** p, size_t bytes) {
@@ -146,7 +145,9 @@ static void testCapabilities() {
         gpuDmaBuf = supported;
         // Exercise the real shared preflight as the positive control for the
         // DMA-BUF-only case. EIC must still require peer memory in that case.
+        dmaQueries = 0;
         assert(ncclGinIbGdrGpuSupport(pm) == (pm || (enabled && supported) ? ncclSuccess : ncclInvalidUsage));
+        assert(dmaQueries == unsigned(enabled));
         dmaQueries = 0;
         connectCalls = 0;
         void* out = &doorbell;

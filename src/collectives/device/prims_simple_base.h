@@ -16,12 +16,17 @@ template <typename T, int NRECV, int NSEND, class FUNC, int UNROLL, int SLICESPE
 class PrimitivesSimpleBase {
  public:
   struct ncclConnInfo* conn = NULL;
-  int* connOffsFifoPtr = NULL;
+  struct ncclConnFifo* connFifo = NULL;
   volatile uint64_t* connTailPtr = NULL;
   uint64_t connTailCache; // Cache last seen value
   int index; // Peer index I'm responsible for
   ssize_t peer = -1;
   int role = 0;
+  // NET setup never shares connection 0. Keep the index check explicit so
+  // collectives using that fixed connection can drop the offset path.
+  bool useFifoOffset = false;
+  // A FIFO send publishes size metadata even for an empty slice.
+  bool fenceOnEmpty = false;
   uint64_t step;
   const T** srcs;
   T* buff;
@@ -46,7 +51,6 @@ class PrimitivesSimpleBase {
   const int stepSize;
   int nrecv = 0;
   int nsend = 0;
-  volatile int* connSizesFifoPtr = NULL;
   volatile uint64_t* connHeadPtr = NULL;
   uint64_t connHeadCache; // Cache last seen value
   const uint64_t ncclSteps;
@@ -88,11 +92,13 @@ class PrimitivesSimpleBase {
       connHeadCache = volatileLoadU64(connHeadPtr);
       if (checkAbort(comm, spins, abort, hangSpins)) break;
     }
-    if (connSizesFifoPtr) {
-      connSizesFifoPtr[step%ncclSteps] = nbytes;
+    if (connFifo) {
+      volatile struct ncclConnFifo* fifo = connFifo;
+      fifo[step%ncclSteps].size = nbytes;
     }
 
-    if (connOffsFifoPtr) dsts[DST+index] = buff + loadInt(connOffsFifoPtr + (step%NCCL_STEPS))/sizeof(T);
+    if (useFifoOffset)
+      dsts[DST+index] = buff + loadInt(&connFifo[step%NCCL_STEPS].offset)/sizeof(T);
     else dsts[DST+index] = directPtr<DIRECTSEND>(directOffset);
     step += SLICESTEPS;
   }
@@ -104,7 +110,8 @@ class PrimitivesSimpleBase {
       connTailCache = volatileLoadU64(connTailPtr);
       if (checkAbort(comm, spins, abort, hangSpins)) break;
     }
-    if (connOffsFifoPtr) srcs[SRC+index] = buff + loadInt(connOffsFifoPtr + (step%NCCL_STEPS))/sizeof(T);
+    if (useFifoOffset)
+      srcs[SRC+index] = buff + loadInt(&connFifo[step%NCCL_STEPS].offset)/sizeof(T);
     else srcs[SRC+index] = directPtr<DIRECTRECV>(directOffset);
     step += SLICESTEPS;
   }
@@ -121,7 +128,7 @@ class PrimitivesSimpleBase {
 
   template<int SEND>
   __device__ __forceinline__ void memoryFence(int size) {
-    if (SEND && (role & ROLE_POST_SEND) && size > 0 && index == 0) {
+    if (SEND && (((role & ROLE_POST_SEND) && size > 0 && index == 0) || fenceOnEmpty)) {
       __ppu_threadfence_system_uncache();
     }
   }
@@ -292,7 +299,8 @@ class PrimitivesSimpleBase {
       }
       connTailPtr = conn->tail;
       connTailCache = volatileLoadU64(connTailPtr);
-      connOffsFifoPtr = conn->offsFifo;
+      connFifo = conn->connFifo;
+      useFifoOffset = connIndex != 0 && connFifo != nullptr && conn->shared;
     }
   }
 
@@ -304,6 +312,7 @@ class PrimitivesSimpleBase {
     step = ROUNDUP(step, SLICESPERCHUNK*SLICESTEPS);
     if (role & ROLE_POST_SEND) {
       connTailPtr = conn->tail;
+      fenceOnEmpty = conn->connFifo != nullptr;
     }
     if (role & ROLE_WAIT_SEND) {
       buff = (T*)conn->buffs[NCCL_PROTO_SIMPLE];
@@ -320,8 +329,8 @@ class PrimitivesSimpleBase {
       }
       connHeadPtr = conn->head;
       connHeadCache = volatileLoadU64(connHeadPtr);
-      connSizesFifoPtr = conn->sizesFifo;
-      connOffsFifoPtr = conn->offsFifo;
+      connFifo = conn->connFifo;
+      useFifoOffset = connIndex != 0 && connFifo != nullptr && conn->shared;
     }
   }
 

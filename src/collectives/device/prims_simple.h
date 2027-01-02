@@ -73,7 +73,7 @@ class Primitives<T, FUNC, ProtoSimple<UNROLL, SLICESPERCHUNK, SLICESTEPS>, NRECV
         peer->conn = conn;
         peer->step = conn->step;
         peer->buff = conn->buffs[NCCL_PROTO_SIMPLE];
-        peer->sizesFifo = conn->sizesFifo;
+        peer->connFifo = conn->connFifo;
         peer->headPtr = conn->head;
         peer->stepCache = patConnStepLoadVolatile(conn->head);
         peer->tailPtr = conn->tail;
@@ -153,8 +153,9 @@ class Primitives<T, FUNC, ProtoSimple<UNROLL, SLICESPERCHUNK, SLICESTEPS>, NRECV
 
     // Store conn step here inside the two barriers to make sure next reload will see the update.
     if (postSend && (flags & ROLE_POST_SEND)) {
-      if (peer->sizesFifo) {
-        reinterpret_cast<volatile int*>(peer->sizesFifo)[step % NCCL_STEPS] = (ps->sendOffset + nelem) * sizeof(T);
+      if (peer->connFifo) {
+        volatile struct ncclConnFifo* connFifo = peer->connFifo;
+        connFifo[step % NCCL_STEPS].size = (ps->sendOffset + nelem) * sizeof(T);
       }
       peer->step = step += StepPerSlice;
       patConnStepStoreVolatile(reinterpret_cast<volatile uint64_t*>(&peer->conn->step), step);
@@ -250,9 +251,9 @@ class Primitives<T, FUNC, ProtoSimple<UNROLL, SLICESPERCHUNK, SLICESTEPS>, NRECV
 
     // Store conn step here inside the two barriers to make sure next reload will see the update.
     if (postSend && (flags & ROLE_POST_SEND)) {
-      if (peer->sizesFifo) {
-        reinterpret_cast<volatile int*>(peer->sizesFifo)[step % NCCL_STEPS] =
-            (ps->sendOffset + nelem) * sizeof(T);
+      if (peer->connFifo) {
+        volatile struct ncclConnFifo* connFifo = peer->connFifo;
+        connFifo[step % NCCL_STEPS].size = (ps->sendOffset + nelem) * sizeof(T);
       }
       peer->step = step += StepPerSlice;
       patConnStepStoreVolatile(reinterpret_cast<volatile uint64_t*>(&peer->conn->step), step);
