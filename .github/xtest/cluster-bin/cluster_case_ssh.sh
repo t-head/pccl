@@ -1,5 +1,5 @@
 #!/bin/bash
-# Place remotely launched commands into the current execution group's cgroup.
+# Enroll remotely launched commands using the same admission lock as recovery.
 set -euo pipefail
 INVOKED_AS=$1
 shift
@@ -41,8 +41,10 @@ if [[ $INVOKED_AS == */cluster-exec ]]; then
 else
     command="$*"
 fi
-cgroup="/sys/fs/cgroup/pccl-recovery-$PCCL_CASE_ID"
-remote="mkdir -p '$cgroup' && printf '%s\\n' \"\$\$\" > '$cgroup/cgroup.procs' || exit; $command"
+helper=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)/remote_recovery.py
+helper=${helper//\'/\'\\\'\'}
+command=${command//\'/\'\\\'\'}
+remote="exec python3 '$helper' --case-id '$PCCL_CASE_ID' '--launch=$command'"
 if (( ${#options[@]} > 0 )); then
     exec "$REAL_SSH" "${options[@]}" "$host" "$remote"
 else

@@ -118,12 +118,41 @@ defaults so their transport options match the internal suite commands.
 - `validation_summary`: command success plus a successful validation summary.
 - `performance`: the above plus a valid performance table and `metrics.csv`.
   There is no baseline, bandwidth, latency or sample-stability gate.
-- A single-node failure does not prevent later Cases from running.
-- Multi-node commands run only on the master. After a multi-node Case does not
-  pass, the runner cleans its per-execution-group cgroup on every worker. It
-  continues only when the Case was not cancelled and every worker confirms
-  cleanup. If cleanup cannot be confirmed or the Case was cancelled, all
-  remaining Cases are marked `NOT_RUN`.
+- Daily grouping caps single-node 810E `postsil_daily` AllToAll Cases at **180 seconds**.
+  Only generated group CSVs containing a capped Case have a trailing
+  `timeout_cap_seconds` column. A blank or absent cap inherits the Suite timeout;
+  a cap can shorten but never extend it. This is the outer process deadline,
+  independent of `run_test.py`'s inner timer. It does not change the benchmark
+  command, PR sanity bundles, Pod grouping or daily/weekly queue budgets.
+- Single-node execution requires a delegated Linux cgroup v2 under the
+  runner's own cgroup; validation/preparation does not. Each Case shell joins
+  a new child cgroup before running the original command. No CPU, memory or
+  device limit is set. Descendants inherit membership, including those that
+  change process group or start a new POSIX session.
+- Before another Case starts, the executor checks the kernel's `populated`
+  flag, signals remaining members using pidfds when necessary, and removes
+  the empty cgroup. It does not infer emptiness from a process list or require
+  `cgroup.kill`. A command that exits successfully but leaves a live worker
+  to kill is `FAILED`; after confirmed cleanup the next Case can still run.
+  An unavailable cgroup or unconfirmed cleanup stops the group (`NOT_RUN`).
+  The result retains cleanup errors as well as any launcher-stop/reap errors.
+- Cancellation during Case-result or final-summary publication is reflected in
+  the persisted Case, the summary and the run outcome, even for the last Case.
+- Multi-node commands run only on the master. Before launching, the executor
+  requires one distinct hostfile worker per requested node and snapshots the
+  same allocation for launch and recovery. Each Case has a unique ID.
+  On each worker, checking admission and enrolling a process in its Case
+  cgroup share a lock with sealing admission. On every Case outcome, the
+  runner seals admission on all workers, then drains the cgroups before
+  publishing the Case result. The seal outlives cgroup removal and remains
+  until the worker exits, so an old SSH request cannot recreate the cgroup.
+  If the kernel lacks `cgroup.kill`, the runner uses pidfds for confirmed
+  members and resamples until the cgroup is empty or the cleanup deadline
+  expires. Per-PID errors do not skip other members and prevent reporting
+  success. Execution continues only when the Case was not cancelled, the
+  local launcher has exited, and all workers confirm sealing and removal
+  of their empty cgroups. A publication error fails the run and cannot
+  bypass cleanup or permit another Case to start.
 
 `raw.log` is the unmodified diagnostic stream used for checks. Results and raw
 logs remain in the private results area and are uploaded with the run's result
@@ -133,7 +162,7 @@ diagnostics beside the raw log: `dmesg.log` for one node and
 the Case result. Raw logs and host-wide kernel logs are included in the run's
 public artifacts and retained on NAS. This executor intentionally has no generic public-log
 redactor. Infrastructure remains responsible for
-node allocation and MPI/RDMA setup; the executor owns per-execution-group
+node allocation and MPI/RDMA setup; the executor owns per-Case
 cgroup recovery on every worker.
 
 ## Artifact-backed build distribution
