@@ -7,6 +7,7 @@
  *************************************************************************/
 
 #include "group.h"
+#include "argcheck.h"
 #include "debug.h"
 #include "enqueue.h"
 #include "transport.h"
@@ -16,6 +17,7 @@
 #include <assert.h>
 #include "hgtx.h"
 #include "dev_runtime.h"
+#include <utility>
 
 thread_local int ncclGroupDepth = 0; // depth of ncclGroupStart nesting
 thread_local ncclResult_t ncclGroupError = ncclSuccess;
@@ -204,6 +206,54 @@ fail:
   goto exit;
 }
 
+struct ncclGroupDebugJob {
+  struct ncclAsyncJob base;
+  ncclComm_t comm;
+  ncclResult_t checkResult;
+};
+
+// Only native Send/Recv can be needed by a peer before it enters the check.
+// Keep connections from lowered collectives pending until registration agrees.
+static ncclResult_t preconnectNativeP2p(struct ncclAsyncJob* job_) {
+  auto* job = (struct ncclPreconnectJob*)job_;
+  ncclComm_t comm = job->comm;
+  auto* pending = reinterpret_cast<uint64_t*>(job + 1);
+  auto native = [](ncclTaskP2p* task) {
+    for (; task; task = task->next)
+      if (task->func == task->collAPI) return true;
+    return false;
+  };
+  bool connect = false;
+  for (int r = 0; r < comm->nRanks; r++) {
+    auto& peer = comm->planner.peers[r];
+    if (!native(ncclIntruQueueHead(&peer.sendQueue))) std::swap(comm->connectSend[r], pending[2*r]);
+    if (!native(ncclIntruQueueHead(&peer.recvQueue))) std::swap(comm->connectRecv[r], pending[2*r+1]);
+    connect |= comm->connectSend[r] || comm->connectRecv[r];
+  }
+  if (connect) NCCLCHECK(ncclP2pPreconnectFunc(job_));
+  for (int r = 0; r < comm->nRanks; r++) {
+    comm->connectSend[r] = pending[2*r];
+    comm->connectRecv[r] = pending[2*r+1];
+  }
+  return ncclSuccess;
+}
+
+ncclResult_t ncclCommGroupArgsGlobalCheck(struct ncclAsyncJob* job_) {
+  struct ncclGroupDebugJob* job = (struct ncclGroupDebugJob*)job_;
+  ncclComm_t comm = job->comm;
+  while (auto* argsInfo = ncclIntruQueueTryDequeue(&comm->argsInfoQueue)) {
+    ncclResult_t ret = ncclArgsGlobalCheck(argsInfo);
+    free(argsInfo);
+    // PCCL's asyncJobLaunch maps worker errors to ncclInternalError and aborts peers.
+    if (ret == ncclInvalidArgument) {
+      job->checkResult = ret;
+      break;
+    }
+    NCCLCHECK(ret);
+  }
+  return ncclSuccess;
+}
+
 struct ncclGroupSymmetricJob {
   struct ncclAsyncJob base;
   ncclComm_t comm;
@@ -353,6 +403,24 @@ static inline void groupLocalResetJobState() {
   return;
 }
 
+// Failed and simulated groups leave tasks that were never handed to a plan.
+static void releaseQueuedTasks(ncclComm_t comm) {
+  auto& planner = comm->planner;
+  auto release = [](auto* queue, ncclMemoryPool* pool) {
+    while (auto* task = ncclIntruQueueTryDequeue(queue)) ncclMemoryPoolFree(pool, task);
+  };
+  while (auto* argsInfo = ncclIntruQueueTryDequeue(&comm->argsInfoQueue)) free(argsInfo);
+  release(&planner.collTaskQueue, &comm->memPool_ncclTaskColl);
+  release(&planner.collCeTaskQueue, &comm->memPool_ncclTaskColl);
+  release(&planner.collSymTaskQueue, &comm->memPool_ncclTaskColl);
+  comm->preconnectNext = reinterpret_cast<ncclComm_t>(0x1);
+  for (int r = 0; r < comm->nRanks; ++r) {
+    release(&planner.peers[r].sendQueue, &comm->memPool_ncclTaskP2p);
+    release(&planner.peers[r].recvQueue, &comm->memPool_ncclTaskP2p);
+    comm->connectSend[r] = comm->connectRecv[r] = 0;
+  }
+}
+
 static void groupCleanup(ncclComm_t* groupCommHeadPtr, struct ncclIntruQueue<struct ncclAsyncJob, &ncclAsyncJob::next>* asyncJobsPtr, ncclResult_t error) {
   ncclComm_t comm;
   for (int type = 0; type < ncclGroupTaskTypeNum; ++type) {
@@ -365,7 +433,7 @@ static void groupCleanup(ncclComm_t* groupCommHeadPtr, struct ncclIntruQueue<str
       // the flags that let `taskAppend()` skip over checking if preconnect
       // is needed.
       if (type == ncclGroupTaskTypeCollective) {
-        comm->preconnectNext = reinterpret_cast<ncclComm_t>(0x1);
+        releaseQueuedTasks(comm);
         // Reclaim abandoned kernel plan memory. Note ncclWork structs were already
         // reclaimed by a `ncclMemoryStackPop(&comm->memScoped)` during `ncclGroupCommLeave()`.
         // Submitted plans already have a reclaimer. An unlaunched plan may
@@ -574,7 +642,7 @@ static void completeGroup(ncclComm_t comm) {
 }
 
 static ncclResult_t groupLaunch(struct ncclAsyncJob *job_, ncclSimInfo_t* simInfo = NULL) {
-  int savedDev;
+  int savedDev = -1;
   ncclResult_t ret = ncclSuccess;
   struct ncclGroupJob *gjob = (struct ncclGroupJob*) job_;
   ncclComm_t *groupCommHeadMain = gjob->groupCommHead;
@@ -587,6 +655,10 @@ static ncclResult_t groupLaunch(struct ncclAsyncJob *job_, ncclSimInfo_t* simInf
   if (!simInfo && groupCommPreconnectHeadMain != nullptr) {
     ncclComm_t comm = groupCommPreconnectHeadMain;
     do {
+      if (!ncclIntruQueueEmpty(&comm->argsInfoQueue)) {
+        comm = comm->preconnectNext;
+        continue;
+      }
       struct ncclPreconnectJob* job;
       NCCLCHECKGOTO(ncclCalloc(&job, 1), ret, fail);
       job->base.func = ncclP2pPreconnectFunc;
@@ -648,12 +720,72 @@ static ncclResult_t groupLaunch(struct ncclAsyncJob *job_, ncclSimInfo_t* simInf
   if (groupCommHeadMain[ncclGroupTaskTypeCollective] != nullptr) {
     ncclComm_t cliqueHead = groupCommHeadMain[ncclGroupTaskTypeCollective];
     ncclComm_t comm = NULL;
+    struct ncclIntruQueue<struct ncclAsyncJob, &ncclAsyncJob::next> deferredP2p;
+    struct ncclIntruQueue<struct ncclAsyncJob, &ncclAsyncJob::next> asyncDebugJobs;
+    ncclIntruQueueConstruct(&deferredP2p);
+    ncclIntruQueueConstruct(&asyncDebugJobs);
+
+    // P2P and collective setup share connection masks. Finish the checks and
+    // P2P setup before algorithm selection can consume those masks.
+    do {
+      comm = cliqueHead;
+      do {
+        if (!simInfo && !ncclIntruQueueEmpty(&comm->argsInfoQueue)) {
+          auto* job = ncclMemoryStackAlloc<ncclGroupDebugJob>(&comm->memScoped);
+          job->base.func = ncclCommGroupArgsGlobalCheck;
+          job->base.state = ncclGroupJobRunning;
+          job->base.abortFlag = comm->abortFlag;
+          job->base.abortFlagDev = comm->abortFlagDev;
+          job->comm = comm;
+          ncclIntruQueueEnqueue(&asyncDebugJobs, &job->base);
+          if (comm->preconnectNext != reinterpret_cast<ncclComm_t>(0x1)) {
+            // Allocate before starting workers. The check uses the bootstrap ring
+            // while native P2P exchanges handles over separate peer sockets.
+            auto* p2p = ncclMemoryStackAllocInlineArray<ncclPreconnectJob, uint64_t>(&comm->memScoped, 2 * comm->nRanks);
+            p2p->base.func = preconnectNativeP2p;
+            p2p->base.state = ncclGroupJobRunning;
+            p2p->base.abortFlag = comm->abortFlag;
+            p2p->base.abortFlagDev = comm->abortFlagDev;
+            p2p->comm = comm;
+            ncclIntruQueueEnqueue(&asyncDebugJobs, &p2p->base);
+            comm->preconnectNext = reinterpret_cast<ncclComm_t>(0x1);
+          }
+        }
+        comm = comm->groupNext[ncclGroupTaskTypeCollective];
+      } while (comm != nullptr && comm->intraComm0 == cliqueHead->intraComm0);
+      NCCLCHECKGOTO(asyncJobLaunch(&asyncDebugJobs, groupAbortFlag), ret, fail);
+      while (auto* job = ncclIntruQueueTryDequeue(&asyncDebugJobs)) {
+        if (job->func == ncclCommGroupArgsGlobalCheck) {
+          NCCLCHECKGOTO(((ncclGroupDebugJob*)job)->checkResult, ret, fail);
+        } else {
+          auto* p2p = (ncclPreconnectJob*)job;
+          for (int r = 0; r < p2p->comm->nRanks; ++r) {
+            if (p2p->comm->connectSend[r] || p2p->comm->connectRecv[r]) {
+              job->func = ncclP2pPreconnectFunc;
+              job->state = ncclGroupJobRunning;
+              ncclIntruQueueEnqueue(&deferredP2p, job);
+              break;
+            }
+          }
+        }
+      }
+      cliqueHead = comm;
+    } while (cliqueHead != nullptr);
     struct ncclIntruQueue<struct ncclAsyncJob, &ncclAsyncJob::next> asyncCollJobs;
     ncclIntruQueueConstruct(&asyncCollJobs);
+    cliqueHead = groupCommHeadMain[ncclGroupTaskTypeCollective];
     do {
       // We need to preconnect connections for collectives clique by clique to avoid
       // race condition for split shared comms which can connect the same connections
       // at the same time.
+      while (auto* job = ncclIntruQueueHead(&deferredP2p)) {
+        if (((ncclPreconnectJob*)job)->comm->intraComm0 != cliqueHead->intraComm0) break;
+        ncclIntruQueueEnqueue(&asyncCollJobs, ncclIntruQueueDequeue(&deferredP2p));
+      }
+      if (!ncclIntruQueueEmpty(&asyncCollJobs)) {
+        NCCLCHECKGOTO(asyncJobLaunch(&asyncCollJobs, groupAbortFlag), ret, fail);
+        ncclIntruQueueConstruct(&asyncCollJobs);
+      }
       comm = cliqueHead;
       do {
         NCCLCHECKGOTO(ncclPrepareTasksAndCollPreconnect(comm, simInfo, &asyncCollJobs), ret, fail);
@@ -672,10 +804,10 @@ static ncclResult_t groupLaunch(struct ncclAsyncJob *job_, ncclSimInfo_t* simInf
     comm = groupCommHeadMain[ncclGroupTaskTypeCollective];
     do {
       HGGCCHECKGOTO(hggcSetDevice(comm->hggcDev), ret, fail);
-      NCCLCHECKGOTO(ncclTasksRegAndEnqueue(comm), ret, fail);
+      if (simInfo) releaseQueuedTasks(comm);
+      else NCCLCHECKGOTO(ncclTasksRegAndEnqueue(comm), ret, fail);
       comm = comm->groupNext[ncclGroupTaskTypeCollective];
     } while (comm);
-
   }
 
   if ((!simInfo) && groupCommHeadMain[ncclGroupTaskTypeCollective] != nullptr) {
@@ -710,6 +842,7 @@ static ncclResult_t groupLaunch(struct ncclAsyncJob *job_, ncclSimInfo_t* simInf
 exit:
   return ret;
 fail:
+  if (savedDev >= 0) (void)hggcSetDevice(savedDev);
   groupCleanup(gjob->groupCommHead, &gjob->asyncJobs, ret);
   goto exit;
 }

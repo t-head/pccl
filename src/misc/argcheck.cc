@@ -10,6 +10,7 @@
 #include "comm.h"
 #include "bootstrap.h"
 #include "dev_runtime.h"
+#include "group.h"
 
 ncclResult_t CommCheck(ncclComm_t comm, const char* opname, const char* ptrname) {
   NCCLCHECK(PtrCheck(comm, opname, ptrname));
@@ -41,6 +42,7 @@ ncclResult_t PtrCheck(const void* ptr, const char* opname, const char* ptrname) 
 static ncclResult_t registrationCheck(struct ncclInfo* info) {
   struct symBufInfo {
     bool isSymRegistered;
+    bool isCeGather;
     uintptr_t bigOffset;
     uintptr_t userOffset;
   };
@@ -80,6 +82,16 @@ static ncclResult_t registrationCheck(struct ncclInfo* info) {
     INFO(NCCL_COLL, "SymCheck: coll %s size %ld rank %d bigOffset %lx userOffset %lx info->recvbuff %p recvWin->userPtr %p", info->opName, size, comm->rank, bufInfo[myInfoIdx + 1].bigOffset, bufInfo[myInfoIdx + 1].userOffset, info->recvbuff, recvWin->userPtr);
   }
 
+  // CE Gather derives the root destination from each sender's receive window.
+  if (info->coll == ncclFuncGather && info->count > 0) {
+    for (auto* task = ncclIntruQueueHead(&comm->planner.collCeTaskQueue); task; task = task->next) {
+      if (task->func == info->coll && task->sendbuff == info->sendbuff && task->recvbuff == info->recvbuff &&
+          task->count == info->count && task->datatype == info->datatype && task->root == info->root) {
+        bufInfo[myInfoIdx + 1].isCeGather = true;
+        break;
+      }
+    }
+  }
   NCCLCHECKGOTO(bootstrapAllGather(comm->bootstrap, bufInfo, sizeof(struct symBufInfo) * 2), ret, fail);
 
   cmpBufInfo[0] = bufInfo[0];
@@ -92,6 +104,11 @@ static ncclResult_t registrationCheck(struct ncclInfo* info) {
       goto fail;
     }
 
+    if (cmpBufInfo[1].isCeGather != bufInfo[infoIdx + 1].isCeGather) {
+      if (comm->rank == 0) WARN("Coll %s size %ld CE path mismatch on rank %d: useCE %d mismatch with rank 0 useCE %d", info->opName, size, r, bufInfo[infoIdx + 1].isCeGather, cmpBufInfo[1].isCeGather);
+      ret = ncclInvalidArgument;
+      goto fail;
+    }
     if (cmpBufInfo[0].bigOffset != bufInfo[infoIdx].bigOffset) { sendWinMismatch = true; sendWinMismatchRank = r; }
     if (cmpBufInfo[1].bigOffset != bufInfo[infoIdx + 1].bigOffset) { recvWinMismatch = true; recvWinMismatchRank = r; }
     if (cmpBufInfo[0].userOffset != bufInfo[infoIdx].userOffset) { sendUserMismatch = true; sendUserMismatchRank = r; }
@@ -114,7 +131,7 @@ static ncclResult_t registrationCheck(struct ncclInfo* info) {
   }
 
   if (info->coll == ncclFuncAllGather || info->coll == ncclFuncAllReduce || info->coll == ncclFuncAlltoAll ||
-      info->coll == ncclFuncScatter || info->coll == ncclFuncBroadcast) {
+      info->coll == ncclFuncScatter || info->coll == ncclFuncBroadcast || cmpBufInfo[1].isCeGather) {
     if (cmpBufInfo[1].isSymRegistered) {
       if (recvWinMismatch) {
         if (comm->rank == 0) WARN("Coll %s size %ld symmetric registration check failed on rank %d: recv buffer window (0x%lx) mismatch with rank 0 (0x%lx)", info->opName, size, recvWinMismatchRank, bufInfo[recvWinMismatchRank * 2 + 1].bigOffset, cmpBufInfo[1].bigOffset);
@@ -134,6 +151,10 @@ exit:
   return ret;
 fail:
   goto exit;
+}
+
+ncclResult_t ncclArgsGlobalCheck(struct ncclArgsInfo* argsInfo) {
+  return registrationCheck(&argsInfo->info);
 }
 
 ncclResult_t ArgsCheck(struct ncclInfo* info) {
@@ -169,9 +190,9 @@ ncclResult_t ArgsCheck(struct ncclInfo* info) {
     return ncclInvalidArgument;
   }
 
-  if (info->comm->checkPointers) {
+  if (info->comm->checkMode != ncclCheckModeDefault) {
     if (info->coll == ncclFuncSend || info->coll == ncclFuncRecv) {
-      NCCLCHECK(HggcPtrCheck(info->recvbuff, info->comm, "buff", info->opName));
+      if (info->count > 0) NCCLCHECK(HggcPtrCheck(info->recvbuff, info->comm, "buff", info->opName));
     } else if (info->coll == ncclFuncPutSignal || info->coll == ncclFuncSignal || info->coll == ncclFuncWaitSignal) {
       // One-sided RMA ops name the remote destination through peerWin.
       INFO(NCCL_COLL, "%s : skipping sendbuff/recvbuff pointer check (one-sided RMA uses peerWin)", info->opName);
@@ -183,7 +204,15 @@ ncclResult_t ArgsCheck(struct ncclInfo* info) {
       if (info->coll != ncclFuncReduce || info->comm->rank == info->root) {
         NCCLCHECK(HggcPtrCheck(info->recvbuff, info->comm, "recvbuff", info->opName));
       }
-      NCCLCHECK(registrationCheck(info));
+      if (info->comm->checkMode == ncclCheckModeDebugGlobal && info->comm->nRanks > 1) {
+        // taskAppend can fail before joining the group. Give cleanup ownership now.
+        ncclGroupCommJoin(info->comm, ncclGroupTaskTypeCollective);
+        struct ncclArgsInfo* argsInfo;
+        NCCLCHECK(ncclCalloc(&argsInfo, 1));
+        argsInfo->info = *info;
+        argsInfo->next = NULL;
+        ncclIntruQueueEnqueue(&info->comm->argsInfoQueue, argsInfo);
+      }
     }
   }
   return ncclSuccess;

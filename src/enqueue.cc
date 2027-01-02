@@ -2726,12 +2726,13 @@ ncclResult_t ncclEnqueueCheck(struct ncclInfo* info) {
   NCCLCHECK(PtrCheck(info->comm, info->opName, "comm"));
   // Check whether communicator is ready to communicate
   NCCLCHECKGOTO(ncclCommEnsureReady(info->comm), ret, fail);
-  if (info->comm->checkPointers) {
+  if (info->comm->checkMode != ncclCheckModeDefault) {
     HGGCCHECKGOTO(hggcGetDevice(&savedDev), ret, fail);
     HGGCCHECKGOTO(hggcSetDevice(info->comm->hggcDev), ret, fail);
   }
   // assign info init elems.
   info->nChannels = 0;
+  // In global mode ArgsCheck queues the arguments for group launch.
   NCCLCHECKGOTO(ArgsCheck(info), ret, fail);
 
   if (pcclCeUsesOkiRings(info->comm)) {
@@ -2852,7 +2853,7 @@ ncclResult_t ncclPrepareTasks(ncclComm_t comm, bool* algoNeedConnect, bool* need
     }
     if (!task->isExtKernel) {
       NCCLCHECK(tuneCollTask(comm, task, simInfo));
-      if (comm->runtimeConn && comm->initAlgoChannels[task->algorithm] == false) {
+      if (!simInfo && comm->runtimeConn && comm->initAlgoChannels[task->algorithm] == false) {
         comm->initAlgoChannels[task->algorithm] = true;
         algoNeedConnect[task->algorithm] = true;
         *needConnect = true;
@@ -2882,7 +2883,7 @@ ncclResult_t ncclPrepareTasks(ncclComm_t comm, bool* algoNeedConnect, bool* need
 
   task = ncclIntruQueueHead(&planner->collTaskQueue);
   while(task) {
-    if (comm->runtimeConn && comm->initAlgoChannels[task->algorithm] == false) {
+    if (!simInfo && comm->runtimeConn && comm->initAlgoChannels[task->algorithm] == false) {
       comm->initAlgoChannels[task->algorithm] = true;
       algoNeedConnect[task->algorithm] = true;
       *needConnect = true;

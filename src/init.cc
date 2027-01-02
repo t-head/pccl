@@ -691,8 +691,6 @@ static ncclResult_t commAlloc(ncclComm_t comm, ncclComm_t parentComm, int ndev, 
   comm->icnRmtType = ppuInfo->icnRmtType;
   VERBOSE(NCCL_INIT,"comm %p rank %d nranks %d hggcDev %d busId %x compCap %d ppuType %s icnRmtType %s", comm, rank, ndev, comm->hggcDev, comm->busId, comm->compCap, ppuTypeStr[comm->ppuType], icnRmtTypeStr[comm->icnRmtType]);
 
-  comm->checkPointers = ncclParamCheckPointers() == 1 ? true : false;
-
   comm->hostDevComm.comm.abortFlag = comm->abortFlagDev;
 
   *comm->abortFlag = 0;
@@ -2233,6 +2231,7 @@ static ncclResult_t envConfigOverride(ncclComm_t comm) {
   int graphMixingSupportEnv;
   int maxP2pPeersEnv;
   int numRmaCtxEnv;
+  const char* checkModeEnv;
 
   /* override configuration from env variable. */
   blockingEnv = ncclParamCommBlocking();
@@ -2319,6 +2318,23 @@ static ncclResult_t envConfigOverride(ncclComm_t comm) {
   if (comm->config.CTAPolicy < PCCL_CTA_POLICY_DEFAULT || comm->config.CTAPolicy > PCCL_CTA_POLICY_ZERO) {
     INFO(NCCL_ENV, "CTAPolicy %d is not a valid value, set it to %d", comm->config.CTAPolicy, PCCL_CTA_POLICY_DEFAULT);
     comm->config.CTAPolicy = PCCL_CTA_POLICY_DEFAULT;
+  }
+
+  // read non-config env settings
+  comm->checkMode = ncclCheckModeDefault;
+  if (ncclParamCheckPointers() == 1) {
+    // @deprecated: use PCCL_CHECK_MODE instead
+    comm->checkMode = ncclCheckModeDebugLocal;
+  }
+
+  checkModeEnv = ncclGetEnv("PCCL_CHECK_MODE");
+  if (checkModeEnv) {
+    INFO(NCCL_ENV, "PCCL_CHECK_MODE set by environment to %s", checkModeEnv);
+    if (strcasecmp(checkModeEnv, "DEBUG_GLOBAL") == 0) {
+      comm->checkMode = ncclCheckModeDebugGlobal;
+    } else if (strcasecmp(checkModeEnv, "DEBUG_LOCAL") == 0) {
+      comm->checkMode = ncclCheckModeDebugLocal;
+    }
   }
   return ret;
 }

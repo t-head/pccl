@@ -27,6 +27,7 @@
 #include "sym_kernels.h"
 #include "gin/gin_host.h"
 #include "rma/rma.h"
+#include "argcheck.h"
 
 #define CACHE_LINE_SIZE 128
 #define MEM_ALIGN 4096
@@ -416,6 +417,15 @@ struct KernelInfoMonitor {
   ncclDevKernelArgs4K kernelArgs;
 };
 
+// PCCL_CHECK_MODE=DEBUG_LOCAL/DEBUG_GLOBAL
+// ncclCheckModeDebugLocal : check the input args/pointers locally, it replaces ncclParamCheckPointers()
+// ncclCheckModeDebugGlobal : check the input args globally such as symmetric buffer check, etc.
+typedef enum ncclCheckMode {
+  ncclCheckModeDefault = 0,
+  ncclCheckModeDebugLocal = 1,
+  ncclCheckModeDebugGlobal = 2,
+} ncclCheckMode_t;
+
 struct pcclComm {
   struct ncclMemoryStack memPermanent;
   struct ncclMemoryStack memScoped;
@@ -479,7 +489,7 @@ struct pcclComm {
   int cliqueRank; // Our rank within the MNNVL clique
   int nvlDomainSize; // Number of ranks in the same NVL domain (same clusterUuid)
 
-  bool checkPointers;
+  ncclCheckMode_t checkMode;
 
   // Counter to make sure collectives match (needed for bcast/reduce
   // where syncs are not symmetric).
@@ -674,6 +684,9 @@ struct pcclComm {
   // RMA state
   struct ncclRmaState rmaState;
   struct ncclIntruQueue<struct ncclRmaCeInitTask, &ncclRmaCeInitTask::next> rmaCeInitTaskQueue;
+
+  // Debug check
+  struct ncclIntruQueue<struct ncclArgsInfo, &ncclArgsInfo::next> argsInfoQueue;
 
   bool symmetricSupport;
   bool hostRmaSupport;
