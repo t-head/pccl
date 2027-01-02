@@ -270,6 +270,12 @@ class RunWorkBatch {
           struct ncclDevWorkColl* workPrev = (struct ncclDevWorkColl*)(pShmem->workStorage + (w-1)*pShmem->workSize);
           if (work->nWarps != workPrev->nWarps) __syncthreads();
         }
+        if (PROTO == NCCL_PROTO_SIMPLE && work->netRegUsed) {
+          // Include writers from earlier work even when its thread count differs.
+          // Complete their device writes before a primitive publishes NET receive readiness.
+          __threadfence_system();
+          __syncthreads();
+        }
         int subtn = (work->nWarps * WARP_SIZE);
         if (tid < subtn) {
           RunWorkColl<FUNCTION, ALGO, PROTO, REDOP, T, UNROLL>().run(work);
@@ -277,6 +283,16 @@ class RunWorkBatch {
       }
     } else {
       ncclDevWorkP2p* work = (ncclDevWorkP2p*)pShmem->workStorage;
+      if (PROTO == NCCL_PROTO_SIMPLE) {
+        bool netRecv = false;
+        for (int w=0; w < pShmem->nWorks; w++) netRecv |= work[w].recvNetReg;
+        if (netRecv) {
+          // Batch boundaries can reassign writers to different P2P thread groups.
+          // Fence the whole block before any group publishes NET receive readiness.
+          __threadfence_system();
+          __syncthreads();
+        }
+      }
       RunWorkP2p<FUNCTION, ALGO, PROTO, REDOP, T, UNROLL>().run(work);
     }
   }

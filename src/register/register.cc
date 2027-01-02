@@ -16,14 +16,6 @@
 
 NCCL_PARAM(LocalRegister, "LOCAL_REGISTER", 1);
 
-ncclResult_t ncclRegLocalIsValid(struct ncclReg *reg, bool *isValid) {
-  if (reg && isValid) {
-    if (reg->localRefs) *isValid = true;
-    else *isValid = false;
-  }
-  return ncclSuccess;
-}
-
 ncclResult_t ncclRegister(ncclComm_t comm, void* data, size_t size, bool isGraph, void** handle) {
   NCCLCHECK(CommCheck(comm, "pcclCommRegister", "comm"));
   struct ncclRegCache* cache = &comm->regCache;
@@ -63,6 +55,28 @@ exit:
   return ncclSuccess;
 }
 
+static ncclResult_t regNetCleanup(ncclComm_t comm, struct ncclReg* reg) {
+  if (!(reg->state & NET_REG_COMPLETE)) return ncclSuccess;
+  while (reg->netHandleHead) {
+    struct ncclRegNetHandles* node = reg->netHandleHead;
+    // After proxy shutdown only the host-side bookkeeping remains.
+    if (comm && ncclNetDeregBuffer(comm, node->proxyConn, node->handle) != ncclSuccess) {
+      WARN("rank %d deregister NET buffer handle %p proxy rank %d failed",
+           comm->rank, node->handle, node->proxyConn->rank);
+    }
+    reg->netHandleHead = node->next;
+    NCCLCHECK(ncclFree(node));
+  }
+  reg->state &= ~NET_REG_COMPLETE;
+  return ncclSuccess;
+}
+
+ncclResult_t ncclRegNetCleanup(ncclComm_t comm) {
+  for (int i = 0; i < comm->regCache.population; i++)
+    NCCLCHECK(regNetCleanup(comm, comm->regCache.slots[i]));
+  return ncclSuccess;
+}
+
 static ncclResult_t regCleanup(ncclComm_t comm, struct ncclReg* reg) {
   if (reg->state & IPC_REG_COMPLETE) {
     for (int i = 0; i < NCCL_MAX_LOCAL_RANKS; ++i)
@@ -83,6 +97,7 @@ ncclResult_t ncclRegCleanup(ncclComm_t comm) {
   for (int i = 0; i < cache->population; i++) {
     struct ncclReg* reg = cache->slots[i];
     INFO(NCCL_DESTROY, "Cleanup buffer %p pages %lx", (void*)reg->addr, reg->pages);
+    NCCLCHECK(regNetCleanup(nullptr, reg));
     NCCLCHECK(regCleanup(comm, reg));
     NCCLCHECK(ncclFree(reg));
   }
@@ -121,6 +136,7 @@ static ncclResult_t commDeregister(ncclComm_t comm, bool isGraph, struct ncclReg
   if (isGraph) --reg->graphRefs;
   else --reg->localRefs;
   if (reg->localRefs || reg->graphRefs) return ncclSuccess;
+  NCCLCHECK(regNetCleanup(comm, reg));
   NCCLCHECK(regCleanup(comm, reg));
   NCCLCHECK(ncclFree(reg));
   memmove(cache->slots + slot, cache->slots + slot + 1, (cache->population - slot - 1) * sizeof(struct ncclReg*));

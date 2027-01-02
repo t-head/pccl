@@ -8,10 +8,15 @@
 
 #include "comm.h"
 #include "transport.h"
+#include "bootstrap.h"
 
 NCCL_PARAM(MultiSegmentRegister, "MULTI_SEGMENT_REGISTER", 1);
 
 ncclResult_t ncclTransportRingConnect(ncclComm_t comm) {
+  struct ringConnInfo {
+    bool useGdr;
+    bool useNetPXN;
+  } *ringInfo = nullptr;
   ncclResult_t ret = ncclSuccess;
   uint64_t devMemUsedStart = comm->devMemUsed;
   uint64_t pinnedMemUsedStart = comm->pinnedMemUsed;
@@ -19,18 +24,45 @@ ncclResult_t ncclTransportRingConnect(ncclComm_t comm) {
   uint64_t sharedPinnedMemUsedStart = comm->sharedRes->pinnedMemUsed;
 
   if (comm && comm->nRanks > 1) {
+    comm->useGdr = true;
+    comm->useNetPXN = false;
     for (int c = 0; c < comm->nChannels; c++) {
       struct ncclChannel* channel = comm->channels + c;
       NCCLCHECKGOTO(ncclTransportP2pConnect(comm, channel, 1, &channel->ring.prev, 1, &channel->ring.next, 0), ret, fail);
     }
     NCCLCHECKGOTO(ncclTransportP2pSetup(comm, &comm->graphs[NCCL_ALGO_RING], 0), ret, fail);
+    // Use the initial peer exchange so all ranks take the same branch even with different settings.
+    if (std::any_of(comm->peerInfo, comm->peerInfo + comm->nRanks,
+                    [](const ncclPeerInfo& peer) { return peer.regEnabled; })) {
+      // Inspect the connected edges, including connections shared with a parent communicator.
+      NCCLCHECKGOTO(ncclCalloc(&ringInfo, comm->nRanks), ret, fail);
+      ringConnInfo& local = ringInfo[comm->rank];
+      local.useGdr = true;
+      for (int c = 0; c < comm->nChannels; c++) {
+        struct ncclChannel* channel = comm->channels + c;
+        struct ncclConnector* recv = &channel->peers[channel->ring.prev]->recv[0];
+        struct ncclConnector* send = &channel->peers[channel->ring.next]->send[0];
+        if (recv->transportComm == &netTransport.recv)
+          local.useGdr &= (recv->conn.direct & NCCL_DIRECT_NIC) != 0;
+        if (send->transportComm == &netTransport.send) {
+          local.useGdr &= (send->conn.direct & NCCL_DIRECT_NIC) != 0;
+          local.useNetPXN |= send->proxyConn.tpRank != comm->topParentRanks[comm->rank];
+        }
+      }
+      NCCLCHECKGOTO(bootstrapAllGather(comm->bootstrap, ringInfo, sizeof(ringConnInfo)), ret, fail);
+      for (int r = 0; r < comm->nRanks; r++) {
+        comm->useGdr &= ringInfo[r].useGdr;
+        comm->useNetPXN |= ringInfo[r].useNetPXN;
+        if (!comm->useGdr && comm->useNetPXN) break;
+      }
+    }
   }
 
   VERBOSE(NCCL_ALLOC, "comm %p Ring totally used %ldB %ldB(sharedRes) device memory splitShare %d nranks %d rank %d", comm, comm->devMemUsed - devMemUsedStart, comm->sharedRes->devMemUsed - sharedDevMemUsedStart, comm->config.splitShare, comm->nRanks, comm->rank);
   VERBOSE(NCCL_ALLOC, "comm %p Ring totally used %ldB %ldB(sharedRes) pinned memory splitShare %d nranks %d rank %d", comm, comm->pinnedMemUsed - pinnedMemUsedStart, comm->sharedRes->pinnedMemUsed - sharedPinnedMemUsedStart, comm->config.splitShare, comm->nRanks, comm->rank);
   INFO(NCCL_INIT, "Connected all rings");
 exit:
-
+  NCCLCHECK(ncclFree(ringInfo));
   return ret;
 fail:
   goto exit;

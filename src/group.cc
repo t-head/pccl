@@ -368,16 +368,16 @@ static void groupCleanup(ncclComm_t* groupCommHeadPtr, struct ncclIntruQueue<str
         comm->preconnectNext = reinterpret_cast<ncclComm_t>(0x1);
         // Reclaim abandoned kernel plan memory. Note ncclWork structs were already
         // reclaimed by a `ncclMemoryStackPop(&comm->memScoped)` during `ncclGroupCommLeave()`.
+        for (auto& channel : comm->planner.wipPlan.channels)
+          ncclReclaimProxyOps(comm, &channel.proxyOpQueue);
         // Submitted plans already have a reclaimer. An unlaunched plan may
         // also belong to a graph or to a previously submitted host callback.
         while (comm->planner.unlaunchedPlansHead != nullptr) {
           struct ncclKernelPlan* plan = comm->planner.unlaunchedPlansHead;
           comm->planner.unlaunchedPlansHead = plan->next;
           if (!plan->persistent && !plan->isHostCbEnq) {
-            while (!ncclIntruQueueEmpty(&plan->proxyOpQueue)) {
-              struct ncclProxyOp* pxop = ncclIntruQueueDequeue(&plan->proxyOpQueue);
-              ncclMemoryPoolFree(&comm->memPool_ncclProxyOp, pxop);
-            }
+            ncclReclaimProxyOps(comm, &plan->proxyOpQueue);
+            ncclIntruQueueTransfer(&comm->planner.collCleanupQueue, &plan->cleanupQueue);
             while (!ncclIntruQueueEmpty(&plan->rmaTaskQueueCe)) {
               ncclMemoryPoolFree(&comm->memPool_ncclTaskRma, ncclIntruQueueDequeue(&plan->rmaTaskQueueCe));
             }
@@ -391,6 +391,10 @@ static void groupCleanup(ncclComm_t* groupCommHeadPtr, struct ncclIntruQueue<str
           }
         }
 
+        while (!ncclIntruQueueEmpty(&comm->planner.collCleanupQueue)) {
+          struct ncclCommCallback* cb = ncclIntruQueueDequeue(&comm->planner.collCleanupQueue);
+          NCCLCHECKIGNORE(cb->fn(comm, cb), error);
+        }
         { // Reset comm->planner to empty.
           ncclKernelPlanner::Peer* tmp = comm->planner.peers;
           ncclIntruQueue<struct ncclTaskRma, &ncclTaskRma::next>* tmpRmaQueues = comm->planner.rmaTaskQueues;
@@ -672,7 +676,7 @@ static ncclResult_t groupLaunch(struct ncclAsyncJob *job_, ncclSimInfo_t* simInf
     comm = groupCommHeadMain[ncclGroupTaskTypeCollective];
     do {
       HGGCCHECKGOTO(hggcSetDevice(comm->hggcDev), ret, fail);
-      NCCLCHECKGOTO(ncclTasksRegAndEnqueue(comm), ret, fail);
+      if (!simInfo) NCCLCHECKGOTO(ncclTasksRegAndEnqueue(comm), ret, fail);
       comm = comm->groupNext[ncclGroupTaskTypeCollective];
     } while (comm);
 
