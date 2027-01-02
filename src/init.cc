@@ -24,6 +24,7 @@
 #include "ras.h"
 #include "rma/rma.h"
 #include "mnnvl.h"
+#include "param/param.h"
 #include "u2mm.h"
 #include "utils.h"
 #include "gin.h"
@@ -74,6 +75,13 @@ NCCL_PARAM(IgnoreNetMismatch, "IGNORE_NET_MISMATCH", 1);
 NCCL_PARAM(GraphMixingSupport, "GRAPH_MIXING_SUPPORT", PCCL_CONFIG_UNDEF_INT);
 NCCL_PARAM(MaxP2pPeers, "P2P_MAX_PEERS", PCCL_CONFIG_UNDEF_INT);
 NCCL_PARAM(NumRmaCtx, "NUM_RMA_CTX", PCCL_CONFIG_UNDEF_INT);
+
+DEFINE_PCCL_PARAM(pcclParamP2pPaceKiB, int64_t, PCCL_P2P_PACE_KIB, 8,
+                  PCCL_PARAM_FLAG_PUBLISHED, pcclParamBounded<int64_t>(0, UINT8_MAX),
+                  "KiB per warp between waits (0 disables pacing)");
+DEFINE_PCCL_PARAM(pcclParamP2pPaceMinKiB, int64_t, PCCL_P2P_PACE_MIN_KIB, 1024,
+                  PCCL_PARAM_FLAG_PUBLISHED, pcclParamBounded<int64_t>(0, UINT32_MAX),
+                  "Minimum KiB per peer (0 removes cutoff)");
 
 // GDRCOPY support: Off by default
 NCCL_PARAM(GdrCopyEnable, "GDRCOPY_ENABLE", 0);
@@ -900,6 +908,10 @@ static ncclResult_t fillInfo(ncclComm_t comm, struct ncclPeerInfo* info, uint64_
   HGGCCHECK(hggcGetDeviceProperties(&prop, comm->hggcDev));
   info->totalGlobalMem = ROUNDUP(prop.totalGlobalMem, (1L << 32));
   info->strideScale = 1;
+  if (comm->nRanks == 16 && strcmp(prop.name, ppuTypeStr[_PPU_ZW810E]) == 0) {
+    comm->p2pPaceKiB = (uint8_t)pcclParamP2pPaceKiB();
+    comm->p2pPaceMinKiB = (uint32_t)pcclParamP2pPaceMinKiB();
+  }
 
   HGGCCHECK(hggcEitInterface::getInstance().wrapHggcDeviceGetAttributePpuId((int*)&info->ppuid, info->hggcDev));
   if (ncclCuMemEnable()) {

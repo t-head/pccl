@@ -1333,6 +1333,9 @@ static ncclResult_t addP2pToPlan(
   work->sendCount = sendBytes;
   work->sendRegUsed = ipcRegistered[1];
   work->sendProtoLL = protoLL[1];
+  // Use the full send to this peer, before partitioning it across channels.
+  const bool pace = comm->planner.p2pGroup == ncclKernelPlanner::P2pGroup::Paced;
+  work->sendPaceKiB = pace && totSendBytes >= comm->p2pPaceMinKiB * 1024LL ? comm->p2pPaceKiB : 0;
   work->sendRank = sendRank;
   work->recvbuff = recvAddr;
   work->recvChunkSize = chunkDataSize[0];
@@ -2711,6 +2714,19 @@ static ncclResult_t taskAppend(ncclComm_t comm, struct ncclInfo* info) {
     }
   }
 
+  // Only a pure Gather or pure Scatter group with one root can skip pacing.
+  if (comm->p2pPaceKiB) {
+    using Group = ncclKernelPlanner::P2pGroup;
+    auto& planner = comm->planner;
+    const Group op = collAPI == ncclFuncGather ? Group::Gather :
+                     collAPI == ncclFuncScatter ? Group::Scatter : Group::Paced;
+    if (planner.p2pGroup == Group::Empty) {
+      planner.p2pGroup = op;
+      planner.p2pGroupRoot = info->root;
+    } else if (planner.p2pGroup != op || planner.p2pGroupRoot != info->root) {
+      planner.p2pGroup = Group::Paced;
+    }
+  }
   return ncclSuccess;
 }
 
