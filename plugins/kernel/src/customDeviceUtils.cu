@@ -39,17 +39,22 @@ ncclResult_t kernelLaunchConfig(extKernelDevParams& devParams, extKernelHostPara
     }
     case ONESHOT:
     case ONESHOT_REG: {
-
+      const bool needCapOneshotThreads =
+          hostParams.currentFunc == ncclFuncAllReduce &&
+          !hostParams.useUsrConfigThreadNum &&
+          hostParams.nRanks > 8 &&
+          hostParams.compCap <= 89;
+      const int oneshotMaxThreads = needCapOneshotThreads ? std::min(maxThreadNum, 512) : maxThreadNum;
       nBlocks = 1;
-      nThreads = maxThreadNum;
+      nThreads = oneshotMaxThreads;
 
       const size_t totalThreads = devParams.eltsTotal / eltsPerThread;
-      if (totalThreads <= maxThreadNum) { // local reduce
+      if (totalThreads <= oneshotMaxThreads) { // local reduce
         nThreads = WARP_SIZE * divUp(totalThreads, WARP_SIZE);
         nBlocks = 1;
       } else { // local reduce
-        nThreads = maxThreadNum;
-        nBlocks = divUp(totalThreads, maxThreadNum);
+        nThreads = oneshotMaxThreads;
+        nBlocks = divUp(totalThreads, oneshotMaxThreads);
         nBlocks = std::min(static_cast<int>(maxBlockNum), nBlocks);
       }
       devParams.eltsPerBlock = divUp(devParams.eltsTotal, nBlocks);

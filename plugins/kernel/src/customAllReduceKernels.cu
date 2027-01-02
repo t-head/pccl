@@ -24,7 +24,10 @@ __inline__ __device__ void reduce(volatile T* myBuff, volatile T* dstPtr, int32_
   using PackedStruct = typename PackedOn16Bytes<T>::Type;
   const int32_t eltsPerGroup = warpGroupSize * PACKED_ELTS_PER_WARP;
 
-  PackedStruct vals[NRANKS];
+  constexpr int kWin = (NRANKS <= kExtTwoShotFullRanks) ? NRANKS : kExtTwoShotWin;
+
+  PackedStruct vals[kWin];
+  PackedStruct sum;
   volatile T* buff = myBuff + w * PACKED_ELTS_PER_WARP;
   int32_t myRankBase = myRank * eltsPerRank;
 
@@ -33,18 +36,35 @@ __inline__ __device__ void reduce(volatile T* myBuff, volatile T* dstPtr, int32_
   else dst = buff + myRankBase;
 
   while (w < Npack) {
-    #pragma unroll
-    for (int ii = 0; ii < NRANKS; ++ii) {
-      BulkLoad128(vals[ii].upacked, (const uint4*)(buff + ii * eltsPerRank));
+    EXT_TWOSHOT_OUTER_UNROLL_PRAGMA
+    // Ex:
+    // Set NRANKS = 16, kWin = 4.
+    // r0 = 0: read rank 0, 1, 2, 3 --> sum += vals[0...3];
+    // r1 = 4: read rank 4, 5, 6, 7 --> sum += vals[0...3];
+    // r2 = 8: read rank 8, 9, 10, 11 --> sum += vals[0...3];
+    // r3 = 12: read rank 12, 13, 14, 15 --> sum += vals[0...3].
+    for (int r0 = 0; r0 < NRANKS; r0 += kWin) {
+      #pragma unroll
+      for (int ii = 0; ii < kWin; ++ii) {
+        if (r0 + ii < NRANKS) {
+          BulkLoad128(vals[ii].upacked, (const uint4*)(buff + (r0 + ii) * eltsPerRank));
+        }
+      }
+      if (r0 == 0) {
+        sum.upacked = vals[0].upacked;
+        #pragma unroll
+        for (int ii = 1; ii < kWin; ++ii) {
+          if (ii < NRANKS) sum.packed = add128b(sum, vals[ii]);
+        }
+      } else {
+        #pragma unroll
+        for (int ii = 0; ii < kWin; ++ii) {
+          if (r0 + ii < NRANKS) sum.packed = add128b(sum, vals[ii]);
+        }
+      }
     }
 
-    // Sum the values from the different ranks.
-    #pragma unroll
-    for (int ii = 1; ii < NRANKS; ++ii) {
-      vals[0].packed = add128b(vals[0], vals[ii]);
-    }
-
-    BulkStore128(vals[0].upacked, (uint4*)(dst));
+    BulkStore128(sum.upacked, (uint4*)(dst));
 
     buff += eltsPerGroup;
     dst += eltsPerGroup;
@@ -56,39 +76,45 @@ __inline__ __device__ void reduce(volatile T* myBuff, volatile T* dstPtr, int32_
     if (offset < exElts)  {
       buff += offset;
       dst += offset;
-      #pragma unroll
-      for (int ii = 0; ii < NRANKS; ++ii) {
-        Load128(vals[ii].upacked, (const uint4*)(buff + ii * eltsPerRank));
+      EXT_TWOSHOT_OUTER_UNROLL_PRAGMA
+      for (int r0 = 0; r0 < NRANKS; r0 += kWin) {
+        #pragma unroll
+        for (int ii = 0; ii < kWin; ++ii) {
+          if (r0 + ii < NRANKS) {
+            Load128(vals[ii].upacked, (const uint4*)(buff + (r0 + ii) * eltsPerRank));
+          }
+        }
+        if (r0 == 0) {
+          sum.upacked = vals[0].upacked;
+          #pragma unroll
+          for (int ii = 1; ii < kWin; ++ii) {
+            if (ii < NRANKS) sum.packed = add128b(sum, vals[ii]);
+          }
+        } else {
+          #pragma unroll
+          for (int ii = 0; ii < kWin; ++ii) {
+            if (r0 + ii < NRANKS) sum.packed = add128b(sum, vals[ii]);
+          }
+        }
       }
-      // Sum the values from the different ranks.
-      #pragma unroll
-      for (int ii = 1; ii < NRANKS; ++ii) {
-        vals[0].packed = add128b(vals[0], vals[ii]);
-      }
-      Store128(vals[0].upacked, (uint4*)(dst));
+      Store128(sum.upacked, (uint4*)(dst));
     }
   }
 }
 
 template <typename T, int NRANKS, int INPUT_ALIGN, int OUTPUT_ALIGN>
-__global__ void pcclKernel_oneShotAllReduceKernel(struct oneShotDevParams params) {
+static __device__ __forceinline__ void oneShotAllReduceBody(const struct oneShotDevParams& params, int32_t bidx, int32_t tidx,
+                                                            int32_t wid, int32_t nWarps, int32_t laneId, int32_t buffEltsOffset,
+                                                            int32_t eltsOffset, CachePtrsTag<true>) {
   static constexpr int PACKED_ELTS_PER_THREAD = PACKED_ELEMS_SIZE / sizeof(T);
   static constexpr int PACKED_ELTS_PER_WARP = PACKED_ELTS_PER_THREAD * WARP_SIZE;
 
-  const int32_t bidx = blockIdx.x;
-  const int32_t tidx = threadIdx.x;
-  const int32_t wid = tidx / WARP_SIZE;
-  const int32_t nWarps = blockDim.x / WARP_SIZE;
-  const int32_t laneId = getLaneId();
-
-  const int32_t buffEltsOffset = params.buffEltsPerBlock * bidx;
-  const int32_t eltsOffset = params.eltsPerBlock * bidx;
-
-  const int firstRank = (params.myRank + 1) % NRANKS;
+  constexpr bool useNextPeerFirst = (NRANKS <= 16);
+  const int firstRank = useNextPeerFirst ? ((params.myRank + 1) % NRANKS) : 0;
   volatile T* srcPtrs[NRANKS];
   #pragma unroll
   for (int i = 0; i < NRANKS; ++i) {
-    const int rank = (firstRank + i) % NRANKS;
+    const int rank = useNextPeerFirst ? ((firstRank + i) % NRANKS) : i;
     srcPtrs[i] = (T*)params.peerBuffers[rank] + buffEltsOffset;
   }
 
@@ -101,7 +127,9 @@ __global__ void pcclKernel_oneShotAllReduceKernel(struct oneShotDevParams params
   int32_t exElts = eltsPerBlock % (PACKED_ELTS_PER_WARP);
   int32_t Npack = eltsPerBlock / PACKED_ELTS_PER_WARP;
 
-  volatile T* localBuffer = srcPtrs[NRANKS - 1];
+  volatile T* localBuffer = useNextPeerFirst
+      ? srcPtrs[NRANKS - 1]
+      : ((T*)params.peerBuffers[params.myRank] + buffEltsOffset);
   if (INPUT_ALIGN) memcpyPackWise<T, 1, 1>(localBuffer, sendbuff, Npack, exElts, nWarps, wid, laneId);
   else memcpyElementWise<T, 1, 1>(localBuffer, sendbuff, eltsPerBlock, nWarps, wid, laneId);
 
@@ -110,11 +138,67 @@ __global__ void pcclKernel_oneShotAllReduceKernel(struct oneShotDevParams params
   __syncthreads();
   blockBarrier<NRANKS>(params.peerBarrierIn, barrierFlag, params.myRank, tidx, bidx, params.abortFlag);
 
-  if (OUTPUT_ALIGN) reduceFromMultiSource<T, NRANKS, 1, 0, true>(srcPtrs, &recvbuff, Npack, exElts, nWarps, wid, laneId, firstRank);
-  else reduceFromMultiSourceElemWise<T, NRANKS, 1>(srcPtrs, &recvbuff, eltsPerBlock, nWarps, wid, laneId, firstRank);
+  if (OUTPUT_ALIGN) {
+    reduceFromMultiSource<T, NRANKS, 1, 0, useNextPeerFirst>(
+        srcPtrs, &recvbuff, Npack, exElts, nWarps, wid, laneId, firstRank, params.myRank);
+  } else {
+    reduceFromMultiSourceElemWise<T, NRANKS, 1, useNextPeerFirst>(
+        srcPtrs, &recvbuff, eltsPerBlock, nWarps, wid, laneId, firstRank);
+  }
 
   __syncthreads();
   blockBarrier<NRANKS>(params.peerBarrierOut, barrierFlag, params.myRank, tidx, bidx, params.abortFlag);
+}
+
+template <typename T, int NRANKS, int INPUT_ALIGN, int OUTPUT_ALIGN>
+static __device__ __forceinline__ void oneShotAllReduceBody(const struct oneShotDevParams& params, int32_t bidx, int32_t tidx,
+                                                            int32_t wid, int32_t nWarps, int32_t laneId, int32_t buffEltsOffset,
+                                                            int32_t eltsOffset, CachePtrsTag<false>) {
+  static constexpr int PACKED_ELTS_PER_THREAD = PACKED_ELEMS_SIZE / sizeof(T);
+  static constexpr int PACKED_ELTS_PER_WARP = PACKED_ELTS_PER_THREAD * WARP_SIZE;
+
+  volatile T* sendbuff = (T*)params.sendbuff + eltsOffset;
+  volatile T* recvbuff = (T*)params.recvbuff + eltsOffset;
+
+  int32_t eltsPerBlock = params.eltsTotal - eltsOffset;
+  if (eltsPerBlock <= 0) return;
+  eltsPerBlock = min(eltsPerBlock, (int32_t)params.eltsPerBlock);
+  int32_t exElts = eltsPerBlock % (PACKED_ELTS_PER_WARP);
+  int32_t Npack = eltsPerBlock / PACKED_ELTS_PER_WARP;
+
+  volatile T* localBuffer = (T*)params.peerBuffers[params.myRank] + buffEltsOffset;
+  if (INPUT_ALIGN) memcpyPackWise<T, 1, 1>(localBuffer, sendbuff, Npack, exElts, nWarps, wid, laneId);
+  else memcpyElementWise<T, 1, 1>(localBuffer, sendbuff, eltsPerBlock, nWarps, wid, laneId);
+
+  uint32_t barrierFlag = getBarrierFlag<NRANKS>(params.peerBarrierIn, params.myRank, tidx, bidx) + 1;
+
+  __syncthreads();
+  blockBarrier<NRANKS>(params.peerBarrierIn, barrierFlag, params.myRank, tidx, bidx, params.abortFlag);
+
+  if (OUTPUT_ALIGN) {
+    reduceFromMultiSourceUncached<T, NRANKS, 0>(params.peerBuffers, buffEltsOffset, recvbuff, Npack, exElts,
+                                                nWarps, wid, laneId, 0, params.myRank);
+  } else {
+    reduceFromMultiSourceElemWiseUncached<T, NRANKS>(params.peerBuffers, buffEltsOffset, recvbuff, eltsPerBlock,
+                                                     nWarps, wid, laneId, 0);
+  }
+
+  __syncthreads();
+  blockBarrier<NRANKS>(params.peerBarrierOut, barrierFlag, params.myRank, tidx, bidx, params.abortFlag);
+}
+
+template <typename T, int NRANKS, int INPUT_ALIGN, int OUTPUT_ALIGN>
+__global__ void PCCL_EXT_KERNEL_LAUNCH_BOUNDS pcclKernel_oneShotAllReduceKernel(struct oneShotDevParams params) {
+  const int32_t bidx = blockIdx.x;
+  const int32_t tidx = threadIdx.x;
+  const int32_t wid = tidx / WARP_SIZE;
+  const int32_t nWarps = blockDim.x / WARP_SIZE;
+  const int32_t laneId = getLaneId();
+
+  const int32_t buffEltsOffset = params.buffEltsPerBlock * bidx;
+  const int32_t eltsOffset = params.eltsPerBlock * bidx;
+  oneShotAllReduceBody<T, NRANKS, INPUT_ALIGN, OUTPUT_ALIGN>(params, bidx, tidx, wid, nWarps, laneId, buffEltsOffset,
+                                                             eltsOffset, CachePtrsTag<(NRANKS <= kExtMaxCachedRanks)>());
 }
 
 template <typename T, int NRANKS, int USE_DOUBLE_BUFFER, int INPUT_ALIGN, int OUTPUT_ALIGN>
@@ -256,7 +340,7 @@ __global__ void pcclKernel_twoShotAllReduceKernel(struct twoShotDevParams params
 }
 
 template <typename T, int NRANKS, int INPUT_ALIGN, int OUTPUT_ALIGN>
-__global__ void pcclKernel_twoShotRegAllReduceKernel(struct twoShotRegDevParams params) {
+__global__ void PCCL_EXT_KERNEL_LAUNCH_BOUNDS pcclKernel_twoShotRegAllReduceKernel(struct twoShotRegDevParams params) {
   // The number of elements packed into one for comms
   static constexpr int PACKED_ELTS_PER_THREAD = PACKED_ELEMS_SIZE / sizeof(T);
   static constexpr int PACKED_ELTS_PER_WARP = PACKED_ELTS_PER_THREAD * WARP_SIZE;
@@ -491,60 +575,101 @@ static __device__ __forceinline__ bool pushVecReady(const uint4& v) {
   return v.x != 0 && v.y != 0 && v.z != 0 && v.w != 0;
 }
 
-template <typename T, int NRANKS>
-__global__ void pcclKernel_oneShotPushAllReduceKernel(struct oneShotPushDevParams params) {
+union PushPackedWords {
+  uint4 vector;
+  uint32_t words[4];
+};
+
+template <typename T>
+static __device__ __forceinline__ PushPackedWords pushLoadAndEscapePayload(const T* input, int vec, bool inputAligned) {
   constexpr int eltsPerVec = sizeof(uint4) / sizeof(T);
   // Each marker is a quiet NaN in FP32 and a pair of quiet NaNs in FP16 and BF16.
   constexpr uint32_t zeroWord = 0x7fc07fc0u;
   constexpr uint32_t nanWord = 0x7fff7fffu;
-  union PackedWords {
-    uint4 vector;
-    uint32_t words[4];
-  };
-  __shared__ int warpAbortVotes[EXT_KERNEL_PUSH_THREADS / WARP_SIZE];
-  const int tid = threadIdx.x;
+  PushPackedWords payload;
+  if (inputAligned) {
+    payload.vector = __ppu_global_load_b32x4(input + vec * eltsPerVec);
+  } else {
+    T elts[eltsPerVec];
+    #pragma unroll
+    for (int e = 0; e < eltsPerVec; ++e) {
+      elts[e] = input[vec * eltsPerVec + e];
+    }
+    __builtin_memcpy(&payload.vector, elts, sizeof(uint4));
+  }
+  // Reserve the all-zero word for polling. Escape a payload equal to zeroWord
+  // as another NaN so it still propagates through Sum. Preserve signed zeros.
+  #pragma unroll
+  for (int w = 0; w < 4; ++w) {
+    const uint32_t word = payload.words[w];
+    payload.words[w] = word == 0 ? zeroWord : (word == zeroWord ? nanWord : word);
+  }
+  return payload;
+}
 
+template <typename T>
+static __device__ __forceinline__ void pushDecodeAndAccumulate(PushPackedWords& received, float (&acc)[sizeof(uint4) / sizeof(T)], bool first) {
+  constexpr int eltsPerVec = sizeof(uint4) / sizeof(T);
+  constexpr uint32_t zeroWord = 0x7fc07fc0u;
+  #pragma unroll
+  for (int w = 0; w < 4; ++w) {
+    if (received.words[w] == zeroWord) received.words[w] = 0;
+  }
+  T elts[eltsPerVec];
+  __builtin_memcpy(elts, &received.vector, sizeof(uint4));
+  #pragma unroll
+  for (int e = 0; e < eltsPerVec; ++e) {
+    const float value = static_cast<float>(elts[e]);
+    acc[e] = first ? value : acc[e] + value;
+  }
+}
+
+template <typename T>
+static __device__ __forceinline__ void pushStoreResult(T* output, int vec, const float (&acc)[sizeof(uint4) / sizeof(T)], bool outputAligned) {
+  constexpr int eltsPerVec = sizeof(uint4) / sizeof(T);
+  T result[eltsPerVec];
+  #pragma unroll
+  for (int e = 0; e < eltsPerVec; ++e) result[e] = static_cast<T>(acc[e]);
+  if (outputAligned) {
+    uint4 vector;
+    __builtin_memcpy(&vector, result, sizeof(vector));
+    __ppu_global_store_b32x4(output + vec * eltsPerVec, vector);
+  } else {
+    #pragma unroll
+    for (int e = 0; e < eltsPerVec; ++e) {
+      output[vec * eltsPerVec + e] = result[e];
+    }
+  }
+}
+
+template <typename T, int NRANKS>
+static __device__ __forceinline__ bool pushAndReduce(const struct oneShotPushDevParams& params, size_t strideVecs,
+                                                     int globalThread, int gridStride, int nVecs, const T* input, T* output,
+                                                     bool inputAligned, bool outputAligned, uint32_t& phaseOut,
+                                                     FullUnrollTag<true>) {
+  constexpr int eltsPerVec = sizeof(uint4) / sizeof(T);
+  // Overlap peer pointer loads with pushPhases so the latency-critical start does not serialize.
+  uint4* peerBases[NRANKS];
+  #pragma unroll
+  for (int r = 0; r < NRANKS; ++r) {
+    peerBases[r] = (uint4*)params.peerBuffers[r];
+  }
+  uint4* const myPeerBase = (uint4*)params.peerBuffers[params.myRank];
   const uint32_t phase = params.pushPhases[blockIdx.x] & 1;
-  const int globalThread = blockIdx.x * blockDim.x + tid;
-  const int gridStride = blockDim.x * gridDim.x;
-  const int nVecs = params.eltsTotal / eltsPerVec;
-  const size_t strideVecs = params.strideVecs;
+  asm volatile("ppu.sched.bound;" ::: "memory");
+  phaseOut = phase;
   const size_t phaseOffset = phase * NRANKS * strideVecs;
   uint4* destinations[NRANKS];
   uint4* sources[NRANKS];
   #pragma unroll
   for (int r = 0; r < NRANKS; ++r) {
-    destinations[r] = (uint4*)params.peerBuffers[r] + phaseOffset + params.myRank * strideVecs;
-    sources[r] = (uint4*)params.peerBuffers[params.myRank] + phaseOffset + r * strideVecs;
+    destinations[r] = peerBases[r] + phaseOffset + params.myRank * strideVecs;
+    sources[r] = myPeerBase + phaseOffset + r * strideVecs;
   }
-
-  const T* input = static_cast<const T*>(params.sendbuff);
-  T* output = static_cast<T*>(params.recvbuff);
-  // The initial Push kernel chooses vector or scalar access for each buffer at runtime
-  // based on 16-byte alignment. Benchmark host-selected alignment variants as a follow-up.
-  const bool inputAligned = reinterpret_cast<uintptr_t>(input) % sizeof(uint4) == 0;
-  const bool outputAligned = reinterpret_cast<uintptr_t>(output) % sizeof(uint4) == 0;
 
   // A single thread owns each vector and reads it before writing the result, including in-place calls.
   for (int vec = globalThread; vec < nVecs; vec += gridStride) {
-    PackedWords payload;
-    if (inputAligned) {
-      payload.vector = __ppu_global_load_b32x4(input + vec * eltsPerVec);
-    } else {
-      T elts[eltsPerVec];
-      #pragma unroll
-      for (int e = 0; e < eltsPerVec; ++e) {
-        elts[e] = input[vec * eltsPerVec + e];
-      }
-      __builtin_memcpy(&payload.vector, elts, sizeof(uint4));
-    }
-    // Reserve the all-zero word for polling. Escape a payload equal to zeroWord
-    // as another NaN so it still propagates through Sum. Preserve signed zeros.
-    #pragma unroll
-    for (int w = 0; w < 4; ++w) {
-      const uint32_t word = payload.words[w];
-      payload.words[w] = word == 0 ? zeroWord : (word == zeroWord ? nanWord : word);
-    }
+    const PushPackedWords payload = pushLoadAndEscapePayload(input, vec, inputAligned);
     #pragma unroll
     for (int r = 0; r < NRANKS; ++r) pushStoreVec(destinations[r] + vec, payload.vector);
   }
@@ -552,7 +677,7 @@ __global__ void pcclKernel_oneShotPushAllReduceKernel(struct oneShotPushDevParam
   bool aborted = false;
   const uint4 zeroVec = make_uint4(0u, 0u, 0u, 0u);
   for (int vec = globalThread; vec < nVecs; vec += gridStride) {
-    PackedWords received[NRANKS];
+    PushPackedWords received[NRANKS];
     uint32_t spins = 0;
     while (true) {
       #pragma unroll
@@ -575,36 +700,150 @@ __global__ void pcclKernel_oneShotPushAllReduceKernel(struct oneShotPushDevParam
     float acc[eltsPerVec];
     #pragma unroll
     for (int r = 0; r < NRANKS; ++r) {
-      #pragma unroll
-      for (int w = 0; w < 4; ++w) {
-        if (received[r].words[w] == zeroWord) received[r].words[w] = 0;
-      }
-      T elts[eltsPerVec];
-      __builtin_memcpy(elts, &received[r].vector, sizeof(uint4));
-      #pragma unroll
-      for (int e = 0; e < eltsPerVec; ++e) {
-        const float value = static_cast<float>(elts[e]);
-        acc[e] = r == 0 ? value : acc[e] + value;
-      }
+      pushDecodeAndAccumulate<T>(received[r], acc, r == 0);
     }
-    T result[eltsPerVec];
-    #pragma unroll
-    for (int e = 0; e < eltsPerVec; ++e) result[e] = static_cast<T>(acc[e]);
-    if (outputAligned) {
-      uint4 vector;
-      __builtin_memcpy(&vector, result, sizeof(vector));
-      __ppu_global_store_b32x4(output + vec * eltsPerVec, vector);
-    } else {
-      #pragma unroll
-      for (int e = 0; e < eltsPerVec; ++e) {
-        output[vec * eltsPerVec + e] = result[e];
-      }
-    }
+    pushStoreResult(output, vec, acc, outputAligned);
     // Kernel completion orders local clears before this rank's next push. Peers must observe
     // that next push before they can reuse this phase on the same ordered communicator.
     #pragma unroll
     for (int r = 0; r < NRANKS; ++r) __ppu_global_store_b32x4((void*)(sources[r] + vec), zeroVec);
   }
+  return aborted;
+}
+
+template <typename T, int NRANKS>
+static __device__ __forceinline__ uint4* pushSendAndGetRecvBase(const struct oneShotPushDevParams& params, size_t strideVecs,
+                                                                int globalThread, int gridStride, int nVecs, const T* input,
+                                                                bool inputAligned, uint32_t& phaseOut, CachePtrsTag<true>) {
+  // Overlap peer pointer loads with pushPhases so the latency-critical start does not serialize.
+  uint4* peerBases[NRANKS];
+  #pragma unroll
+  for (int r = 0; r < NRANKS; ++r) {
+    peerBases[r] = (uint4*)params.peerBuffers[r];
+  }
+  uint4* const myPeerBase = (uint4*)params.peerBuffers[params.myRank];
+  const uint32_t phase = params.pushPhases[blockIdx.x] & 1;
+  asm volatile("ppu.sched.bound;" ::: "memory");
+  phaseOut = phase;
+  const size_t phaseOffset = phase * NRANKS * strideVecs;
+  const size_t dstOffset = phaseOffset + (size_t)params.myRank * strideVecs;
+  uint4* const myRecvBase = myPeerBase + phaseOffset;
+
+  // A single thread owns each vector and reads it before writing the result, including in-place calls.
+  for (int vec = globalThread; vec < nVecs; vec += gridStride) {
+    const PushPackedWords payload = pushLoadAndEscapePayload(input, vec, inputAligned);
+    #pragma unroll
+    for (int r = 0; r < NRANKS; ++r) {
+      pushStoreVec(peerBases[r] + dstOffset + vec, payload.vector);
+    }
+  }
+  return myRecvBase;
+}
+
+template <typename T, int NRANKS>
+static __device__ __forceinline__ uint4* pushSendAndGetRecvBase(const struct oneShotPushDevParams& params, size_t strideVecs,
+                                                                int globalThread, int gridStride, int nVecs, const T* input,
+                                                                bool inputAligned, uint32_t& phaseOut, CachePtrsTag<false>) {
+  // Keep O(1) SREG/VREG for large NRANKS (32/64+): only overlap phase and local base.
+  uint4* const myPeerBase = (uint4*)params.peerBuffers[params.myRank];
+  const uint32_t phase = params.pushPhases[blockIdx.x] & 1;
+  asm volatile("ppu.sched.bound;" ::: "memory");
+  phaseOut = phase;
+  const size_t phaseOffset = phase * NRANKS * strideVecs;
+  const size_t dstOffset = phaseOffset + (size_t)params.myRank * strideVecs;
+  uint4* const myRecvBase = myPeerBase + phaseOffset;
+
+  // A single thread owns each vector and reads it before writing the result, including in-place calls.
+  for (int vec = globalThread; vec < nVecs; vec += gridStride) {
+    const PushPackedWords payload = pushLoadAndEscapePayload(input, vec, inputAligned);
+    #pragma unroll 4
+    for (int r = 0; r < NRANKS; ++r) {
+      uint4* const dst = (uint4*)params.peerBuffers[r] + dstOffset;
+      pushStoreVec(dst + vec, payload.vector);
+    }
+  }
+  return myRecvBase;
+}
+
+template <typename T, int NRANKS>
+static __device__ __forceinline__ bool pushAndReduce(const struct oneShotPushDevParams& params, size_t strideVecs,
+                                                     int globalThread, int gridStride, int nVecs, const T* input, T* output,
+                                                     bool inputAligned, bool outputAligned, uint32_t& phaseOut,
+                                                     FullUnrollTag<false>) {
+  constexpr int eltsPerVec = sizeof(uint4) / sizeof(T);
+  uint4* const myRecvBase = pushSendAndGetRecvBase<T, NRANKS>(params, strideVecs, globalThread, gridStride, nVecs, input,
+                                                              inputAligned, phaseOut, CachePtrsTag<(NRANKS <= kExtPushMaxCachedRanks)>());
+
+  // Poll and accumulate in fixed batches to cap vector register pressure for large NRANKS.
+  constexpr int kBatch = kExtPushPollBatch;
+  static_assert(NRANKS % kBatch == 0, "NRANKS must be divisible by kBatch");
+  bool aborted = false;
+  const uint4 zeroVec = make_uint4(0u, 0u, 0u, 0u);
+  for (int vec = globalThread; vec < nVecs; vec += gridStride) {
+    float acc[eltsPerVec];
+    #pragma unroll 1
+    for (int r0 = 0; r0 < NRANKS; r0 += kBatch) {
+      PushPackedWords batch[kBatch];
+      uint4* const batchBase = myRecvBase + (size_t)r0 * strideVecs;
+      uint32_t spins = 0;
+      while (true) {
+        #pragma unroll
+        for (int b = 0; b < kBatch; ++b) {
+          batch[b].vector = pushLoadVec(batchBase + (size_t)b * strideVecs + vec);
+        }
+        bool ready = true;
+        #pragma unroll
+        for (int b = 0; b < kBatch; ++b) ready &= pushVecReady(batch[b].vector);
+        if (ready) break;
+        if (++spins == pcclExtSpinsBeforeAbortCheck) {
+          spins = 0;
+          if (extAborted(params.abortFlag)) {
+            aborted = true;
+            break;
+          }
+        }
+      }
+      if (aborted) break;
+
+      // Accumulate in FP32 starting at rank 0 to retain -0 for all-negative-zero input.
+      #pragma unroll
+      for (int b = 0; b < kBatch; ++b) {
+        pushDecodeAndAccumulate<T>(batch[b], acc, r0 == 0 && b == 0);
+      }
+    }
+    if (aborted) break;
+    pushStoreResult(output, vec, acc, outputAligned);
+    // Kernel completion orders local clears before this rank's next push. Peers must observe
+    // that next push before they can reuse this phase on the same ordered communicator.
+    #pragma unroll 4
+    for (int r = 0; r < NRANKS; ++r) {
+      __ppu_global_store_b32x4((void*)(myRecvBase + (size_t)r * strideVecs + vec), zeroVec);
+    }
+  }
+  return aborted;
+}
+
+template <typename T, int NRANKS>
+__global__ void pcclKernel_oneShotPushAllReduceKernel(struct oneShotPushDevParams params) {
+  constexpr int eltsPerVec = sizeof(uint4) / sizeof(T);
+  __shared__ int warpAbortVotes[EXT_KERNEL_PUSH_THREADS / WARP_SIZE];
+  const int tid = threadIdx.x;
+  const int globalThread = blockIdx.x * blockDim.x + tid;
+  const int gridStride = blockDim.x * gridDim.x;
+  const int nVecs = params.eltsTotal / eltsPerVec;
+  const size_t strideVecs = params.strideVecs;
+
+  const T* input = static_cast<const T*>(params.sendbuff);
+  T* output = static_cast<T*>(params.recvbuff);
+  // The initial Push kernel chooses vector or scalar access for each buffer at runtime
+  // based on 16-byte alignment. Benchmark host-selected alignment variants as a follow-up.
+  const bool inputAligned = reinterpret_cast<uintptr_t>(input) % sizeof(uint4) == 0;
+  const bool outputAligned = reinterpret_cast<uintptr_t>(output) % sizeof(uint4) == 0;
+
+  uint32_t phase = 0;
+  const bool aborted = pushAndReduce<T, NRANKS>(params, strideVecs, globalThread, gridStride, nVecs, input, output,
+                                                inputAligned, outputAligned, phase, FullUnrollTag<(NRANKS <= kExtPushFullRanks)>());
+
   // Each full warp writes its own vote before the block synchronizes to advance the phase.
   const bool warpAborted = __any_sync(0xffffffffu, aborted);
   if (tid % WARP_SIZE == 0) warpAbortVotes[tid / WARP_SIZE] = warpAborted;

@@ -22,6 +22,42 @@ struct extKernelHostParams;
 // Device-side utility functions shared across AllReduce and AllGather kernels
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 
+// ============================================================================
+// Per-architecture register-budget policy
+//   - PPU 1.5 (==150): 96 VREG/thread              -> large cache & window
+//   - PPU 1.0 (<150):  96 VREG/thread, tight SREG  -> medium cache, small window
+// ============================================================================
+#if defined(__HGGC_ARCH__) && __HGGC_ARCH__ > 150
+  static constexpr int kExtMaxCachedRanks   = 8;
+  static constexpr int kExtUncachedWin      = 8;
+  static constexpr int kExtTwoShotFullRanks = 8;
+  static constexpr int kExtTwoShotWin       = 4;
+  #define EXT_TWOSHOT_OUTER_UNROLL_PRAGMA _Pragma("unroll 1")
+#elif defined(__HGGC_ARCH__) && __HGGC_ARCH__ == 150
+  static constexpr int kExtMaxCachedRanks   = 32;
+  static constexpr int kExtUncachedWin      = 8;
+  static constexpr int kExtTwoShotFullRanks = 16;
+  static constexpr int kExtTwoShotWin       = 8;
+  #define EXT_TWOSHOT_OUTER_UNROLL_PRAGMA _Pragma("unroll")
+#else
+  static constexpr int kExtMaxCachedRanks   = 16;
+  static constexpr int kExtUncachedWin      = 4;
+  static constexpr int kExtTwoShotFullRanks = 16;
+  static constexpr int kExtTwoShotWin       = 8;
+  #define EXT_TWOSHOT_OUTER_UNROLL_PRAGMA _Pragma("unroll")
+#endif
+
+// Cross-architecture register-budget constants
+static constexpr int kExtElemWiseMaxCachedRanks = 16;
+static constexpr int kExtElemWiseWin            = 8;
+static constexpr int kExtPushFullRanks          = 8;
+static constexpr int kExtPushMaxCachedRanks     = 16;
+static constexpr int kExtPushPollBatch          = 8;
+
+// Shared C++14 compile-time dispatch tags
+template <bool CACHE> struct CachePtrsTag {};
+template <bool FULL>  struct FullUnrollTag {};
+
 static inline __device__ void stFlagRelease(uint32_t const& flag, volatile uint32_t* flagAddr) {
   asm volatile("ppu.st.global.release.sys.b32 [%1], %0;" ::"r"(flag), "l"(flagAddr));
 }
@@ -432,6 +468,46 @@ __forceinline__ __device__ void broadcastToAllPeers(volatile T* dstPtrs[NRANKS],
   }
 }
 
+// Uncached mirror of broadcastToAllPeers: computes peer addresses on the fly.
+template<typename T, int NRANKS>
+__forceinline__ __device__ void broadcastToAllPeersUncached(void* const* peerBuffers, int32_t bcastOffset, volatile T* src,
+                                                            int32_t Npack, int32_t exElts, int32_t warpGroupSize,
+                                                            int32_t wid, int32_t laneId, int myRank) {
+  static constexpr int PACKED_ELTS_PER_THREAD = PACKED_ELEMS_SIZE / sizeof(T);
+  static constexpr int PACKED_ELTS_PER_WARP = PACKED_ELTS_PER_THREAD * WARP_SIZE;
+  const int32_t groupElts = warpGroupSize * PACKED_ELTS_PER_WARP;
+  int32_t offset = wid * PACKED_ELTS_PER_WARP;
+
+  while (wid < Npack) {
+    uint4 data;
+    BulkLoad128(data, (const uint4*)(src + offset));
+    #pragma unroll 4
+    for (int r = 0; r < NRANKS; r++) {
+      const int rank = (myRank + r) % NRANKS;
+      // Read from peerBuffers directly to avoid O(NRANKS) pointer regs.
+      volatile T* dst = (T*)peerBuffers[rank] + bcastOffset + offset;
+      if (r == 0) BulkStore128(data, (uint4*)dst);
+      else RemoteBulkStore128(data, (uint4*)dst);
+    }
+    offset += groupElts;
+    wid += warpGroupSize;
+  }
+
+  if (exElts > 0 && wid == Npack) {
+    int32_t laneOffset = laneId * PACKED_ELTS_PER_THREAD;
+    if (laneOffset < exElts) {
+      uint4 data;
+      Load128(data, (const uint4*)(src + offset + laneOffset));
+      #pragma unroll 4
+      for (int r = 0; r < NRANKS; r++) {
+        const int rank = (myRank + r) % NRANKS;
+        volatile T* dst = (T*)peerBuffers[rank] + bcastOffset + offset + laneOffset;
+        Store128(data, (uint4*)dst);
+      }
+    }
+  }
+}
+
 template<typename T, int NRANKS>
 __forceinline__ __device__ void broadcastToAllPeersElemWise(volatile T* dstPtrs[NRANKS], volatile T* src, int32_t totalElts, int32_t warpGroupSize, int32_t wid, int32_t laneId) {
   int32_t offset = laneId + wid * WARP_SIZE;
@@ -445,19 +521,38 @@ __forceinline__ __device__ void broadcastToAllPeersElemWise(volatile T* dstPtrs[
   }
 }
 
+// Uncached mirror of broadcastToAllPeersElemWise (O(1) regs).
+template<typename T, int NRANKS>
+__forceinline__ __device__ void broadcastToAllPeersElemWiseUncached(void* const* peerBuffers, int32_t bcastOffset, volatile T* src,
+                                                                    int32_t totalElts, int32_t warpGroupSize, int32_t wid,
+                                                                    int32_t laneId, int myRank) {
+  int32_t offset = laneId + wid * WARP_SIZE;
+  while (offset < totalElts) {
+    T val = (T)src[offset];
+    #pragma unroll 4
+    for (int r = 0; r < NRANKS; r++) {
+      const int rank = (myRank + r) % NRANKS;
+      ((volatile T*)peerBuffers[rank])[bcastOffset + offset] = val;
+    }
+    offset += warpGroupSize * WARP_SIZE;
+  }
+}
+
 // Keep a bounded window of remote bulk requests in flight. The PPU scheduling boundary is
 // required: without it, the backend sinks each load next to its dependent add.
 // This is a compiler scheduling boundary, not a memory fence or warp barrier.
 template<typename T, int NRANKS>
-__forceinline__ __device__ uint4 reduceBulkWithPrefetch(volatile T* srcs[NRANKS], int32_t offset) {
+__forceinline__ __device__ uint4 reduceBulkWithPrefetch(volatile T* srcs[NRANKS], int32_t offset, int localRank = 0) {
   using PackedStruct = typename PackedOn16Bytes<T>::Type;
   constexpr int window = NRANKS > 8 ? 8 : NRANKS - 1;
   PackedStruct sum;
   PackedStruct pending[window];
-  BulkLoad128(sum.upacked, (const uint4*)(srcs[0] + offset));
+  if (localRank == 0) BulkLoad128(sum.upacked, (const uint4*)(srcs[0] + offset));
+  else RemoteBulkLoad128(sum.upacked, (const uint4*)(srcs[0] + offset));
   #pragma unroll
   for (int slot = 0; slot < window; ++slot) {
-    RemoteBulkLoad128(pending[slot].upacked, (const uint4*)(srcs[slot + 1] + offset));
+    if (slot + 1 == localRank) BulkLoad128(pending[slot].upacked, (const uint4*)(srcs[slot + 1] + offset));
+    else RemoteBulkLoad128(pending[slot].upacked, (const uint4*)(srcs[slot + 1] + offset));
   }
   asm volatile("ppu.sched.bound;" ::: "memory");
 
@@ -468,12 +563,62 @@ __forceinline__ __device__ uint4 reduceBulkWithPrefetch(volatile T* srcs[NRANKS]
     sum.packed = add128b(sum, pending[slot]);
     if (rank + window < NRANKS) {
       asm volatile("ppu.sched.bound;" ::: "memory");
-      RemoteBulkLoad128(pending[slot].upacked, (const uint4*)(srcs[rank + window] + offset));
+      if (rank + window == localRank) BulkLoad128(pending[slot].upacked, (const uint4*)(srcs[rank + window] + offset));
+      else RemoteBulkLoad128(pending[slot].upacked, (const uint4*)(srcs[rank + window] + offset));
       // The next add consumes an older slot, not the request just issued.
       asm volatile("ppu.sched.bound;" ::: "memory");
     }
   }
   // Returning the bits also avoids copying the bf16 packed union.
+  return sum.upacked;
+}
+
+// Uncached mirror of reduceBulkWithPrefetch: computes peer addresses on the fly
+// and reduces in fixed batches of kExtUncachedWin.
+template<typename T, int NRANKS>
+__forceinline__ __device__ uint4 reduceBulkBatchedUncached(void* const* peerBuffers, int64_t peerBaseOff, int32_t offset,
+                                                           int firstRank = 0, int localRank = 0) {
+  using PackedStruct = typename PackedOn16Bytes<T>::Type;
+  constexpr int kWin = kExtUncachedWin;
+  PackedStruct sum;
+  PackedStruct batch[kWin];
+  #pragma unroll 1
+  for (int r0 = 0; r0 < NRANKS; r0 += kWin) {
+    // Phase 1: resolve peer pointers before issuing bulk loads so pointer-table
+    // loads (vmem.ld) do not serialize remote bulk loads via the shared vldcnt counter.
+    const volatile T* ptrs[kWin];
+    bool isLocal[kWin];
+    #pragma unroll
+    for (int ii = 0; ii < kWin; ++ii) {
+      if (r0 + ii < NRANKS) {
+        const int r = (firstRank + r0 + ii) % NRANKS;
+        ptrs[ii] = (const volatile T*)peerBuffers[r] + peerBaseOff + offset;
+        isLocal[ii] = (r == localRank);
+      }
+    }
+    asm volatile("ppu.sched.bound;" ::: "memory");
+    // Phase 2: issue the entire batch of bulk loads back-to-back.
+    #pragma unroll
+    for (int ii = 0; ii < kWin; ++ii) {
+      if (r0 + ii < NRANKS) {
+        if (isLocal[ii]) BulkLoad128(batch[ii].upacked, (const uint4*)ptrs[ii]);
+        else RemoteBulkLoad128(batch[ii].upacked, (const uint4*)ptrs[ii]);
+      }
+    }
+    asm volatile("ppu.sched.bound;" ::: "memory");
+    if (r0 == 0) {
+      sum.upacked = batch[0].upacked;
+      #pragma unroll
+      for (int ii = 1; ii < kWin; ++ii) {
+        if (ii < NRANKS) sum.packed = add128b(sum, batch[ii]);
+      }
+    } else {
+      #pragma unroll
+      for (int ii = 0; ii < kWin; ++ii) {
+        if (r0 + ii < NRANKS) sum.packed = add128b(sum, batch[ii]);
+      }
+    }
+  }
   return sum.upacked;
 }
 
@@ -497,7 +642,7 @@ __forceinline__ __device__ uint4 sumInRankOrder(Packed (&vals)[NRANKS], int firs
 }
 
 template<typename T, int NRANKS, int DSTS, int ELT_WISE_TAIL = 0, bool NEXT_PEER_FIRST = false>
-__inline__ __device__ void reduceFromMultiSource(volatile T* srcs[NRANKS], volatile T** dsts, int32_t Npack, int32_t exElts, int32_t warpGroupSize, int32_t wid, int32_t laneId, int firstRank = 0) {
+__inline__ __device__ void reduceFromMultiSource(volatile T* srcs[NRANKS], volatile T** dsts, int32_t Npack, int32_t exElts, int32_t warpGroupSize, int32_t wid, int32_t laneId, int firstRank = 0, int localRank = 0) {
   static constexpr int PACKED_ELTS_PER_THREAD = PACKED_ELEMS_SIZE / sizeof(T);
   static constexpr int PACKED_ELTS_PER_WARP = PACKED_ELTS_PER_THREAD * WARP_SIZE;
   using PackedStruct = typename PackedOn16Bytes<T>::Type;
@@ -508,7 +653,7 @@ __inline__ __device__ void reduceFromMultiSource(volatile T* srcs[NRANKS], volat
   while(wid < Npack) {
     PackedStruct sum;
     if (!NEXT_PEER_FIRST && NRANKS > 8) {
-      sum.upacked = reduceBulkWithPrefetch<T, NRANKS>(srcs, offset);
+      sum.upacked = reduceBulkWithPrefetch<T, NRANKS>(srcs, offset, localRank);
     } else {
       PackedStruct vals[NRANKS];
       constexpr int localSlot = NEXT_PEER_FIRST ? NRANKS - 1 : 0;
@@ -538,14 +683,24 @@ __inline__ __device__ void reduceFromMultiSource(volatile T* srcs[NRANKS], volat
     // srcs/dsts are 512B-aligned and laneOffset*sizeof(T) is a 16B multiple,
     // so the pack tail always stays 128-bit aligned.
     if (laneOffset < alignedEx) {
-      PackedStruct vals[NRANKS];
       int32_t elemOffset = baseOffset + laneOffset;
-      #pragma unroll
-      for (int i = 0; i < NRANKS; ++i) {
-        Load128(vals[i].upacked, (const uint4*)(srcs[i] + elemOffset));
-      }
       PackedStruct sum;
-      sum.upacked = sumInRankOrder(vals, firstRank);
+      if (!NEXT_PEER_FIRST && NRANKS > 8) {
+        Load128(sum.upacked, (const uint4*)(srcs[0] + elemOffset));
+        #pragma unroll
+        for (int i = 1; i < NRANKS; ++i) {
+          PackedStruct val;
+          Load128(val.upacked, (const uint4*)(srcs[i] + elemOffset));
+          sum.packed = add128b(sum, val);
+        }
+      } else {
+        PackedStruct vals[NRANKS];
+        #pragma unroll
+        for (int i = 0; i < NRANKS; ++i) {
+          Load128(vals[i].upacked, (const uint4*)(srcs[i] + elemOffset));
+        }
+        sum.upacked = sumInRankOrder(vals, firstRank);
+      }
       Store128(sum.upacked, (uint4*)(dsts[0] + elemOffset));
       if (DSTS > 1) {
         #pragma unroll
@@ -578,26 +733,131 @@ __inline__ __device__ void reduceFromMultiSource(volatile T* srcs[NRANKS], volat
   }
 }
 
-template<typename T, int NRANKS, int DSTS>
+// Uncached mirror of reduceFromMultiSource: reads directly from peerBuffers (O(1) regs).
+template<typename T, int NRANKS, int ELT_WISE_TAIL = 0>
+__inline__ __device__ void reduceFromMultiSourceUncached(void* const* peerBuffers, int64_t peerBaseOff, volatile T* dst,
+                                                         int32_t Npack, int32_t exElts, int32_t warpGroupSize, int32_t wid,
+                                                         int32_t laneId, int firstRank = 0, int localRank = 0) {
+  static constexpr int PACKED_ELTS_PER_THREAD = PACKED_ELEMS_SIZE / sizeof(T);
+  static constexpr int PACKED_ELTS_PER_WARP = PACKED_ELTS_PER_THREAD * WARP_SIZE;
+  using PackedStruct = typename PackedOn16Bytes<T>::Type;
+
+  const int32_t eltsPerGroup = warpGroupSize * PACKED_ELTS_PER_WARP;
+  int32_t offset = wid * PACKED_ELTS_PER_WARP;
+
+  while (wid < Npack) {
+    PackedStruct sum;
+    sum.upacked = reduceBulkBatchedUncached<T, NRANKS>(peerBuffers, peerBaseOff, offset, firstRank, localRank);
+    BulkStore128(sum.upacked, (uint4*)(dst + offset));
+    offset += eltsPerGroup;
+    wid += warpGroupSize;
+  }
+
+  if (exElts > 0 && wid == Npack) {
+    int32_t baseOffset = offset;
+    int32_t alignedEx = ELT_WISE_TAIL ? (exElts - (exElts % PACKED_ELTS_PER_THREAD)) : exElts;
+    int32_t laneOffset = laneId * PACKED_ELTS_PER_THREAD;
+    if (laneOffset < alignedEx) {
+      int32_t elemOffset = baseOffset + laneOffset;
+      PackedStruct sum;
+      Load128(sum.upacked, (const uint4*)((volatile T*)peerBuffers[firstRank % NRANKS] + peerBaseOff + elemOffset));
+      #pragma unroll 4
+      for (int ii = 1; ii < NRANKS; ++ii) {
+        const int rank = (firstRank + ii) % NRANKS;
+        PackedStruct tmp;
+        Load128(tmp.upacked, (const uint4*)((volatile T*)peerBuffers[rank] + peerBaseOff + elemOffset));
+        sum.packed = add128b(sum, tmp);
+      }
+      Store128(sum.upacked, (uint4*)(dst + elemOffset));
+    }
+
+    if (ELT_WISE_TAIL) {
+      int32_t elemIdx = alignedEx + laneId;
+      if (elemIdx < exElts) {
+        int32_t elemOffset = baseOffset + elemIdx;
+        constexpr int kElemWin = kExtElemWiseWin;
+        T vals[kElemWin];
+        T sum = (T)0;
+        for (int r0 = 0; r0 < NRANKS; r0 += kElemWin) {
+          #pragma unroll
+          for (int ii = 0; ii < kElemWin; ++ii) {
+            if (r0 + ii < NRANKS) {
+              const int rank = (firstRank + r0 + ii) % NRANKS;
+              vals[ii] = (T)((volatile T*)peerBuffers[rank])[peerBaseOff + elemOffset];
+            }
+          }
+          asm volatile("ppu.sched.bound;" ::: "memory");
+          if (r0 == 0) {
+            sum = vals[0];
+            #pragma unroll
+            for (int ii = 1; ii < kElemWin; ++ii) {
+              if (ii < NRANKS) sum = sum + vals[ii];
+            }
+          } else {
+            #pragma unroll
+            for (int ii = 0; ii < kElemWin; ++ii) {
+              if (r0 + ii < NRANKS) sum = sum + vals[ii];
+            }
+          }
+        }
+        dst[elemOffset] = sum;
+      }
+    }
+  }
+}
+
+template<typename T, int NRANKS, int DSTS, bool NEXT_PEER_FIRST = true>
 __inline__ __device__ void reduceFromMultiSourceElemWise(volatile T* srcs[NRANKS], volatile T** dsts, int32_t totalElts, int32_t warpGroupSize, int32_t wid, int32_t laneId, int firstRank = 0) {
   // Load into fixed slots so staggered reads can stay in registers.
   const int zeroSlot = (NRANKS - firstRank) % NRANKS;
   int32_t offset = laneId + wid * WARP_SIZE;
   while(offset < totalElts) {
-    T vals[NRANKS];
-    #pragma unroll
-    for (int i = 0; i < NRANKS; ++i) {
-      vals[i] = srcs[i][offset];
-    }
-    T sum = vals[0];
-    #pragma unroll
-    for (int i = 1; i < NRANKS; ++i) {
-      if (i == zeroSlot) sum = vals[i];
-      else if (i > zeroSlot) sum += vals[i];
-    }
-    #pragma unroll
-    for (int i = 0; i < NRANKS - 1; ++i) {
-      if (i < zeroSlot) sum += vals[i];
+    T sum;
+    if (!NEXT_PEER_FIRST && NRANKS > 8) {
+      constexpr int kElemWin = kExtElemWiseWin;
+      T vals[kElemWin];
+      #pragma unroll
+      for (int i = 0; i < kElemWin; ++i) {
+        vals[i] = (T)srcs[i][offset];
+      }
+      asm volatile("ppu.sched.bound;" ::: "memory");
+      sum = vals[0];
+      #pragma unroll
+      for (int i = 1; i < kElemWin; ++i) {
+        sum = sum + vals[i];
+      }
+      #pragma unroll
+      for (int base = kElemWin; base < NRANKS; base += kElemWin) {
+        #pragma unroll
+        for (int i = 0; i < kElemWin; ++i) {
+          if (base + i < NRANKS) {
+            vals[i] = (T)srcs[base + i][offset];
+          }
+        }
+        asm volatile("ppu.sched.bound;" ::: "memory");
+        #pragma unroll
+        for (int i = 0; i < kElemWin; ++i) {
+          if (base + i < NRANKS) {
+            sum = sum + vals[i];
+          }
+        }
+      }
+    } else {
+      T vals[NRANKS];
+      #pragma unroll
+      for (int i = 0; i < NRANKS; ++i) {
+        vals[i] = srcs[i][offset];
+      }
+      sum = vals[0];
+      #pragma unroll
+      for (int i = 1; i < NRANKS; ++i) {
+        if (i == zeroSlot) sum = vals[i];
+        else if (i > zeroSlot) sum += vals[i];
+      }
+      #pragma unroll
+      for (int i = 0; i < NRANKS - 1; ++i) {
+        if (i < zeroSlot) sum += vals[i];
+      }
     }
     dsts[0][offset] = sum;
 
@@ -608,6 +868,43 @@ __inline__ __device__ void reduceFromMultiSourceElemWise(volatile T* srcs[NRANKS
       }
     }
 
+    offset += warpGroupSize * WARP_SIZE;
+  }
+}
+
+// Uncached mirror of reduceFromMultiSourceElemWise: reads directly from peerBuffers (O(1) regs).
+template<typename T, int NRANKS>
+__inline__ __device__ void reduceFromMultiSourceElemWiseUncached(void* const* peerBuffers, int64_t peerBaseOff, volatile T* dst,
+                                                                 int32_t totalElts, int32_t warpGroupSize, int32_t wid,
+                                                                 int32_t laneId, int firstRank = 0) {
+  constexpr int kElemWin = kExtElemWiseWin;
+  int32_t offset = laneId + wid * WARP_SIZE;
+  while (offset < totalElts) {
+    T vals[kElemWin];
+    T sum = (T)0;
+    for (int r0 = 0; r0 < NRANKS; r0 += kElemWin) {
+      #pragma unroll
+      for (int ii = 0; ii < kElemWin; ++ii) {
+        if (r0 + ii < NRANKS) {
+          const int rank = (firstRank + r0 + ii) % NRANKS;
+          vals[ii] = (T)((volatile T*)peerBuffers[rank])[peerBaseOff + offset];
+        }
+      }
+      asm volatile("ppu.sched.bound;" ::: "memory");
+      if (r0 == 0) {
+        sum = vals[0];
+        #pragma unroll
+        for (int ii = 1; ii < kElemWin; ++ii) {
+          if (ii < NRANKS) sum = sum + vals[ii];
+        }
+      } else {
+        #pragma unroll
+        for (int ii = 0; ii < kElemWin; ++ii) {
+          if (r0 + ii < NRANKS) sum = sum + vals[ii];
+        }
+      }
+    }
+    dst[offset] = sum;
     offset += warpGroupSize * WARP_SIZE;
   }
 }

@@ -23,6 +23,9 @@ CXXFLAGS += -Wno-address-of-temporary
 # hgcc is only used to compile objects; the final .so is linked by gcc
 # (cross ${PPU_TARGET_ARCH}-linux-gnu-g++ when cross compiling), the same
 # way src/Makefile links libpccl.so.
+ifneq ($(MAX_VREGS), 0)
+  HGFLAGS += -maxrregcount=$(MAX_VREGS)
+endif
 HGCC_CFLAGS := $(HGFLAGS) -x hg --no-simt $(INC:%=-I%) $(CXXFLAGS:%=-Xcompiler %)
 
 SRCS := src/plugin.c src/customAllReduceKernels.cu src/customAllGatherKernels.cu \

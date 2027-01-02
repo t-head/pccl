@@ -22,6 +22,12 @@
 #define MAX_ALL_REDUCE_BLOCKS 128
 #define MAX_BLOCK_SIZE 1024
 
+#if defined(__HGGC_ARCH__) && __HGGC_ARCH__ > 150
+#define PCCL_EXT_KERNEL_LAUNCH_BOUNDS __launch_bounds__(MAX_BLOCK_SIZE, 1)
+#else
+#define PCCL_EXT_KERNEL_LAUNCH_BOUNDS
+#endif
+
 static inline int extKernelLLMaxSlots(int eltSize) {
   return EXT_KERNEL_LL_MAX_THREADS * EXT_KERNEL_LL_MAX_ELT_SIZE / eltSize;
 }

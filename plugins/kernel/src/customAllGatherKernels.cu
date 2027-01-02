@@ -24,6 +24,44 @@
 // NOTE: pluginBuildParams adjusts sendbuff to recvbuff + myRank*perRankBytes (in-place
 // position), so sendbuff already points to this rank's per-rank input slice.
 ////////////////////////////////////////////////////////////////////////////////////////////////////
+template <typename T, int NRANKS, int INPUT_ALIGN>
+static __device__ __forceinline__ void oneShotAllGatherBroadcast(const struct oneShotDevParams& params, volatile T* sendbuff,
+                                                                 int32_t bcastOffset, int32_t eltsPerRank, int32_t nWarps,
+                                                                 int32_t wid, int32_t laneId, CachePtrsTag<true>) {
+  static constexpr int PACKED_ELTS_PER_THREAD = PACKED_ELEMS_SIZE / sizeof(T);
+  static constexpr int PACKED_ELTS_PER_WARP = PACKED_ELTS_PER_THREAD * WARP_SIZE;
+  volatile T* bcastDsts[NRANKS];
+  #pragma unroll
+  for (int r = 0; r < NRANKS; r++) {
+    const int rank = (params.myRank + r) % NRANKS;
+    bcastDsts[r] = (T*)params.peerBuffers[rank] + bcastOffset;
+  }
+  if (INPUT_ALIGN) {
+    int32_t copyNpack = eltsPerRank / PACKED_ELTS_PER_WARP;
+    int32_t copyExElts = eltsPerRank % PACKED_ELTS_PER_WARP;
+    broadcastToAllPeers<T, NRANKS>(bcastDsts, sendbuff, copyNpack, copyExElts, nWarps, wid, laneId);
+  } else {
+    broadcastToAllPeersElemWise<T, NRANKS>(bcastDsts, sendbuff, eltsPerRank, nWarps, wid, laneId);
+  }
+}
+
+template <typename T, int NRANKS, int INPUT_ALIGN>
+static __device__ __forceinline__ void oneShotAllGatherBroadcast(const struct oneShotDevParams& params, volatile T* sendbuff,
+                                                                 int32_t bcastOffset, int32_t eltsPerRank, int32_t nWarps,
+                                                                 int32_t wid, int32_t laneId, CachePtrsTag<false>) {
+  static constexpr int PACKED_ELTS_PER_THREAD = PACKED_ELEMS_SIZE / sizeof(T);
+  static constexpr int PACKED_ELTS_PER_WARP = PACKED_ELTS_PER_THREAD * WARP_SIZE;
+  if (INPUT_ALIGN) {
+    int32_t copyNpack = eltsPerRank / PACKED_ELTS_PER_WARP;
+    int32_t copyExElts = eltsPerRank % PACKED_ELTS_PER_WARP;
+    broadcastToAllPeersUncached<T, NRANKS>(params.peerBuffers, bcastOffset, sendbuff, copyNpack, copyExElts,
+                                           nWarps, wid, laneId, params.myRank);
+  } else {
+    broadcastToAllPeersElemWiseUncached<T, NRANKS>(params.peerBuffers, bcastOffset, sendbuff, eltsPerRank,
+                                                   nWarps, wid, laneId, params.myRank);
+  }
+}
+
 template <typename T, int NRANKS, int INPUT_ALIGN, int OUTPUT_ALIGN>
 __global__ void pcclKernel_oneShotAllGatherKernel(struct oneShotDevParams params) {
   static constexpr int PACKED_ELTS_PER_THREAD = PACKED_ELEMS_SIZE / sizeof(T);
@@ -38,12 +76,7 @@ __global__ void pcclKernel_oneShotAllGatherKernel(struct oneShotDevParams params
   const int32_t buffEltsOffset = params.buffEltsPerBlock * bidx;
   const int32_t eltsOffset = params.eltsPerBlock * bidx;
 
-  volatile T* srcPtrs[NRANKS];
-  #pragma unroll
-  for (int ii = 0; ii < NRANKS; ++ii) {
-    int rank = (params.myRank + ii) % NRANKS;
-    srcPtrs[ii] = (T*)params.peerBuffers[rank] + buffEltsOffset;
-  }
+  volatile T* localBuf = (T*)params.peerBuffers[params.myRank] + buffEltsOffset;
 
   // NCCL passes sendbuff as the per-rank slice; eltsOffset/NRANKS selects this
   // block's range; params.myRank * eltsPerRank selects this rank's data.
@@ -65,17 +98,11 @@ __global__ void pcclKernel_oneShotAllGatherKernel(struct oneShotDevParams params
   // Load each 128-bit pack from sendbuff once, fan out to all N peer buffers.
   // dstPtrs[0] is local (BulkStore), dstPtrs[1..N-1] are remote (RemoteBulkStore).
   {
-    int32_t copyNpack = eltsPerRank / PACKED_ELTS_PER_WARP;
-    int32_t copyExElts = eltsPerRank % PACKED_ELTS_PER_WARP;
-    volatile T* bcastDsts[NRANKS];
-    #pragma unroll
-    for (int r = 0; r < NRANKS; r++)
-      bcastDsts[r] = srcPtrs[r] + myBuffOffset;
-
-    if (INPUT_ALIGN)
-      broadcastToAllPeers<T, NRANKS>(bcastDsts, sendbuff, copyNpack, copyExElts, nWarps, wid, laneId);
-    else
-      broadcastToAllPeersElemWise<T, NRANKS>(bcastDsts, sendbuff, eltsPerRank, nWarps, wid, laneId);
+    const int32_t bcastOffset = buffEltsOffset + myBuffOffset;
+    constexpr bool cachePtrs = (INPUT_ALIGN && NRANKS <= kExtMaxCachedRanks) ||
+                               (!INPUT_ALIGN && NRANKS <= kExtElemWiseMaxCachedRanks);
+    oneShotAllGatherBroadcast<T, NRANKS, INPUT_ALIGN>(params, sendbuff, bcastOffset, eltsPerRank, nWarps, wid, laneId,
+                                                      CachePtrsTag<cachePtrs>());
   }
 
   uint32_t barrierFlag = getBarrierFlag<NRANKS>(params.peerBarrierIn, params.myRank, tidx, bidx) + 1;
@@ -102,12 +129,12 @@ __global__ void pcclKernel_oneShotAllGatherKernel(struct oneShotDevParams params
   if (OUTPUT_ALIGN)
     memcpyPackWise<T, 1, 1>(
         recvbuff + (int32_t)peerRank * totalPerRank + perRankOffset,
-        srcPtrs[0] + (int32_t)peerRank * buffEltsPerRank,
+        localBuf + (int32_t)peerRank * buffEltsPerRank,
         peerRankNpack, peerRankExElts, warpGroupSize, widInGroup, laneId);
   else
     memcpyElementWise<T, 1, 1>(
         recvbuff + (int32_t)peerRank * totalPerRank + perRankOffset,
-        srcPtrs[0] + (int32_t)peerRank * buffEltsPerRank,
+        localBuf + (int32_t)peerRank * buffEltsPerRank,
         peerRankElts, warpGroupSize, widInGroup, laneId);
 
   // Make sure every rank is done reading this round before the next round

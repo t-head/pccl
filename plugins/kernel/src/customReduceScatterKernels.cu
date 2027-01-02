@@ -36,8 +36,48 @@
 //   all peers' buffers into recvbuff.  recvCount is split across blocks with
 //   alignElts granularity so RemoteBulkLoad128 addresses are always 512-aligned.
 ////////////////////////////////////////////////////////////////////////////////////////////////////
+template <typename T, int NRANKS, int OUTPUT_ALIGN, int ELT_WISE_TAIL>
+static __device__ __forceinline__ void oneShotReduceScatterReduce(const struct oneShotDevParams& params, volatile T* recvbuff,
+                                                                  int64_t peerBaseOff, int32_t myChunkElts, int32_t nWarps,
+                                                                  int32_t wid, int32_t laneId, CachePtrsTag<true>) {
+  static constexpr int PACKED_ELTS_PER_THREAD = PACKED_ELEMS_SIZE / sizeof(T);
+  static constexpr int PACKED_ELTS_PER_WARP = PACKED_ELTS_PER_THREAD * WARP_SIZE;
+  volatile T* srcs[NRANKS];
+  // Keep uniform offsets together so LSR can retain scalar peer bases with a
+  // shared warp offset, rather than carrying per-peer vector addresses.
+  #pragma unroll
+  for (int ii = 0; ii < NRANKS; ++ii) {
+    int rank = (params.myRank + ii) % NRANKS;
+    srcs[ii] = (volatile T*)params.peerBuffers[rank] + peerBaseOff;
+  }
+  if (OUTPUT_ALIGN) {
+    int32_t reduceNpack = myChunkElts / PACKED_ELTS_PER_WARP;
+    int32_t reduceExElts = myChunkElts % PACKED_ELTS_PER_WARP;
+    reduceFromMultiSource<T, NRANKS, 1, ELT_WISE_TAIL>(srcs, &recvbuff, reduceNpack, reduceExElts, nWarps, wid, laneId);
+  } else {
+    reduceFromMultiSourceElemWise<T, NRANKS, 1>(srcs, &recvbuff, myChunkElts, nWarps, wid, laneId);
+  }
+}
+
+template <typename T, int NRANKS, int OUTPUT_ALIGN, int ELT_WISE_TAIL>
+static __device__ __forceinline__ void oneShotReduceScatterReduce(const struct oneShotDevParams& params, volatile T* recvbuff,
+                                                                  int64_t peerBaseOff, int32_t myChunkElts, int32_t nWarps,
+                                                                  int32_t wid, int32_t laneId, CachePtrsTag<false>) {
+  static constexpr int PACKED_ELTS_PER_THREAD = PACKED_ELEMS_SIZE / sizeof(T);
+  static constexpr int PACKED_ELTS_PER_WARP = PACKED_ELTS_PER_THREAD * WARP_SIZE;
+  if (OUTPUT_ALIGN) {
+    int32_t reduceNpack = myChunkElts / PACKED_ELTS_PER_WARP;
+    int32_t reduceExElts = myChunkElts % PACKED_ELTS_PER_WARP;
+    reduceFromMultiSourceUncached<T, NRANKS, ELT_WISE_TAIL>(params.peerBuffers, peerBaseOff, recvbuff, reduceNpack,
+                                                            reduceExElts, nWarps, wid, laneId, params.myRank, params.myRank);
+  } else {
+    reduceFromMultiSourceElemWiseUncached<T, NRANKS>(params.peerBuffers, peerBaseOff, recvbuff, myChunkElts,
+                                                     nWarps, wid, laneId, params.myRank);
+  }
+}
+
 template <typename T, int NRANKS, int INPUT_ALIGN, int OUTPUT_ALIGN, int ELT_WISE_TAIL>
-__global__ void pcclKernel_oneShotReduceScatterKernel(struct oneShotDevParams params) {
+__global__ void PCCL_EXT_KERNEL_LAUNCH_BOUNDS pcclKernel_oneShotReduceScatterKernel(struct oneShotDevParams params) {
   static constexpr int PACKED_ELTS_PER_THREAD = PACKED_ELEMS_SIZE / sizeof(T);
   static constexpr int PACKED_ELTS_PER_WARP = PACKED_ELTS_PER_THREAD * WARP_SIZE;
 
@@ -105,27 +145,12 @@ __global__ void pcclKernel_oneShotReduceScatterKernel(struct oneShotDevParams pa
     int32_t myChunkElts = min(chunksPerWarpIter, max(0, recvCount - blockOffsetInChunk));
 
     if (myChunkElts > 0) {
-      volatile T* srcs[NRANKS];
-      // Keep uniform offsets together so LSR can retain scalar peer bases with a
-      // shared warp offset, rather than carrying per-peer vector addresses.
-      #pragma unroll
-      for (int ii = 0; ii < NRANKS; ++ii) {
-        int rank = (params.myRank + ii) % NRANKS;
-        srcs[ii] = (volatile T*)params.peerBuffers[rank]
-                 + ((int64_t)(params.myRank * chunkStride) + blockOffsetInChunk);
-      }
-
       volatile T* recvbuff = (volatile T*)params.recvbuff + blockOffsetInChunk;
-
-      int32_t reduceNpack = myChunkElts / PACKED_ELTS_PER_WARP;
-      int32_t reduceExElts = myChunkElts % PACKED_ELTS_PER_WARP;
-
-      if (OUTPUT_ALIGN)
-        reduceFromMultiSource<T, NRANKS, 1, ELT_WISE_TAIL>(srcs, &recvbuff, reduceNpack, reduceExElts,
-                                                            nWarps, wid, laneId);
-      else
-        reduceFromMultiSourceElemWise<T, NRANKS, 1>(srcs, &recvbuff, myChunkElts,
-                                                     nWarps, wid, laneId);
+      const int64_t peerBaseOff = (int64_t)(params.myRank * chunkStride) + blockOffsetInChunk;
+      constexpr bool cachePtrs = (OUTPUT_ALIGN && NRANKS <= kExtMaxCachedRanks) ||
+                                 (!OUTPUT_ALIGN && NRANKS <= kExtElemWiseMaxCachedRanks);
+      oneShotReduceScatterReduce<T, NRANKS, OUTPUT_ALIGN, ELT_WISE_TAIL>(params, recvbuff, peerBaseOff, myChunkElts,
+                                                                         nWarps, wid, laneId, CachePtrsTag<cachePtrs>());
     }
   }
 
