@@ -113,6 +113,11 @@ void* ncclGinProgress(struct pcclGinState* ginState_) {
 
 NCCL_PARAM(GinNconnections, "GIN_NCONNECTIONS", -2);
 
+bool pcclGinDeviceMatchesNet(const ncclNetProperties_t& netProps, const ncclNetProperties_v12_t& ginProps) {
+  return netProps.guid == ginProps.guid && netProps.port == ginProps.port &&
+         netProps.pciPath && ginProps.pciPath && strcmp(netProps.pciPath, ginProps.pciPath) == 0;
+}
+
 static ncclResult_t pcclGinGetDeviceFromNetDevice(struct pcclComm* comm, int netDev, int* ginDev) {
   struct pcclGinState* ginState = &comm->sharedRes->ginState;
   *ginDev = netDev;
@@ -127,8 +132,7 @@ static ncclResult_t pcclGinGetDeviceFromNetDevice(struct pcclComm* comm, int net
   for (int dev = 0; dev < ndev; dev++) {
     ncclNetProperties_v12_t ginProps = {};
     NCCLCHECK(ginState->ncclGin->getProperties(dev, &ginProps));
-    if (netProps.guid == ginProps.guid && netProps.port == ginProps.port &&
-        netProps.pciPath && ginProps.pciPath && strcmp(netProps.pciPath, ginProps.pciPath) == 0) {
+    if (pcclGinDeviceMatchesNet(netProps, ginProps)) {
       *ginDev = dev;
       return ncclSuccess;
     }

@@ -58,6 +58,7 @@ struct ncclPeerInfo {
   int version;
   ncclGinType_t supportedGinType;
   bool crossNicSupport;
+  bool rmaPluginAvailable;
   bool cuMemGdrSupport;
   bool rmaPlatformSupport;
   uint8_t okiEnable;
