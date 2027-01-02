@@ -61,8 +61,8 @@ static inline size_t computeDevMemTotalSize(const struct devRegionConfig config[
 
 struct twoShotDevParams{
   int32_t eltsTotal;
-  uint32_t eltsPerBlock;
-  uint32_t buffEltsPerBlock;
+  int32_t eltsPerBlock;
+  int32_t buffEltsPerBlock;
   uint32_t barrierFlag;
   uint8_t myRank;
   uint32_t* abortFlag;
@@ -95,11 +95,12 @@ struct twoShotDevParams{
     recvbuff = params.recvbuff;
   }
 };
+static_assert(sizeof(twoShotDevParams) < 512, "twoShotDevParams must be smaller than 512 bytes");
 
 struct twoShotRegDevParams{
   int32_t eltsTotal;
-  uint32_t eltsPerBlock;
-  uint32_t buffEltsPerBlock;
+  int32_t eltsPerBlock;
+  int32_t buffEltsPerBlock;
   uint32_t barrierFlag;
   uint8_t myRank;
   uint32_t* abortFlag;
@@ -138,10 +139,11 @@ struct twoShotRegDevParams{
     peerRmtAddrs = (volatile void**)params.peerPtrTables[DEV_REGION_PEER_RMT_ADDR];
   }
 };
+static_assert(sizeof(twoShotRegDevParams) < 512, "twoShotRegDevParams must be smaller than 512 bytes");
 
 struct oneShotLLDevParams {
   int32_t eltsTotal;
-  uint32_t eltsPerBlock;
+  int32_t eltsPerBlock;
   uint8_t myRank;
   uint32_t* abortFlag;
 
@@ -162,6 +164,7 @@ struct oneShotLLDevParams {
     recvbuff = params.recvbuff;
   }
 };
+static_assert(sizeof(oneShotLLDevParams) < 512, "oneShotLLDevParams must be smaller than 512 bytes");
 
 struct oneShotPushDevParams {
   int32_t eltsTotal;
@@ -184,6 +187,7 @@ struct oneShotPushDevParams {
     recvbuff = params.recvbuff;
   }
 };
+static_assert(sizeof(oneShotPushDevParams) < 512, "oneShotPushDevParams must be smaller than 512 bytes");
 
 // Forward declarations of the AllReduce kernel templates. The definitions and
 // explicit instantiations live in customAllReduceKernels.cu; these declarations

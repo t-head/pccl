@@ -36,14 +36,14 @@ typedef enum {
 
 typedef struct {
   int topoId;           // should exactly match ExtTopo enum index
-  int boundLow;         // lower size bound (bytes)
-  int boundHigh;        // upper size bound for AllReduce (bytes)
-  int oneShotLLBoundHigh; // upper size limit for ONESHOT_LL strategy (bytes)
-  int oneShotPushBoundHigh; // default upper size limit for ONESHOT_PUSH (bytes)
-  int twoShotSwitchPoint; // -1 means use boundHigh
+  size_t boundLow;         // lower size bound (bytes)
+  size_t boundHigh;        // upper size bound for AllReduce (bytes)
+  size_t oneShotLLBoundHigh; // upper size limit for ONESHOT_LL strategy (bytes)
+  size_t oneShotPushBoundHigh; // default upper size limit for ONESHOT_PUSH (bytes)
+  ssize_t twoShotSwitchPoint; // -1 means use boundHigh
   int maxBlockNum;
-  int agBoundHigh;      // max total bytes for AllGather ext-kernel
-  int rsBoundHigh;      // max total bytes for ReduceScatter ext-kernel
+  size_t agBoundHigh;      // max total bytes for AllGather ext-kernel
+  size_t rsBoundHigh;      // max total bytes for ReduceScatter ext-kernel
 } extTopoConfig;
 
 extern const extTopoConfig topoConfigs[];
