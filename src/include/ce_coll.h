@@ -18,17 +18,6 @@
 #include "sym_kernels.h"
 #include "check_items.h"
 
-enum pcclCeBroadcastAlgo {
-  PCCL_CE_BCAST_ALGO_DIRECT = 0,
-  PCCL_CE_BCAST_ALGO_SCATTER_ALLGATHER = 1,
-};
-
-struct pcclCeBroadcastConfig {
-  PPU_TYPE ppuType;
-  int nRanks;
-  size_t scatterAgMinBytes;
-};
-
 enum pcclCeShmPhase { ceShmReady, ceShmForward, ceShmComplete, ceShmPhaseCount };
 enum pcclCeShmMode { ceShmKernel = 0, ceShmWrite64 = 1, ceShmMemcpy = 2 };
 static constexpr uint32_t ceShmGraphValue = 1;
@@ -159,7 +148,6 @@ ncclResult_t ncclCeLaunchBatchOps(ncclComm_t comm, struct ncclCeCollArgs* args,
 ncclResult_t pcclCeLaunchBatchOpsImpl(ncclComm_t comm, struct ncclCeCollArgs* args,
                                       const struct ncclCeBatchOpsParams* params, hggcStream_t stream);
 int64_t pcclParamCeBroadcastAlgo();
-int64_t pcclParamCeBroadcastScatterAgMinSize();
 
 ncclResult_t ncclLaunchCeColl(ncclComm_t comm, struct ncclKernelPlan* plan);
 ncclResult_t ncclCeBroadcast(ncclComm_t comm, struct ncclCeCollArgs* args, hggcStream_t stream);

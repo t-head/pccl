@@ -15,10 +15,40 @@
 #include "symmetric.h"
 #include "utils.h"
 #include "dev_runtime.h"
+#include "ce_coll_direct_tree.h"
 #include <algorithm>
+#include <cmath>
+#include <cstring>
 
 PCCL_PARAM(CeAg2StageMinSize, "CE_AG_2STAGE_MIN_SIZE", 0);
 PCCL_PARAM(CeAg2StageOptMinSize, "CE_AG_2STAGE_OPT_MIN_SIZE", 0);
+
+namespace {
+
+enum broadcastAlgo {
+  BCAST_ALGO_DIRECT = 0,
+  BCAST_ALGO_SINGLE_TREE = 1,
+  BCAST_ALGO_MULTI_TREE = 2,
+};
+
+struct broadcastConfig {
+  PPU_TYPE ppuType;
+  int nRanks;
+  size_t multiTreeMinBytes;  // threshold to switch from DIRECT / SINGLE_TREE to MULTI_TREE
+  size_t sliceEquivBytes;    // alpha_eff * BW_agg in bytes for K* = round(sqrt((H-1)*B / sliceEquivBytes))
+};
+
+// CE broadcast tuning table for direct-connect platforms.
+const struct broadcastConfig broadcastConfigs[] = {
+// ppuType,     nRanks, multiTreeMinBytes, sliceEquivBytes
+  { _PPU_ZW810E, 4,     1_MB,              1_MB },
+  { _PPU_ZW810E, 8,     1_MB,              2_MB },
+  { _ZW_M890L,   4,     2_MB,              2_MB },
+  { _ZW_M890L,   8,     1_MB,              4_MB },
+};
+const int broadcastConfigsCount = sizeof(broadcastConfigs) / sizeof(broadcastConfigs[0]);
+
+}  // namespace
 
 struct pcclCeAllGatherStrategy {
   int peerNumStage1;
@@ -31,6 +61,8 @@ struct pcclCeDirectCollConfig {
   // when the communicator is finalized to ensure proper resource cleanup
   struct pcclCeAllGatherStrategy* agOneStageStrategy;
   struct pcclCeAllGatherStrategy* agTwoStageStrategy;
+  int* topoArray;
+  struct rootPlans* bcastPlans;
 };
 
 // Machine types that support two-stage topology optimization for CE allgather
@@ -52,7 +84,6 @@ static inline bool isCeAllGatherTwoStageSupported(PPU_TYPE ppuType) {
 
 ncclResult_t pcclCeDirectInitConfigs(ncclComm_t comm) {
   ncclResult_t ret = ncclSuccess;
-  int* topoArray = nullptr;
   struct pcclCeDirectCollConfig* config = nullptr;
   struct pcclCeAllGatherStrategy* strategy = nullptr;
   NCCLCHECKGOTO(ncclCalloc(&config, 1), ret, fail);
@@ -63,6 +94,14 @@ ncclResult_t pcclCeDirectInitConfigs(ncclComm_t comm) {
   config->agOneStageStrategy->peerNumStage2 = 0;
   for (int i = 0; i < comm->nRanks - 1; i++) {
     config->agOneStageStrategy->icnConnectedPeers[i] = (i + comm->rank + 1) % comm->nRanks;
+  }
+
+  // Capture direct ICN link multiplicity matrix for topology-aware CE collectives.
+  if (comm->nNodes == 1 && comm->nRanks >= 2 && comm->nRanks <= maxTreeRanks &&
+      comm->topo->nodes[NVS].count == 0) {
+    NCCLCHECKGOTO(ncclCalloc(&config->topoArray, (size_t)comm->nRanks * comm->nRanks), ret, fail);
+    NCCLCHECKGOTO(pcclFillPPUTopoArray(config->topoArray, comm), ret, fail);
+    NCCLCHECKGOTO(ncclCalloc(&config->bcastPlans, comm->nRanks), ret, fail);
   }
 
   if (comm->nRanks != 8) return ncclSuccess;
@@ -79,9 +118,8 @@ ncclResult_t pcclCeDirectInitConfigs(ncclComm_t comm) {
 
   // Apply topology optimization for specific PPU hardware types when running with 8 ranks
   // See ceAllGatherTwoStageTypes for supported machine types
-  if (comm->topo->nodes[NVS].count == 0 && isCeAllGatherTwoStageSupported(comm->ppuType)) {
-    NCCLCHECKGOTO(ncclCalloc(&topoArray, (size_t)comm->nRanks * comm->nRanks), ret, fail);
-    NCCLCHECKGOTO(pcclFillPPUTopoArray(topoArray, comm), ret, fail);
+  if (config->topoArray != nullptr && isCeAllGatherTwoStageSupported(comm->ppuType)) {
+    int* topoArray = config->topoArray;
     int directPeers = 0;
     for (int peer = 0; peer < comm->nRanks; peer++) {
       if (peer != comm->rank) {
@@ -119,13 +157,13 @@ ncclResult_t pcclCeDirectInitConfigs(ncclComm_t comm) {
       strategy->peerNumStage1 = 4;
       strategy->peerNumStage2 = 3;
     }
-    NCCLCHECKGOTO(ncclFree(topoArray), ret, fail);
   }
 
   return ret;
 fail:
-  NCCLCHECKIGNORE(ncclFree(topoArray), ret);
   if (config != nullptr) {
+    NCCLCHECKIGNORE(ncclFree(config->bcastPlans), ret);
+    NCCLCHECKIGNORE(ncclFree(config->topoArray), ret);
     NCCLCHECKIGNORE(ncclFree(config->agTwoStageStrategy), ret);
     NCCLCHECKIGNORE(ncclFree(config->agOneStageStrategy), ret);
     NCCLCHECKIGNORE(ncclFree(config), ret);
@@ -137,6 +175,8 @@ fail:
 ncclResult_t pcclCeDirectFreeConfigs(ncclComm_t comm) {
   struct pcclCeDirectCollConfig* config = (struct pcclCeDirectCollConfig*)comm->ceCollConfigs;
   if (config == nullptr) return ncclSuccess;
+  NCCLCHECK(ncclFree(config->bcastPlans));
+  NCCLCHECK(ncclFree(config->topoArray));
   NCCLCHECK(ncclFree(config->agTwoStageStrategy));
   NCCLCHECK(ncclFree(config->agOneStageStrategy));
   NCCLCHECK(ncclFree(config));
@@ -144,149 +184,279 @@ ncclResult_t pcclCeDirectFreeConfigs(ncclComm_t comm) {
   return ncclSuccess;
 }
 
-// CE broadcast algorithm selection table for direct-connect platforms.
-static const struct pcclCeBroadcastConfig ceDirectBroadcastConfigs[] = {
-// ppuType,     nRanks, scatterAgMinBytes
-  { _ZW_M890L,   4,     4_MB },
-  { _ZW_M890L,   8,     8_MB },
-  { _PPU_ZW810E, 4,     1_MB },
-  { _PPU_ZW810E, 8,     2_MB },
-};
-static const int ceDirectBroadcastConfigsCount = sizeof(ceDirectBroadcastConfigs) / sizeof(ceDirectBroadcastConfigs[0]);
-
-static enum pcclCeBroadcastAlgo pcclCeDirectBroadcastSelectAlgo(PPU_TYPE ppuType, int nRanks, size_t totalBytes) {
-  if (totalBytes == 0 || nRanks <= 2) return PCCL_CE_BCAST_ALGO_DIRECT;
-  int64_t overrideAlgo = pcclParamCeBroadcastAlgo();
-  if (overrideAlgo == PCCL_CE_BCAST_ALGO_DIRECT) return PCCL_CE_BCAST_ALGO_DIRECT;
-  if (overrideAlgo == PCCL_CE_BCAST_ALGO_SCATTER_ALLGATHER) return PCCL_CE_BCAST_ALGO_SCATTER_ALLGATHER;
-
-  int64_t overrideMinSize = pcclParamCeBroadcastScatterAgMinSize();
-  if (overrideMinSize >= 0) {
-    return (totalBytes >= static_cast<size_t>(overrideMinSize))
-        ? PCCL_CE_BCAST_ALGO_SCATTER_ALLGATHER : PCCL_CE_BCAST_ALGO_DIRECT;
-  }
-
-  for (int i = 0; i < ceDirectBroadcastConfigsCount; i++) {
-    if (ceDirectBroadcastConfigs[i].ppuType == ppuType && ceDirectBroadcastConfigs[i].nRanks == nRanks) {
-      return (totalBytes >= ceDirectBroadcastConfigs[i].scatterAgMinBytes)
-          ? PCCL_CE_BCAST_ALGO_SCATTER_ALLGATHER : PCCL_CE_BCAST_ALGO_DIRECT;
+static const struct broadcastConfig* broadcastGetConfig(PPU_TYPE ppuType, int nRanks) {
+  for (int i = 0; i < broadcastConfigsCount; i++) {
+    if (broadcastConfigs[i].ppuType == ppuType && broadcastConfigs[i].nRanks == nRanks) {
+      return &broadcastConfigs[i];
     }
   }
-  return PCCL_CE_BCAST_ALGO_DIRECT;
+  return nullptr;
 }
 
-ncclResult_t pcclCeDirectBroadcast(ncclComm_t comm, struct ncclCeCollArgs* args, hggcStream_t stream) {
-  ncclResult_t ret = ncclSuccess;
+static struct rootPlans* broadcastGetRootPlans(ncclComm_t comm, int rootRank) {
+  struct pcclCeDirectCollConfig* config = (struct pcclCeDirectCollConfig*)comm->ceCollConfigs;
+  if (config == nullptr || config->topoArray == nullptr || config->bcastPlans == nullptr) return nullptr;
+  if (rootRank < 0 || rootRank >= comm->nRanks) return nullptr;
+  struct rootPlans* rp = &config->bcastPlans[rootRank];
+  if (rp->initialized) return rp;
+  rp->initialized = true;
+  initRootPlans(comm->nRanks, config->topoArray, rootRank, comm->rank, rp);
+  return rp;
+}
 
+// ============================================================================
+// CE Direct Broadcast selection & execution
+// ============================================================================
+
+static ncclResult_t broadcastSelectAlgo(ncclComm_t comm, const struct rootPlans* rp, size_t totalBytes, enum broadcastAlgo* algoOut) {
+  int64_t overrideAlgo = pcclParamCeBroadcastAlgo();
+  if (overrideAlgo != -1) {
+    switch (overrideAlgo) {
+      case BCAST_ALGO_DIRECT:
+        *algoOut = BCAST_ALGO_DIRECT;
+        return ncclSuccess;
+      case BCAST_ALGO_MULTI_TREE:
+        if (comm->nRanks > 2 && rp && rp->multiTree.valid) {
+          *algoOut = BCAST_ALGO_MULTI_TREE;
+          return ncclSuccess;
+        }
+        break;
+      case BCAST_ALGO_SINGLE_TREE:
+        if (comm->nRanks > 2 && rp && !rp->rootDirectAllIcn && rp->singleTree.valid) {
+          *algoOut = BCAST_ALGO_SINGLE_TREE;
+          return ncclSuccess;
+        }
+        break;
+      default:
+        break;
+    }
+    ERROR("Unsupported PCCL_CE_BROADCAST_ALGO=%ld for CE Direct Broadcast (nRanks=%d rootDirectAllIcn=%d singleValid=%d multiValid=%d; supported: 0=DIRECT, 1=SINGLE_TREE, 2=MULTI_TREE)",
+          (long)overrideAlgo, comm->nRanks, rp ? (int)rp->rootDirectAllIcn : 0,
+          rp ? (int)rp->singleTree.valid : 0, rp ? (int)rp->multiTree.valid : 0);
+    return ncclInvalidUsage;
+  }
+
+  if (totalBytes == 0 || comm->nRanks <= 2) {
+    *algoOut = BCAST_ALGO_DIRECT;
+    return ncclSuccess;
+  }
+
+  const struct broadcastConfig* cfg = broadcastGetConfig(comm->ppuType, comm->nRanks);
+  if (cfg != nullptr && totalBytes >= cfg->multiTreeMinBytes && rp && rp->multiTree.valid) {
+    *algoOut = BCAST_ALGO_MULTI_TREE;
+    return ncclSuccess;
+  }
+  *algoOut = (rp && !rp->rootDirectAllIcn && rp->singleTree.valid) ? BCAST_ALGO_SINGLE_TREE : BCAST_ALGO_DIRECT;
+  return ncclSuccess;
+}
+
+static size_t broadcastPipeSlices(size_t totalBytes, int maxDepth, size_t sliceEquivBytes) {
+  if (maxDepth <= 1 || sliceEquivBytes == 0) return 1;
+  double kOpt = std::sqrt((double)(maxDepth - 1) * (double)totalBytes / (double)sliceEquivBytes);
+  size_t k = (size_t)std::llround(kOpt);
+  if (k < 1) k = 1;
+  if (k > 128) k = 128;
+  return k;
+}
+
+static ncclResult_t broadcastRunTreePlan(ncclComm_t comm, struct ncclCeCollArgs* args, const struct treePlan* plan,
+                                          size_t numSlices, hggcStream_t stream) {
   const size_t totalBytes = args->nElts * args->eltSize;
   uint8_t* mySendBuff = (uint8_t*)args->sendBuff;
   uint8_t* myRecvBuff = (uint8_t*)args->recvBuff;
-  int rootRank = args->rootRank;
-  void* peerDstPtr;
-  size_t offset;
-  enum pcclCeBroadcastAlgo algo = pcclCeDirectBroadcastSelectAlgo(comm->ppuType, comm->nRanks, totalBytes);
+  const int rootRank = args->rootRank;
+  const bool outOfPlace = (mySendBuff != myRecvBuff);
+  // Schedule planned root writeback unconditionally when supported, because
+  // non-root ranks may alias sendBuff == recvBuff even when root is out-of-place.
+  const bool useRxWriteback = plan->hasRootWriteback;
 
+  // Pre-resolve peer receive buffer base pointers.
+  uint8_t* peerRecvBases[maxTreeRanks] = {};
+  const size_t recvBaseOffset = myRecvBuff - (uint8_t*)args->recvWin->userPtr;
+  for (int i = 0; i < plan->numMyEdges; i++) {
+    int dst = plan->myEdges[i].dstRank;
+    if (peerRecvBases[dst] == nullptr) {
+      void* ptr = nullptr;
+      NCCLCHECK(ncclDevrGetLsaRankPtr(comm, args->recvWin, recvBaseOffset, dst, &ptr));
+      peerRecvBases[dst] = (uint8_t*)ptr;
+    }
+  }
+  if (useRxWriteback && plan->numMyRootWbEdges > 0 && peerRecvBases[rootRank] == nullptr) {
+    void* ptr = nullptr;
+    NCCLCHECK(ncclDevrGetLsaRankPtr(comm, args->recvWin, recvBaseOffset, rootRank, &ptr));
+    peerRecvBases[rootRank] = (uint8_t*)ptr;
+  }
+
+  // Stack-backed batch descriptor arrays (zero per-call heap allocations).
+  static constexpr size_t maxBatchOps = maxTreeEdges + maxTrees + 2;
+  void* srcs[maxBatchOps];
+  void* dsts[maxBatchOps];
+  size_t sizes[maxBatchOps];
+  int32_t targets[maxBatchOps];
   struct ncclCeBatchOpsParams batchOpsParams = {};
-  NCCLCHECKGOTO(ncclCeInitBatchOpsParams(&batchOpsParams, comm->nRanks), ret, fail);
+  batchOpsParams.srcs = srcs;
+  batchOpsParams.dsts = dsts;
+  batchOpsParams.sizes = sizes;
+  batchOpsParams.targets = targets;
+
+  const size_t numTrees = (size_t)plan->numTrees;
+  const size_t totalSubChunks = numSlices * numTrees;
+  const bool align512 = (totalBytes >= totalSubChunks * 1024);
+  const size_t totalSteps = numSlices + (size_t)plan->maxDepth - 1;
+
+  // Return the byte offset of cut point `idx` when partitioning [0, totalBytes) into `totalSubChunks` contiguous chunks: 
+  // chunk `idx` spans [subChunkBoundary(idx), subChunkBoundary(idx + 1)).
+  auto subChunkBoundary = [&](size_t idx) -> size_t {
+    if (idx == 0) return 0;
+    if (idx >= totalSubChunks) return totalBytes;
+    size_t q = totalBytes / totalSubChunks;
+    size_t r = totalBytes % totalSubChunks;
+    size_t pos = idx * q + (idx * r) / totalSubChunks;
+    if (align512) {
+      pos = (pos + 255) & ~(size_t)511;
+      if (pos > totalBytes) pos = totalBytes;
+    }
+    return pos;
+  };
+
+  // Enqueue a DMA copy op into batchOpsParams, coalescing it with the previous op
+  // when targeting the same rank with contiguous src/dst ranges (e.g., adjacent
+  // sub-chunks sharing an ICN2 link) to reduce launch overhead and enlarge transfers.
+  auto appendOpCoalesced = [&](int32_t target, void* src, void* dst, size_t size) {
+    if (size == 0) return;
+    if (batchOpsParams.numOps > 0) {
+      size_t last = batchOpsParams.numOps - 1;
+      if (batchOpsParams.targets[last] == target &&
+          (uint8_t*)batchOpsParams.srcs[last] + batchOpsParams.sizes[last] == (uint8_t*)src &&
+          (uint8_t*)batchOpsParams.dsts[last] + batchOpsParams.sizes[last] == (uint8_t*)dst) {
+        batchOpsParams.sizes[last] += size;
+        return;
+      }
+    }
+    batchOpsParams.targets[batchOpsParams.numOps] = target;
+    batchOpsParams.srcs[batchOpsParams.numOps] = src;
+    batchOpsParams.dsts[batchOpsParams.numOps] = dst;
+    batchOpsParams.sizes[batchOpsParams.numOps] = size;
+    batchOpsParams.numOps++;
+  };
+
+  auto appendTreeSubChunk = [&](size_t s, uint8_t treeIdx, int32_t dstRank, uint8_t* srcBase) {
+    size_t idx = s * numTrees + (size_t)treeIdx;
+    size_t chunkStart = subChunkBoundary(idx);
+    size_t chunkEnd = subChunkBoundary(idx + 1);
+    size_t chunkBytes = chunkEnd - chunkStart;
+    if (chunkBytes == 0) return;
+    appendOpCoalesced(dstRank, (void*)(srcBase + chunkStart), (void*)(peerRecvBases[dstRank] + chunkStart), chunkBytes);
+  };
+
+  for (size_t step = 0; step < totalSteps; step++) {
+    batchOpsParams.numOps = 0;
+
+    // Fallback local D2D copy on root when reverse incoming links are unavailable for writeback.
+    if (comm->rank == rootRank && outOfPlace && !useRxWriteback && step < numSlices) {
+      size_t sliceStart = subChunkBoundary(step * numTrees);
+      size_t sliceEnd = subChunkBoundary((step + 1) * numTrees);
+      appendOpCoalesced(rootRank, (void*)(mySendBuff + sliceStart), (void*)(myRecvBuff + sliceStart), sliceEnd - sliceStart);
+    }
+
+    for (int i = 0; i < plan->numMyEdges; i++) {
+      const struct treeEdge& edge = plan->myEdges[i];
+      if (step + 1 < (size_t)edge.depth) continue;
+      size_t s = step + 1 - (size_t)edge.depth;
+      if (s >= numSlices) continue;
+      appendTreeSubChunk(s, edge.treeIdx, edge.dstRank, comm->rank == rootRank ? mySendBuff : myRecvBuff);
+    }
+
+    // Out-of-place root copy via idle incoming ICN links at depth 2 (zero extra steps).
+    if (useRxWriteback && plan->numMyRootWbEdges > 0 && step >= 1 && (step - 1) < numSlices) {
+      size_t s = step - 1;
+      for (int i = 0; i < plan->numMyRootWbEdges; i++) {
+        appendTreeSubChunk(s, plan->myRootWbEdges[i].treeIdx, rootRank, myRecvBuff);
+      }
+    }
+
+    if (batchOpsParams.numOps > 0) {
+      NCCLCHECK(pcclCeLaunchBatchOpsMultiStream(comm, args, &batchOpsParams, stream));
+    }
+    NCCLCHECK(ncclMemOpSync(comm, args, stream));
+  }
+
+  return ncclSuccess;
+}
+
+ncclResult_t pcclCeDirectBroadcast(ncclComm_t comm, struct ncclCeCollArgs* args, hggcStream_t stream) {
+  const size_t totalBytes = args->nElts * args->eltSize;
+  uint8_t* mySendBuff = (uint8_t*)args->sendBuff;
+  uint8_t* myRecvBuff = (uint8_t*)args->recvBuff;
+  const int rootRank = args->rootRank;
+  struct rootPlans* rp = broadcastGetRootPlans(comm, rootRank);
+  enum broadcastAlgo algo = BCAST_ALGO_DIRECT;
+  NCCLCHECK(broadcastSelectAlgo(comm, rp, totalBytes, &algo));
 
   INFO(NCCL_TUNING, "CE Direct Broadcast rank %d ppuType %d root %d bytes %zu algo %d graph %d",
        comm->rank, (int)comm->ppuType, rootRank, totalBytes, (int)algo,
        (int)ncclCudaGraphValid(comm->planner.capturingGraph));
 
   // Ensure all ranks are ready before starting transfers
-  NCCLCHECKGOTO(ncclMemOpSync(comm, args, stream), ret, fail);
+  NCCLCHECK(ncclMemOpSync(comm, args, stream));
 
-  if (totalBytes != 0 && algo == PCCL_CE_BCAST_ALGO_DIRECT) {
-    if (comm->rank == rootRank) {
-      if (mySendBuff != myRecvBuff) {
-        batchOpsParams.targets[batchOpsParams.numOps] = rootRank;
-        batchOpsParams.srcs[batchOpsParams.numOps] = (void*)mySendBuff;
-        batchOpsParams.dsts[batchOpsParams.numOps] = (void*)myRecvBuff;
-        batchOpsParams.sizes[batchOpsParams.numOps] = totalBytes;
-        batchOpsParams.numOps++;
-      }
-
-      offset = myRecvBuff - (uint8_t*)args->recvWin->userPtr;
-      for (int r = 1; r < comm->nRanks; r++) {
-        int dstRank = (rootRank + r) % comm->nRanks;
-        NCCLCHECKGOTO(ncclDevrGetLsaRankPtr(comm, args->recvWin, offset, dstRank, &peerDstPtr), ret, fail);
-        batchOpsParams.targets[batchOpsParams.numOps] = dstRank;
-        batchOpsParams.srcs[batchOpsParams.numOps] = (void*)mySendBuff;
-        batchOpsParams.dsts[batchOpsParams.numOps] = peerDstPtr;
-        batchOpsParams.sizes[batchOpsParams.numOps] = totalBytes;
-        batchOpsParams.numOps++;
-      }
-      NCCLCHECKGOTO(pcclCeLaunchBatchOpsMultiStream(comm, args, &batchOpsParams, stream), ret, fail);
-    }
-  } else if (totalBytes != 0) {
-    size_t chunkStride = totalBytes >= (size_t)comm->nRanks * 512
-        ? ROUNDUP(DIVUP(totalBytes, (size_t)comm->nRanks), 512)
-        : DIVUP(totalBytes, (size_t)comm->nRanks);
-
-    // Stage 1: Scatter root's buffer into 1/N chunks across all ranks
-    if (comm->rank == rootRank) {
-      for (int r = 0; r < comm->nRanks; r++) {
-        int dstRank = (rootRank + r) % comm->nRanks;
-        size_t chunkStart = std::min((size_t)dstRank * chunkStride, totalBytes);
-        size_t chunkEnd = std::min(chunkStart + chunkStride, totalBytes);
-        size_t chunkBytes = chunkEnd - chunkStart;
-        if (chunkBytes == 0) continue;
-
-        if (dstRank == rootRank) {
-          if (mySendBuff != myRecvBuff) {
-            batchOpsParams.targets[batchOpsParams.numOps] = rootRank;
-            batchOpsParams.srcs[batchOpsParams.numOps] = (void*)(mySendBuff + chunkStart);
-            batchOpsParams.dsts[batchOpsParams.numOps] = (void*)(myRecvBuff + chunkStart);
-            batchOpsParams.sizes[batchOpsParams.numOps] = chunkBytes;
-            batchOpsParams.numOps++;
-          }
-        } else {
-          offset = (myRecvBuff + chunkStart) - (uint8_t*)args->recvWin->userPtr;
-          NCCLCHECKGOTO(ncclDevrGetLsaRankPtr(comm, args->recvWin, offset, dstRank, &peerDstPtr), ret, fail);
-          batchOpsParams.targets[batchOpsParams.numOps] = dstRank;
-          batchOpsParams.srcs[batchOpsParams.numOps] = (void*)(mySendBuff + chunkStart);
-          batchOpsParams.dsts[batchOpsParams.numOps] = peerDstPtr;
-          batchOpsParams.sizes[batchOpsParams.numOps] = chunkBytes;
-          batchOpsParams.numOps++;
-        }
-      }
-      if (batchOpsParams.numOps > 0) {
-        NCCLCHECKGOTO(pcclCeLaunchBatchOpsMultiStream(comm, args, &batchOpsParams, stream), ret, fail);
-      }
-    }
-
-    // Ensure Stage 1 Scatter completes before Stage 2 AllGather
-    NCCLCHECKGOTO(ncclMemOpSync(comm, args, stream), ret, fail);
-
-    // Stage 2: AllGather each rank's 1/N chunk to all other ranks
-    size_t myStart = std::min((size_t)comm->rank * chunkStride, totalBytes);
-    size_t myEnd = std::min(myStart + chunkStride, totalBytes);
-    size_t myChunkBytes = myEnd - myStart;
-    if (myChunkBytes != 0) {
-      batchOpsParams.numOps = 0;
-      uint8_t* srcPtr = myRecvBuff + myStart;
-      offset = srcPtr - (uint8_t*)args->recvWin->userPtr;
-      for (int r = 1; r < comm->nRanks; r++) {
-        int dstRank = (comm->rank + r) % comm->nRanks;
-        NCCLCHECKGOTO(ncclDevrGetLsaRankPtr(comm, args->recvWin, offset, dstRank, &peerDstPtr), ret, fail);
-        batchOpsParams.targets[batchOpsParams.numOps] = dstRank;
-        batchOpsParams.srcs[batchOpsParams.numOps] = (void*)srcPtr;
-        batchOpsParams.dsts[batchOpsParams.numOps] = peerDstPtr;
-        batchOpsParams.sizes[batchOpsParams.numOps] = myChunkBytes;
-        batchOpsParams.numOps++;
-      }
-      NCCLCHECKGOTO(pcclCeLaunchBatchOpsMultiStream(comm, args, &batchOpsParams, stream), ret, fail);
-    }
+  if (totalBytes == 0) {
+    return ncclMemOpSync(comm, args, stream);
   }
 
-  // Ensure all transfers are complete across all ranks
-  NCCLCHECKGOTO(ncclMemOpSync(comm, args, stream), ret, fail);
+  if (algo == BCAST_ALGO_SINGLE_TREE && rp && rp->singleTree.valid) {
+    return broadcastRunTreePlan(comm, args, &rp->singleTree, 1, stream);
+  }
 
-exit:
-  ncclCeFreeBatchOpsParams(&batchOpsParams);
-  return ret;
-fail:
-  goto exit;
+  if (algo == BCAST_ALGO_MULTI_TREE && rp && rp->multiTree.valid) {
+    const struct broadcastConfig* cfg = broadcastGetConfig(comm->ppuType, comm->nRanks);
+    size_t equivBytes = cfg ? cfg->sliceEquivBytes : 2_MB;
+    size_t numSlices = broadcastPipeSlices(totalBytes, rp->multiTree.maxDepth, equivBytes);
+    return broadcastRunTreePlan(comm, args, &rp->multiTree, numSlices, stream);
+  }
+
+  if (comm->rank == rootRank) {
+    ncclResult_t ret = ncclSuccess;
+    void* stackSrcs[maxTreeRanks];
+    void* stackDsts[maxTreeRanks];
+    size_t stackSizes[maxTreeRanks];
+    int32_t stackTargets[maxTreeRanks];
+    const bool useStack = (comm->nRanks <= maxTreeRanks);
+    struct ncclCeBatchOpsParams batchOpsParams = {};
+    const size_t offset = myRecvBuff - (uint8_t*)args->recvWin->userPtr;
+    if (useStack) {
+      batchOpsParams.srcs = stackSrcs;
+      batchOpsParams.dsts = stackDsts;
+      batchOpsParams.sizes = stackSizes;
+      batchOpsParams.targets = stackTargets;
+    } else {
+      NCCLCHECKGOTO(ncclCeInitBatchOpsParams(&batchOpsParams, comm->nRanks), ret, fail);
+    }
+
+    if (mySendBuff != myRecvBuff) {
+      batchOpsParams.targets[batchOpsParams.numOps] = rootRank;
+      batchOpsParams.srcs[batchOpsParams.numOps] = (void*)mySendBuff;
+      batchOpsParams.dsts[batchOpsParams.numOps] = (void*)myRecvBuff;
+      batchOpsParams.sizes[batchOpsParams.numOps] = totalBytes;
+      batchOpsParams.numOps++;
+    }
+    for (int r = 1; r < comm->nRanks; r++) {
+      int dstRank = (rootRank + r) % comm->nRanks;
+      void* peerDstPtr = nullptr;
+      NCCLCHECKGOTO(ncclDevrGetLsaRankPtr(comm, args->recvWin, offset, dstRank, &peerDstPtr), ret, fail);
+      batchOpsParams.targets[batchOpsParams.numOps] = dstRank;
+      batchOpsParams.srcs[batchOpsParams.numOps] = (void*)mySendBuff;
+      batchOpsParams.dsts[batchOpsParams.numOps] = peerDstPtr;
+      batchOpsParams.sizes[batchOpsParams.numOps] = totalBytes;
+      batchOpsParams.numOps++;
+    }
+    NCCLCHECKGOTO(pcclCeLaunchBatchOpsMultiStream(comm, args, &batchOpsParams, stream), ret, fail);
+
+  fail:
+    if (!useStack) ncclCeFreeBatchOpsParams(&batchOpsParams);
+    if (ret != ncclSuccess) return ret;
+  }
+  return ncclMemOpSync(comm, args, stream);
 }
 
 ncclResult_t pcclCeDirectAllGather(ncclComm_t comm, struct ncclCeCollArgs* args, hggcStream_t stream) {
