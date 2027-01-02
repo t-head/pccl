@@ -61,6 +61,7 @@ constexpr pcclParamTypeId_t pcclParamTypeIdOf() noexcept {
 // terminating NUL. Matches the buffers in pcclGetEnvWithDualPrefix().
 #define PCCL_PARAM_KEY_MAX 64
 
+extern "C" PCCL_PARAM_COMPILER_EXPORT_SYMBOL pcclResult_t pcclParamInitEnv();
 extern "C" PCCL_PARAM_COMPILER_EXPORT_SYMBOL const char* pcclParamEnvGet(const char* key,
                                                                         const char** src);
 extern "C" PCCL_PARAM_COMPILER_EXPORT_SYMBOL const char* pcclParamNormalizeKey(const char* key,

@@ -85,6 +85,8 @@ typedef enum {
 
 typedef struct { char internal[PCCL_UNIQUE_ID_BYTES]; } pcclUniqueId;
 
+#ifndef PCCL_RESULT_T_DEFINED
+#define PCCL_RESULT_T_DEFINED
 typedef enum { pcclSuccess                 =  0,
                pcclUnhandledHggcError      =  1,
                pcclSystemError             =  2,
@@ -96,6 +98,7 @@ typedef enum { pcclSuccess                 =  0,
                pcclInProgress              =  7,
                pcclTimeout                 =  8,
                pcclNumResults              =  9 } pcclResult_t;
+#endif
 
 /* Communicator memory statistics */
 typedef enum {

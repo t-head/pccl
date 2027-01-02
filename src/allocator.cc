@@ -13,6 +13,7 @@
 #include "utils.h"
 #include "bitops.h"
 #include "allocator.h"
+#include "env.h"
 
 NCCL_API(ncclResult_t, pcclMemAlloc, void **ptr, size_t size);
 ncclResult_t  pcclMemAlloc(void **ptr, size_t size) {
@@ -31,6 +32,7 @@ ncclResult_t  pcclMemAlloc(void **ptr, size_t size) {
 
   if (ptr == NULL || size == 0) goto fallback;
 
+  NCCLCHECK(pcclInitEnv());
   if (ncclHggcLibraryInit() != ncclSuccess) goto fallback;
 
   HGGCCHECK(hggcGetDevice(&hggcDev));
