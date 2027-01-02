@@ -155,6 +155,13 @@ else
   HGFLAGS  += -dopt 0 -G -g
 endif
 
+# Instrument host C++ only; leave the PPU compiler's release flags unchanged.
+HOST_GCOV ?= 0
+ifeq ($(HOST_GCOV), 1)
+  CXXFLAGS += --coverage -O0 -fprofile-update=atomic
+  LDFLAGS += --coverage
+endif
+
 ifneq ($(VERBOSE), 0)
   HGFLAGS += -Xcompiler -Wall,-Wextra,-Wno-unused-parameter -res-usage
   CXXFLAGS  += -Wall -Wextra -fpermissive
