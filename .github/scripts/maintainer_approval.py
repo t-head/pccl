@@ -7,6 +7,7 @@ import re
 import subprocess
 import sys
 
+import ai_review_gate
 import review_automation as routing
 import reviewer_api
 import reviewer_state
@@ -98,7 +99,7 @@ def format_coverage_summary(api, required, retained_approvals, head_approvals, p
     return ("\n\n" + "\n\n".join(lines)) if lines else ""
 
 
-def module_approval(api, pr, roster, record, reviews):
+def module_approval(api, pr, roster, record, reviews, *, thread_states=None):
     if record.get("pending_run_id"):
         return (False, "Invitation update incomplete; retry the invitation workflow" +
                 f"\n\n[Retry routing](https://github.com/{api.repository}/actions/runs/{record['pending_run_id']}).", {})
@@ -125,9 +126,25 @@ def module_approval(api, pr, roster, record, reviews):
     if len(coverage) < 2 and not author_exemptions:
         return (False, "Invite another module member besides the Maintainer; Reviewer authors are not exempt" +
                 coverage_summary, {})
+    ai_warning = ""
+    try:
+        unresolved_ai = ai_review_gate.unresolved_high_risk_findings(
+            api, pr["number"], reviews, thread_states=thread_states)
+    except Exception as error:
+        print(f"Warning: AI high-risk review check failed open: {error}", file=sys.stderr)
+        unresolved_ai = []
+        ai_warning = f"\n\nNote: AI high-risk review check failed open ({error}); human approval rules still apply."
     if blocking_changes:
         blockers = ", ".join(f"@{api.login(user)}" for user in sorted(blocking_changes))
-        return False, f"Changes requested by {blockers}" + coverage_summary, {}
+        ai_note = ("\n\n" + ai_review_gate.format_findings_summary(unresolved_ai)
+                   if unresolved_ai else ai_warning)
+        return False, f"Changes requested by {blockers}" + ai_note + coverage_summary, {}
+    if unresolved_ai:
+        count = len(unresolved_ai)
+        noun = "finding" if count == 1 else "findings"
+        headline = f"Unresolved high-risk AI review {noun} ({count}); resolve threads and refresh"
+        details = "\n\n" + ai_review_gate.format_findings_summary(unresolved_ai, include_heading=False)
+        return False, headline + details + coverage_summary, {}
     missing_required = required - retained_approvals
     if missing_required:
         missing = {"Reviewer": {}, "Maintainer": {}, "Invited reviewer": {}}
@@ -148,7 +165,7 @@ def module_approval(api, pr, roster, record, reviews):
                 pending[role] = [f"@{api.login(user)}" for user in users]
                 details.append(f"- {role}: " + ", ".join(pending[role]))
         reason = "Awaiting approval:\n\n" + "\n".join(details)
-        return False, reason + coverage_summary, pending
+        return False, reason + ai_warning + coverage_summary, pending
     head_verifiers = head_approvals if author_exemptions else (head_approvals & maintainers)
     if not head_verifiers:
         if author_exemptions:
@@ -159,16 +176,16 @@ def module_approval(api, pr, roster, record, reviews):
             reason = (f"{AWAITING_HEAD_MAINTAINER_DESCRIPTION}\n\n"
                       "Prior approvals are retained. Approval from a listed Maintainer "
                       "on the current commit will satisfy the gate.")
-        return False, reason + coverage_summary, {}
+        return False, reason + ai_warning + coverage_summary, {}
     head_coverage = required | head_approvals
     head_has_maintainer, _ = has_maintainer_coverage(pr, record, roster, head_coverage)
     if (not (required - head_approvals) and head_has_maintainer and
             (len(head_coverage) >= 2 or bool(author_exemptions))):
-        return True, FULL_PASS_DESCRIPTION + coverage_summary, {}
+        return True, FULL_PASS_DESCRIPTION + ai_warning + coverage_summary, {}
     verifiers = ", ".join(f"@{api.login(user)}" for user in sorted(head_verifiers))
     reason = (f"{RETAINED_PASS_DESCRIPTION}\n\n"
               f"Current commit approved by {verifiers}.")
-    return True, reason + coverage_summary, {}
+    return True, reason + ai_warning + coverage_summary, {}
 
 
 def refresh(api, number):
