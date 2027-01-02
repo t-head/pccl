@@ -1533,14 +1533,16 @@ static ncclResult_t initTransportsRank(ncclComm_t comm, ncclComm_t parent, uint6
 
   // All ranks must agree before any collective can switch between CE and kernels.
   comm->ceAutoAllGatherEligible = true;
-  comm->hier2d.enabled = allGather3Data[0].hier2dEligible != 0;
+  comm->hier2d.enabled = (allGather3Data[0].hier2dEligible & 0x1u) != 0;
+  comm->hier2d.llEnabled = (allGather3Data[0].hier2dEligible & 0x2u) != 0;
   comm->hier2d.baseRings = allGather3Data[0].hier2dBaseRings;
   comm->hier2d.perGpuNetBw = allGather3Data[0].hier2dPerGpuNetBw;
   comm->hier2d.perGpuIcnBw = allGather3Data[0].hier2dPerGpuIcnBw;
   comm->ceColl.shmMode = allGather3Data[0].ceShmMode;
   for (int r = 0; r < nranks; r++) {
     comm->ceAutoAllGatherEligible &= allGather3Data[r].ceAutoAllGatherEligible != 0;
-    comm->hier2d.enabled &= (allGather3Data[r].hier2dEligible != 0);
+    comm->hier2d.enabled &= ((allGather3Data[r].hier2dEligible & 0x1u) != 0);
+    comm->hier2d.llEnabled &= ((allGather3Data[r].hier2dEligible & 0x2u) != 0);
     if (allGather3Data[r].hier2dBaseRings != comm->hier2d.baseRings) comm->hier2d.baseRings = 0;
     if (allGather3Data[r].hier2dPerGpuNetBw <= 0.0f || comm->hier2d.perGpuNetBw <= 0.0f) {
       comm->hier2d.perGpuNetBw = 0.0f;
@@ -1558,6 +1560,7 @@ static ncclResult_t initTransportsRank(ncclComm_t comm, ncclComm_t parent, uint6
     ignoreNetMismatch &= allGather3Data[r].ignoreNetMismatch != 0;
   }
   if (!comm->hier2d.enabled) {
+    comm->hier2d.llEnabled = false;
     comm->hier2d.baseRings = 0;
     comm->hier2d.perGpuNetBw = 0.0f;
     comm->hier2d.perGpuIcnBw = 0.0f;

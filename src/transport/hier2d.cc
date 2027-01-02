@@ -23,11 +23,45 @@
 #include <strings.h>
 #include <vector>
 
+PCCL_PARAM(Hier2dLlEnable, "HIER2D_LL_ENABLE", 1);
+
+// Target 1024 B payload per rank per channel (one 128-thread LL trip) before scaling
+// channels (powers of two up to HIER2D_LL_MAX_CHANNELS = 8, bounding pinned HOSTMEM to
+// <= 8 MiB/rank), capping single-grid LL payload at 8192 B (bounded by LL FIFO slot).
+#define HIER2D_LL_TARGET_CHUNK_BYTES 1024
+#define HIER2D_LL_MAX_CHUNK_BYTES    8192
+#define HIER2D_LL_MAX_CHANNELS       8
+
 static int hier2dNetSimpleBuffSize(ncclComm_t comm) {
   return pcclNetLocalCompactBuffSize(comm);
 }
 
+static size_t hier2dLlMaxChunkBytes(ncclComm_t comm) {
+  const int stepBytes = comm->buffSizes[NCCL_PROTO_LL] / NCCL_STEPS;
+  const int stepLines = stepBytes / (int)sizeof(union ncclLLFifoLine);
+  const size_t slotPayload = (size_t)std::max(0, stepLines) * sizeof(uint64_t);
+  const size_t capBytes = std::min<size_t>(slotPayload, HIER2D_LL_MAX_CHUNK_BYTES);
+  return std::max<size_t>(sizeof(uint64_t), (capBytes / sizeof(uint64_t)) * sizeof(uint64_t));
+}
+
+static int hier2dLlChannels(ncclComm_t comm, size_t nBytes) {
+  const int maxCh = comm->hier2d.llChannels > 0 ? comm->hier2d.llChannels : 1;
+  const size_t lanesNeed = DIVUP(nBytes, (size_t)HIER2D_LL_TARGET_CHUNK_BYTES);
+  const int chNeed = (int)DIVUP(lanesNeed, (size_t)std::max(1, comm->nRanks));
+  int ch = 1;
+  while (ch < maxCh && ch < chNeed) ch <<= 1;
+  return std::min(maxCh, ch);
+}
+
+size_t pcclHier2dLlSingleGridBytes(ncclComm_t comm, int nChannels) {
+  const int ch = std::max(1, nChannels);
+  return (size_t)ch * (size_t)std::max(1, comm->nRanks) * hier2dLlMaxChunkBytes(comm);
+}
+
 static int hier2dTaskChannels(ncclComm_t comm, const struct ncclTaskColl* task, size_t nBytes) {
+  if (task->protocol == NCCL_PROTO_LL) {
+    return hier2dLlChannels(comm, nBytes);
+  }
   const int fullCh = comm->hier2d.nChannels > 0 ? comm->hier2d.nChannels : comm->nChannels;
   if (comm->hier2d.baseRings > 0 && fullCh >= 2 * comm->hier2d.baseRings &&
       task->func == ncclFuncAllGather) {
@@ -59,6 +93,12 @@ bool pcclHier2dIsValidConfig(ncclComm_t comm, const struct ncclTaskColl* info, i
   if (info->protocol < 0 || info->protocol >= NCCL_NUM_PROTOCOLS) return false;
   if (comm->bandwidths[info->func][NCCL_ALGO_HIER2D][info->protocol] <= 0.0f) return false;
 
+  if (info->protocol == NCCL_PROTO_LL) {
+    return comm->hier2d.llEnabled &&
+        (info->func == ncclFuncAllGather || info->func == ncclFuncReduceScatter) &&
+        nChannels >= 1 && nChannels <= comm->hier2d.llChannels &&
+        info->nThreads >= 2 * WARP_SIZE && info->nThreads <= NCCL_LL_MAX_NTHREADS;
+  }
   const int fullCh = comm->hier2d.nChannels > 0 ? comm->hier2d.nChannels : comm->nChannels;
   const bool chOk = (nChannels == fullCh) ||
       (comm->hier2d.baseRings > 0 && nChannels == comm->hier2d.baseRings) ||
@@ -70,6 +110,18 @@ bool pcclHier2dIsValidConfig(ncclComm_t comm, const struct ncclTaskColl* info, i
 
 ncclResult_t pcclHier2dGetAlgoInfo(ncclComm_t comm, struct ncclTaskColl* info) {
   info->nChannels = (info->nChannels > 0) ? info->nChannels : hier2dTaskChannels(comm, info, info->nBytes);
+  if (info->protocol == NCCL_PROTO_LL) {
+    const size_t lanes = (size_t)info->nChannels * (size_t)std::max(1, comm->nRanks);
+    const size_t chunkBytes = DIVUP(info->nBytes, lanes);
+    int nt = 128;
+    if (chunkBytes > 2 * HIER2D_LL_TARGET_CHUNK_BYTES) {
+      nt = NCCL_LL_MAX_NTHREADS;
+    } else if (chunkBytes > HIER2D_LL_TARGET_CHUNK_BYTES) {
+      nt = 256;
+    }
+    info->nThreads = std::min(nt, comm->maxThreads[NCCL_ALGO_HIER2D][NCCL_PROTO_LL]);
+    return ncclSuccess;
+  }
   info->nThreads = comm->maxThreads[NCCL_ALGO_HIER2D][info->protocol] + WARP_SIZE;
   return ncclSuccess;
 }
@@ -81,35 +133,53 @@ ncclResult_t pcclHier2dCalcCollChunking(
   const int nstepsPerLoop = (isAR ? 2 : 1) * (comm->nNodes - 1);
   const int nchunksPerLoop = comm->nRanks;
   const int netBuff = comm->hier2d.netBuffSize > 0 ? comm->hier2d.netBuffSize : hier2dNetSimpleBuffSize(comm);
-  const int stepSize = netBuff / NCCL_STEPS;
+  const int stepSize = (task->protocol == NCCL_PROTO_LL)
+      ? (comm->buffSizes[NCCL_PROTO_LL] / NCCL_STEPS)
+      : (netBuff / NCCL_STEPS);
   const size_t elemBytes = ncclTypeSize(task->datatype);
   const size_t lanes = (size_t)nChannels * nchunksPerLoop;
   if (lanes == 0 || elemBytes == 0) return ncclInvalidArgument;
 
-  // Size per-channel RDMA chunk to match the rail NIC BDP (~175 us, floor 4 MiB):
-  //   24 GB/s @ 16ch -> 256 KiB (4 MiB),  24 GB/s @ 32ch -> 128 KiB (4 MiB),
-  //   48 GB/s @ 32ch -> 256 KiB (8 MiB),  12 GB/s @ 14ch -> 256 KiB (3.5 MiB).
-  // Leave 16B headroom in the FIFO slot only when the per-rank stride is not 4B-aligned
-  // so device kernels can shift the slot offset to match user alignment for 512B bulk ops.
-  constexpr size_t kMinChunkBytes = 128 * 1024;
-  constexpr size_t kMinInflightPerRailBytes = 4 * 1024 * 1024;
-  const bool unalignedStride = !isAR && (((task->count * elemBytes) & 3) != 0);
-  const size_t align = (!unalignedStride && stepSize >= 4096) ? 4096 : 16;
-  const size_t maxChunk = unalignedStride ? (size_t)(stepSize - 16) : (size_t)stepSize;
-  size_t bdpInflight = kMinInflightPerRailBytes;
-  if (comm->hier2d.perGpuNetBw > 0.0f) {
-    const size_t netBdp = (size_t)(comm->hier2d.perGpuNetBw * 175000.0f);
-    if (netBdp > bdpInflight) bdpInflight = netBdp;
+  int proxyChunkSize = 0;
+  size_t lastChunkSize = 0;
+  size_t loops = 0;
+  int maxSteps = 0;
+
+  if (task->protocol == NCCL_PROTO_LL) {
+    if (isAR) return ncclInternalError;
+    const size_t maxChunkBytes = hier2dLlMaxChunkBytes(comm);
+    const size_t chunkBytes = std::min(
+        maxChunkBytes, ROUNDUP(std::max<size_t>(DIVUP(nBytes, lanes), sizeof(uint64_t)), sizeof(uint64_t)));
+    proxyChunkSize = (int)(chunkBytes * 2);
+    lastChunkSize = chunkBytes / elemBytes;
+    loops = (nBytes == 0) ? 0 : DIVUP(nBytes, lanes * chunkBytes);
+    maxSteps = std::max(nstepsPerLoop, comm->localRanks - 1);
+  } else {
+    // Size per-channel RDMA chunk to match the rail NIC BDP (~175 us, floor 4 MiB):
+    //   24 GB/s @ 16ch -> 256 KiB (4 MiB),  24 GB/s @ 32ch -> 128 KiB (4 MiB),
+    //   48 GB/s @ 32ch -> 256 KiB (8 MiB),  12 GB/s @ 14ch -> 256 KiB (3.5 MiB).
+    // Leave 16B headroom in the FIFO slot only when the per-rank stride is not 4B-aligned
+    // so device kernels can shift the slot offset to match user alignment for 512B bulk ops.
+    constexpr size_t kMinChunkBytes = 128 * 1024;
+    constexpr size_t kMinInflightPerRailBytes = 4 * 1024 * 1024;
+    const bool unalignedStride = !isAR && (((task->count * elemBytes) & 3) != 0);
+    const size_t align = (!unalignedStride && stepSize >= 4096) ? 4096 : 16;
+    const size_t maxChunk = unalignedStride ? (size_t)(stepSize - 16) : (size_t)stepSize;
+    size_t bdpInflight = kMinInflightPerRailBytes;
+    if (comm->hier2d.perGpuNetBw > 0.0f) {
+      const size_t netBdp = (size_t)(comm->hier2d.perGpuNetBw * 175000.0f);
+      if (netBdp > bdpInflight) bdpInflight = netBdp;
+    }
+    const size_t rawBdpChunk = (nChannels > 0) ? (bdpInflight / (size_t)nChannels) : maxChunk;
+    const size_t bdpChunk = (rawBdpChunk >= kMinChunkBytes) ? (rawBdpChunk & ~(align - 1)) : kMinChunkBytes;
+    const size_t chunkBytes = std::min<size_t>(maxChunk, std::max<size_t>(kMinChunkBytes, bdpChunk));
+    proxyChunkSize = (int)chunkBytes;
+    lastChunkSize = chunkBytes / elemBytes;
+    const size_t loopBytes = lanes * chunkBytes;
+    if (loopBytes == 0) return ncclInvalidArgument;
+    loops = DIVUP(nBytes, loopBytes);
+    maxSteps = std::max(nstepsPerLoop, (isAR ? 2 : 1) * (comm->localRanks - 1));
   }
-  const size_t rawBdpChunk = (nChannels > 0) ? (bdpInflight / (size_t)nChannels) : maxChunk;
-  const size_t bdpChunk = (rawBdpChunk >= kMinChunkBytes) ? (rawBdpChunk & ~(align - 1)) : kMinChunkBytes;
-  const size_t chunkBytes = std::min<size_t>(maxChunk, std::max<size_t>(kMinChunkBytes, bdpChunk));
-  const int proxyChunkSize = (int)chunkBytes;
-  const size_t lastChunkSize = chunkBytes / elemBytes;
-  const size_t loopBytes = lanes * chunkBytes;
-  if (loopBytes == 0) return ncclInvalidArgument;
-  const size_t loops = DIVUP(nBytes, loopBytes);
-  const int maxSteps = std::max(nstepsPerLoop, (isAR ? 2 : 1) * (comm->localRanks - 1));
 
   if (loops > (size_t)INT_MAX / std::max(1, maxSteps)) return ncclInvalidArgument;
 
@@ -144,8 +214,10 @@ ncclResult_t pcclHier2dCalcCollChunking(
 static void resetHier2DState(ncclComm_t comm) {
   comm->hier2d.enabled = false;
   comm->hier2d.connected = false;
+  comm->hier2d.llEnabled = false;
   comm->hier2d.allowedFuncMask = 0u;
   comm->hier2d.nChannels = 0;
+  comm->hier2d.llChannels = 0;
   comm->hier2d.baseRings = 0;
   comm->hier2d.netBuffSize = 0;
   comm->hier2d.perGpuNetBw = 0.0f;
@@ -424,7 +496,7 @@ void pcclHier2dGatherLocalInfo(
       ncclTopoCheckGdr(comm->topo, comm->rank, myNetId, 0, &gdrRecv, false) != ncclSuccess || !gdrRecv) {
     return;
   }
-  *eligibleOut = 1;
+  *eligibleOut = (pcclParamHier2dLlEnable() != 0) ? 0x3u : 0x1u;
   *baseRingsOut = searchLocalHier2DIntraGraph(comm);
 
   int myGpuIdx = -1;
@@ -835,6 +907,18 @@ ncclResult_t pcclPrepareHier2D(ncclComm_t comm) {
   comm->hier2d.baseRings = plan.baseRings;
   comm->hier2d.netBuffSize = netBuffSize;
   comm->hier2d.bwGainRatio = plan.bwGainRatio;
+  {
+    const int buffLL = comm->buffSizes[NCCL_PROTO_LL];
+    const bool llFuncAllowed =
+        (plan.allowedFuncMask & ((1u << ncclFuncAllGather) | (1u << ncclFuncReduceScatter))) != 0u;
+    const bool llBuffOk =
+        buffLL >= NCCL_STEPS * (int)sizeof(union ncclLLFifoLine) &&
+        (buffLL % (NCCL_STEPS * (int)sizeof(union ncclLLFifoLine))) == 0 &&
+        comm->proxyState != nullptr && buffLL == comm->proxyState->buffSizes[NCCL_PROTO_LL];
+    const bool llReady = comm->hier2d.llEnabled && llFuncAllowed && llBuffOk;
+    comm->hier2d.llEnabled = llReady;
+    comm->hier2d.llChannels = llReady ? std::min(plan.nChannels, HIER2D_LL_MAX_CHANNELS) : 0;
+  }
   for (int c = 0; c < plan.nChannels; c++) {
     struct ncclHier2D& h = comm->channels[c].hier2d;
     h.intraPrev = plan.intraPrev[c];
@@ -849,8 +933,9 @@ ncclResult_t pcclPrepareHier2D(ncclComm_t comm) {
     h.devRailConns = comm->hier2d.devRailConns + (size_t)2 * c;
   }
   if (comm->rank == 0) {
-    INFO(NCCL_INIT, "Hier2DRing prepared: nNodes %d localRanks %d channels %d/%d funcs 0x%x intraMode %s uniqueIntraRings %d bwGain %.2fx (net %.1f icn %.1f GB/s) sharedRes %d",
+    INFO(NCCL_INIT, "Hier2DRing prepared: nNodes %d localRanks %d channels %d/%d funcs 0x%x llCh %d intraMode %s uniqueIntraRings %d bwGain %.2fx (net %.1f icn %.1f GB/s) sharedRes %d",
          nNodes, L, plan.nChannels, nChannels, comm->hier2d.allowedFuncMask,
+         comm->hier2d.llChannels,
          plan.usedTopoIntraSearch ? "intra-search" : (plan.nUniqueTables > 1 ? "per-channel" : "unified"),
          plan.nUniqueTables, comm->hier2d.bwGainRatio, domainNetBw, perGpuIcnBw,
          (comm->sharedRes->owner != comm) ? 1 : 0);
@@ -915,11 +1000,14 @@ static ncclResult_t connectHier2DRailNet(
   for (int c = 0; c < nChannels; c++) {
     struct ncclConnector* rConn = comm->hier2d.railRecv + c;
     struct ncclConnector* sConn = comm->hier2d.railSend + c;
-    rConn->flags = NCCL_CONN_FLAG_LOCAL_COMPACT;
+    const uint8_t connFlags = (comm->hier2d.llEnabled && c < comm->hier2d.llChannels)
+        ? (NCCL_CONN_FLAG_LOCAL_COMPACT | NCCL_CONN_FLAG_LOCAL_COMPACT_LL)
+        : NCCL_CONN_FLAG_LOCAL_COMPACT;
+    rConn->flags = connFlags;
     rConn->transportComm = &netTransport.recv;
     NCCLCHECKGOTO(netTransport.recv.setup(comm, NULL, myInfo, comm->peerInfo + railPrev,
         &myRecvData[c], rConn, c, 0), ret, fail);
-    sConn->flags = NCCL_CONN_FLAG_LOCAL_COMPACT;
+    sConn->flags = connFlags;
     sConn->transportComm = &netTransport.send;
     NCCLCHECKGOTO(netTransport.send.setup(comm, NULL, myInfo, comm->peerInfo + railNext,
         &mySendData[c], sConn, c, 0), ret, fail);
@@ -1039,8 +1127,11 @@ ncclResult_t pcclTransportHier2DConnect(ncclComm_t comm) {
        reusedIntra, 2 * nChannels,
        (long)(comm->devMemUsed - devMemStart), (long)(comm->pinnedMemUsed - pinnedMemStart));
   if (comm->rank == 0) {
-    INFO(NCCL_INIT, "Hier2DRing enabled: nNodes %d localRanks %d channels %d buffSize %d slot %d runtimeConn %d",
+    const int buffLL = comm->buffSizes[NCCL_PROTO_LL];
+    INFO(NCCL_INIT, "Hier2DRing enabled: nNodes %d localRanks %d channels %d buffSize %d slot %d llEnabled %d llCh %d llBuff %d llSlot %d runtimeConn %d",
          nNodes, L, nChannels, buffSimple, buffSimple / NCCL_STEPS,
+         comm->hier2d.llEnabled ? 1 : 0, comm->hier2d.llChannels,
+         buffLL, buffLL / NCCL_STEPS,
          comm->runtimeConn ? 1 : 0);
   }
 exit:

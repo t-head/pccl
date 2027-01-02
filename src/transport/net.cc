@@ -141,6 +141,7 @@ struct sendResources {
   int headSlotIdx;
   int shared;
   int localCompact;
+  int localCompactLl;
   int localCompactBuffSize;
   int channelId;
   int connIndex;
@@ -175,6 +176,7 @@ struct recvResources {
   int recvSlotIdx;
   int shared;
   int localCompact;
+  int localCompactLl;
   int localCompactBuffSize;
   int channelId;
   int connIndex;
@@ -321,6 +323,7 @@ struct setupReq {
   int tpRemoteRank;
   int shared;
   int localCompact;
+  int localCompactLl;
   int localCompactBuffSize;
   int netDev;
   int useGdr;
@@ -347,8 +350,10 @@ static ncclResult_t sendSetup(ncclComm_t comm, struct ncclTopoGraph* graph, stru
   int localRank;
 
   const bool localCompact = (send->flags & NCCL_CONN_FLAG_LOCAL_COMPACT) != 0;
+  const bool localCompactLl = (send->flags & NCCL_CONN_FLAG_LOCAL_COMPACT_LL) != 0;
   send->conn.shared = req.shared = (graph || connIndex == 0 || localCompact) ? 0 : ncclParamNetSharedBuffers() != -2 ? ncclParamNetSharedBuffers() : 1;
   req.localCompact = localCompact ? 1 : 0;
+  req.localCompactLl = (localCompact && localCompactLl) ? 1 : 0;
   req.localCompactBuffSize = localCompact ? pcclNetLocalCompactBuffSize(comm) : 0;
   req.channelId = channelId;
   req.connIndex = connIndex;
@@ -394,8 +399,10 @@ static ncclResult_t recvSetup(ncclComm_t comm, struct ncclTopoGraph* graph, stru
   int localRank;
 
   const bool localCompact = (recv->flags & NCCL_CONN_FLAG_LOCAL_COMPACT) != 0;
+  const bool localCompactLl = (recv->flags & NCCL_CONN_FLAG_LOCAL_COMPACT_LL) != 0;
   recv->conn.shared = req.shared = (graph || connIndex == 0 || localCompact) ? 0 : ncclParamNetSharedBuffers() != -2 ? ncclParamNetSharedBuffers() : 1;
   req.localCompact = localCompact ? 1 : 0;
+  req.localCompactLl = (localCompact && localCompactLl) ? 1 : 0;
   req.localCompactBuffSize = localCompact ? pcclNetLocalCompactBuffSize(comm) : 0;
   req.channelId = channelId;
   req.connIndex = connIndex;
@@ -772,6 +779,7 @@ static ncclResult_t sendProxySetup(struct ncclProxyConnection* connection, struc
   resources->netDev = req->netDev;
   resources->shared = connection->shared = req->shared;
   resources->localCompact = req->localCompact;
+  resources->localCompactLl = req->localCompactLl;
   resources->localCompactBuffSize = req->localCompactBuffSize;
   resources->useGdr = req->useGdr;
   resources->channelId = req->channelId;
@@ -809,6 +817,7 @@ static ncclResult_t recvProxySetup(struct ncclProxyConnection* connection, struc
   resources->netDev = req->netDev;
   resources->shared = connection->shared = req->shared;
   resources->localCompact = req->localCompact;
+  resources->localCompactLl = req->localCompactLl;
   resources->localCompactBuffSize = req->localCompactBuffSize;
   resources->useGdr = req->useGdr;
   resources->channelId = req->channelId;
@@ -899,7 +908,8 @@ static ncclResult_t sendProxyConnect(struct ncclProxyConnection* connection, str
 
   if (resources->shared == 0) { // Only allocate dedicated buffers for ring/tree, not for p2p
     for (int p=0; p<NCCL_NUM_PROTOCOLS; p++) {
-      if (resources->localCompact && (p == NCCL_PROTO_LL || p == NCCL_PROTO_LL128)) {
+      if (resources->localCompact &&
+          (p == NCCL_PROTO_LL128 || (p == NCCL_PROTO_LL && !resources->localCompactLl))) {
         resources->buffSizes[p] = 0;
         continue;
       }
@@ -956,7 +966,7 @@ static ncclResult_t sendProxyConnect(struct ncclProxyConnection* connection, str
   if (map->sameProcess) {
     // SIMPLE-only GDRDMA connections keep all RDMA buffers in DEVMEM; HOSTMEM only holds
     // sendMem/recvMem control structs and does not require a 1 GiB U2MM hugepage heap.
-    const int useU2mmHost = (resources->localCompact && resources->useGdr) ? 0 : proxyState->useU2mmHost;
+    const int useU2mmHost = (resources->localCompact && !resources->localCompactLl && resources->useGdr) ? 0 : proxyState->useU2mmHost;
     map->useU2mmHost = useU2mmHost;
     NCCLCHECK(ncclHggcHostCallocU2mm(&map->mems[NCCL_NET_MAP_HOSTMEM].cpuPtr,
                                       map->mems[NCCL_NET_MAP_HOSTMEM].size,
@@ -1123,7 +1133,8 @@ static ncclResult_t recvProxyConnect(struct ncclProxyConnection* connection, str
 
   if (resources->shared == 0) { // Only allocate dedicated buffers for ring/tree, not for p2p
     for (int p=0; p<NCCL_NUM_PROTOCOLS; p++) {
-      if (resources->localCompact && (p == NCCL_PROTO_LL || p == NCCL_PROTO_LL128)) {
+      if (resources->localCompact &&
+          (p == NCCL_PROTO_LL128 || (p == NCCL_PROTO_LL && !resources->localCompactLl))) {
         resources->buffSizes[p] = 0;
         continue;
       }
@@ -1138,7 +1149,8 @@ static ncclResult_t recvProxyConnect(struct ncclProxyConnection* connection, str
         continue;
       }
 
-      NCCL_NET_MAP_ADD_POINTER(map, 0, resources->useGdr, resources->buffSizes[p], buffs[p]);
+      const int isDevMem = (resources->localCompactLl && p == NCCL_PROTO_LL) ? 0 : resources->useGdr;
+      NCCL_NET_MAP_ADD_POINTER(map, 0, isDevMem, resources->buffSizes[p], buffs[p]);
     }
   } else {
     // Get shared buffers
@@ -1174,7 +1186,7 @@ static ncclResult_t recvProxyConnect(struct ncclProxyConnection* connection, str
       map->mems[NCCL_NET_MAP_DEVMEM].cpuPtr = map->mems[NCCL_NET_MAP_DEVMEM].gpuPtr;
     }
   }
-  const int useU2mmHost = (resources->localCompact && resources->useGdr) ? 0 : proxyState->useU2mmHost;
+  const int useU2mmHost = (resources->localCompact && !resources->localCompactLl && resources->useGdr) ? 0 : proxyState->useU2mmHost;
   map->useU2mmHost = useU2mmHost;
   NCCLCHECK(ncclHggcHostCallocU2mm(&map->mems[NCCL_NET_MAP_HOSTMEM].cpuPtr,
                                     map->mems[NCCL_NET_MAP_HOSTMEM].size,
