@@ -114,6 +114,7 @@ int pcclNetLocalCompactBuffSize(const struct pcclComm* comm);
 ncclResult_t pcclNetCtrlPoolAlloc(struct ncclProxyState* proxyState, uint64_t** gpuPtrOut, uint64_t** cpuPtrOut, int* slabIdxOut, int* slotIdxOut, bool allowLockFail);
 ncclResult_t pcclNetCtrlPoolFree(struct ncclProxyState* proxyState, int slabIdx, int slotIdx);
 ncclResult_t pcclNetCtrlPoolDestroy(struct ncclProxyState* proxyState);
+size_t pcclHier2dLlSingleGridBytes(ncclComm_t comm, int nChannels);
 bool pcclHier2dIsValidConfig(ncclComm_t comm, const struct ncclTaskColl* info, int nChannels);
 ncclResult_t pcclHier2dGetAlgoInfo(ncclComm_t comm, struct ncclTaskColl* info);
 ncclResult_t pcclHier2dCalcCollChunking(ncclComm_t comm, const struct ncclTaskColl* task, int nChannels, size_t nBytes, size_t* outLastChunkSize, struct ncclProxyOp* proxyOp);

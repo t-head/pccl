@@ -275,6 +275,14 @@ class RunWorkColl<ncclFuncAllGather, NCCL_ALGO_RING, NCCL_PROTO_SIMPLE_BULK_AR, 
 };
 
 template<class FUNC, typename T, int UNROLL>
+class RunWorkColl<ncclFuncAllGather, NCCL_ALGO_HIER2D, NCCL_PROTO_LL, FUNC, T, UNROLL> {
+  public:
+    __device__ void run(struct ncclDevWorkColl* work) {
+      runHier2DLLRing<ncclFuncAllGather, T, FUNC>(work);
+    }
+};
+
+template<class FUNC, typename T, int UNROLL>
 class RunWorkColl<ncclFuncAllGather, NCCL_ALGO_HIER2D, NCCL_PROTO_SIMPLE_BULK, FUNC, T, UNROLL> {
   public:
     __device__ void run(struct ncclDevWorkColl* work) {

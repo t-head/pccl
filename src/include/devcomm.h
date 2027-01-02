@@ -130,7 +130,8 @@ struct ncclProxyConnector {
   proxyProgressFunc_t proxyProgress;
 };
 
-#define NCCL_CONN_FLAG_LOCAL_COMPACT 0x01
+#define NCCL_CONN_FLAG_LOCAL_COMPACT    0x01
+#define NCCL_CONN_FLAG_LOCAL_COMPACT_LL 0x02
 
 struct ncclConnector {
   int connected;

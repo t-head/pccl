@@ -460,8 +460,10 @@ struct pcclComm {
   struct ncclHier2DState {
     bool enabled;
     bool connected;
+    bool llEnabled;
     uint32_t allowedFuncMask;
     int nChannels;
+    int llChannels;
     int baseRings;
     int netBuffSize;
     float perGpuNetBw;

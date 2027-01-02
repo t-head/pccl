@@ -196,7 +196,7 @@ static const int kernelEnabled[NCCL_NUM_FUNCTIONS][NCCL_NUM_ALGORITHMS][NCCL_NUM
     /* Reserved CollNet slot */ {0, 0, 0, 0, 0, 0, 0},
     /* FC (LL/LL128/Simple/Signal/SimpleBulk/SignalBulk/SimpleBulkAR) */      {80, 0,  80, 0,  80, 0,  0 },
     /* PAT (LL/LL128/Simple/Signal/SimpleBulk/SignalBulk/SimpleBulkAR) */     {0,  0,  80, 0,  0,  0,  0 },
-    /* Hier2D (LL/LL128/Simple/Signal/SimpleBulk/SignalBulk/SimpleBulkAR) */  {0,  0,  0,  0,  80, 0,  89},
+    /* Hier2D (LL/LL128/Simple/Signal/SimpleBulk/SignalBulk/SimpleBulkAR) */  {80, 0,  0,  0,  80, 0,  89},
   },
   { /* ReduceScatter */
     /* Tree (LL/LL128/Simple/Signal/SimpleBulk/SignalBulk/SimpleBulkAR) */    {0,  0,  0,  0,  0,  0,  0 },
@@ -204,7 +204,7 @@ static const int kernelEnabled[NCCL_NUM_FUNCTIONS][NCCL_NUM_ALGORITHMS][NCCL_NUM
     /* Reserved CollNet slot */ {0, 0, 0, 0, 0, 0, 0},
     /* FC (LL/LL128/Simple/Signal/SimpleBulk/SignalBulk/SimpleBulkAR) */      {80, 0,  80, 0,  80, 0,  0 },
     /* PAT (LL/LL128/Simple/Signal/SimpleBulk/SignalBulk/SimpleBulkAR) */     {0,  0,  80, 0,  0,  0,  0 },
-    /* Hier2D (LL/LL128/Simple/Signal/SimpleBulk/SignalBulk/SimpleBulkAR) */  {0,  0,  0,  0,  80, 0,  89},
+    /* Hier2D (LL/LL128/Simple/Signal/SimpleBulk/SignalBulk/SimpleBulkAR) */  {80, 0,  0,  0,  80, 0,  89},
   },
   { /* AllReduce */
     /* Tree (LL/LL128/Simple/Signal/SimpleBulk/SignalBulk/SimpleBulkAR) */    {80, 80, 80, 80, 80, 80, 0 },
@@ -250,7 +250,7 @@ static const float baseLat  [NCCL_NUM_ALGORITHMS][NCCL_NUM_PROTOCOLS] = {
   { 0, 0, 0, 0, 0, 0, 0 }, /* Reserved CollNet slot */
   { 3.6, 10.0, 8.0, 8.4, 8.4, 8.4, 8.4 },
   { 4.4, 4.4,  0, 0, 0, 0, 0 },
-  { 0,   0,    0, 0, 8.4, 0, 8.4 } };
+  { 3.6, 0,    0, 0, 8.4, 0, 8.4 } };
 
 // NVLink, PCI, Network
 #define NCCL_HW_NVLINK 0
@@ -264,7 +264,7 @@ static const float hwLat [3][NCCL_NUM_ALGORITHMS][NCCL_NUM_PROTOCOLS] =
     /* Reserved CollNet slot */ {0, 0, 0, 0, 0, 0, 0},
     /* FC (LL/LL128/Simple/Signal/SimpleBulk/SignalBulk/simpleBulkAR)*/ { .47, 1.9, 3.4, 3.4, 3.4, 3.4, 3.4 },
     /* PAT (LL/LL128/Simple/Signal/SimpleBulk/SignalBulk/simpleBulkAR)*/ { .47, 1.9, 3.4, 3.4, 3.4, 3.4, 3.4 },
-    /* Hier2D (LL/LL128/Simple/Signal/SimpleBulk/SignalBulk/simpleBulkAR)*/ { 0, 0, 0, 0, 3.4, 0, 3.4 }
+    /* Hier2D (LL/LL128/Simple/Signal/SimpleBulk/SignalBulk/simpleBulkAR)*/ { .47, 0, 0, 0, 3.4, 0, 3.4 }
   },
   /* PCI */
   { /* Tree (LL/LL128/Simple/Signal/SimpleBulk/SignalBulk/simpleBulkAR)*/ { 1.0, 1.9, 28, 28, 28, 28, 28 },
@@ -272,7 +272,7 @@ static const float hwLat [3][NCCL_NUM_ALGORITHMS][NCCL_NUM_PROTOCOLS] =
     /* Reserved CollNet slot */ {0, 0, 0, 0, 0, 0, 0},
     /* FC (LL/LL128/Simple/Signal/SimpleBulk/SignalBulk/simpleBulkAR)*/ { 1.0, 2.5, 5.7, 5.7, 5.7, 5.7, 5.7 },
     /* PAT (LL/LL128/Simple/Signal/SimpleBulk/SignalBulk/simpleBulkAR)*/ { 1.0, 2.5, 5.7, 5.7, 5.7, 5.7, 5.7 },
-    /* Hier2D (LL/LL128/Simple/Signal/SimpleBulk/SignalBulk/simpleBulkAR)*/ { 0, 0, 0, 0, 5.7, 0, 5.7 }
+    /* Hier2D (LL/LL128/Simple/Signal/SimpleBulk/SignalBulk/simpleBulkAR)*/ { 1.0, 0, 0, 0, 5.7, 0, 5.7 }
   },
   /* NET */
   { /* Tree (LL/LL128/Simple/Signal/SimpleBulk/SignalBulk/simpleBulkAR)*/ { 5.0, 8.5, 28, 28, 28, 28, 28 },
@@ -280,7 +280,7 @@ static const float hwLat [3][NCCL_NUM_ALGORITHMS][NCCL_NUM_PROTOCOLS] =
     /* Reserved CollNet slot */ {0, 0, 0, 0, 0, 0, 0},
     /* FC (LL/LL128/Simple/Signal/SimpleBulk/SignalBulk/simpleBulkAR)*/ { 2.7, 4.0, 9.6, 9.6, 9.6, 9.6, 9.6 },
     /* PAT (LL/LL128/Simple/Signal/SimpleBulk/SignalBulk/simpleBulkAR)*/ { 2.7, 4.0, 9.6, 9.6, 9.6, 9.6, 9.6 },
-    /* Hier2D (LL/LL128/Simple/Signal/SimpleBulk/SignalBulk/simpleBulkAR)*/ { 0, 0, 0, 0, 9.6, 0, 9.6 }
+    /* Hier2D (LL/LL128/Simple/Signal/SimpleBulk/SignalBulk/simpleBulkAR)*/ { 2.7, 0, 0, 0, 9.6, 0, 9.6 }
   }
 };
 
@@ -308,13 +308,34 @@ static bool isHier2DAvailable(ncclComm_t comm, int coll) {
       ((comm->hier2d.allowedFuncMask & (1u << coll)) != 0);
 }
 
-// Model steady-state Hier2D bandwidth and latency: scales ring algBw by the effective
-// channel ratio and min(railGain, dual-bottleneck bwGainRatio), with (L-1) intra-node
-// ICN hops plus (N-1) inter-node rail hops (x2 for AllReduce RS+AG).
+static bool isHier2DLlAvailable(ncclComm_t comm, int coll) {
+  return isHier2DAvailable(comm, coll) && comm->hier2d.llEnabled && comm->hier2d.llChannels > 0;
+}
+
+// Model steady-state Hier2D bandwidth and latency: for LL, scales 1/4-bus LL throughput
+// by the LL channel ratio and rail reduction; for SimpleBulk/SimpleBulkAR, scales ring
+// algBw by the effective channel ratio and min(railGain, dual-bottleneck bwGainRatio).
 static void tuneHier2DEntry(ncclComm_t comm, int coll, int p, float busBw, int nsteps,
-    float intraLat, float interLat) {
+    float intraLat, float interLat, double llMaxBw) {
   const int nRanks = comm->nRanks;
   const int nNodes = comm->nNodes;
+  if (p == NCCL_PROTO_LL) {
+    // 2D LL (AG/RS) runs all L rails in parallel and cuts inter-node traffic to L*(N-1)/(N*L-1).
+    float llBusBw = std::min((float)llMaxBw, busBw * (1.0f / 4.0f));
+    const int hierLlCh = comm->hier2d.llChannels > 0 ? comm->hier2d.llChannels : comm->nChannels;
+    if (hierLlCh > 0 && comm->nChannels > 0) {
+      llBusBw *= (float)hierLlCh / (float)comm->nChannels;
+    }
+    const float railGain = (float)(nRanks - 1) / (float)(nRanks - comm->localRanks);
+    // Scale for batched single-grid LL throughput vs flat ring's 1/4*0.5 model.
+    comm->bandwidths[coll][NCCL_ALGO_HIER2D][p] =
+        llBusBw * ((1.0f * nRanks) / nsteps) * railGain * 3.2f;
+    const float effIntraLat = (nNodes > 1) ? (intraLat * 1.8f) : intraLat;
+    // Account for all-rail proxy wakeup and two-phase handoff overhead vs flat single-NIC Ring.
+    comm->latencies[coll][NCCL_ALGO_HIER2D][p] = baseLat[NCCL_ALGO_HIER2D][p] + 3.0f +
+        (comm->localRanks - 1) * effIntraLat + (nNodes - 1) * 8.5f;
+    return;
+  }
   float algBw = busBw * ((1.0f * nRanks) / nsteps);
   const int hierCh = comm->hier2d.nChannels > 0 ? comm->hier2d.nChannels : comm->nChannels;
   if (hierCh > 0 && comm->nChannels > 0) {
@@ -379,6 +400,7 @@ ncclResult_t ncclTopoTuneModel(ncclComm_t comm, int minCompCap, int maxCompCap, 
     getNthreads("PCCL_NTHREADS", ncclParamNthreads(), 2*WARP_SIZE, NCCL_LL_MAX_NTHREADS, NCCL_LL_MAX_NTHREADS);
   comm->maxThreads[NCCL_ALGO_TREE][NCCL_PROTO_LL] = comm->maxThreads[NCCL_ALGO_RING][NCCL_PROTO_LL];
   comm->maxThreads[NCCL_ALGO_FC][NCCL_PROTO_LL] = comm->maxThreads[NCCL_ALGO_RING][NCCL_PROTO_LL];
+  comm->maxThreads[NCCL_ALGO_HIER2D][NCCL_PROTO_LL] = comm->maxThreads[NCCL_ALGO_RING][NCCL_PROTO_LL];
   // LL128
   comm->maxThreads[NCCL_ALGO_RING][NCCL_PROTO_LL128] =
     getNthreads("PCCL_LL128_NTHREADS", ncclParamLl128Nthreads(), NCCL_LL128_MAX_NTHREADS/4, NCCL_LL128_MAX_NTHREADS, lessWarps ? NCCL_LL128_MAX_NTHREADS/2 : NCCL_LL128_MAX_NTHREADS);
@@ -426,6 +448,7 @@ ncclResult_t ncclTopoTuneModel(ncclComm_t comm, int minCompCap, int maxCompCap, 
         if (a == NCCL_ALGO_PAT && ((coll != ncclFuncAllGather && coll != ncclFuncReduceScatter) || p != NCCL_PROTO_SIMPLE || pcclPatEnable(comm) == 0)) continue;
         if (a == NCCL_ALGO_HIER2D &&
             (!isHier2DAvailable(comm, coll) ||
+             (p == NCCL_PROTO_LL && !isHier2DLlAvailable(comm, coll)) ||
              (p == NCCL_PROTO_SIMPLE_BULK_AR && minCompCap < 89))) continue;
         float speed = nNodes <= 2 ? graphs[a]->speedIntra : graphs[a]->speedInter;
         float busBw = graphs[a]->nChannels * speed;
@@ -443,7 +466,7 @@ ncclResult_t ncclTopoTuneModel(ncclComm_t comm, int minCompCap, int maxCompCap, 
 
         if (a == NCCL_ALGO_HIER2D) {
           tuneHier2DEntry(comm, coll, p, busBw, nsteps,
-              hwLat[intraHw[a]][a][p], hwLat[NCCL_HW_NET][a][p]);
+              hwLat[intraHw[a]][a][p], hwLat[NCCL_HW_NET][a][p], llMaxBw);
           continue;
         }
 
@@ -766,24 +789,35 @@ static const std::unordered_map<uint64_t, std::array<float, NUM_FACTORS>> fcCorr
     {  .3,  .3,  .3,  .3,  .3,  .3,  .3,  .3,  .3,  .3,  .3,  .3,  .3,  .3,  .3,  .3,  .3,  .3,  .3,  .3,  .3,  .3,  .3,  .3,  .3, 1.0, 1.0, 1.0 }},
 };
 
-// Compute per-message Hier2D cost; penalizes sub-saturation payloads so small messages
-// stay on native Ring/Tree, and scales AllReduce plateau latency to preserve Tree crossover.
+// Compute per-message Hier2D cost: keeps LL within a single 8 KiB/chunk grid before
+// handing off to GDR SimpleBulk, penalizes sub-saturation SimpleBulk payloads, and
+// scales AllReduce plateau latency to preserve Tree crossover.
 static ncclResult_t getHier2DAlgoTime(ncclComm_t comm, int coll, int protocol,
     size_t nBytes, float bw, float lat, float* time) {
-  if (!isHier2DAvailable(comm, coll)) {
+  if (!isHier2DAvailable(comm, coll) ||
+      (protocol == NCCL_PROTO_LL && !isHier2DLlAvailable(comm, coll))) {
     *time = -1.0f;
     return ncclSuccess;
   }
-  const int hierCh = comm->hier2d.nChannels > 0 ? comm->hier2d.nChannels : comm->nChannels;
-  const size_t minHierBytes = (size_t)hierCh *
-      comm->maxThreads[NCCL_ALGO_HIER2D][protocol] *
-      comm->threadThresholds[NCCL_ALGO_HIER2D][protocol];
-  if (nBytes < minHierBytes) {
-    // Below full-channel saturation, prefer native Ring/Tree.
-    lat += 1e3f;
-  } else if (coll == ncclFuncAllReduce && nBytes >= comm->nRanks / 16.0 * 65536) {
-    // Match Ring's plateau ramp-up factor (higher on 16-GPU non-switch topologies) so Tree wins below crossover.
-    lat *= (comm->localRanks >= 16 && comm->icnRmtType != PCCL_ICNLINK_SWITCH) ? 2.6f : 1.9f;
+  const int hierLlCh = comm->hier2d.llChannels > 0 ? comm->hier2d.llChannels : 1;
+  const size_t maxLlSingleGridBytes = pcclHier2dLlSingleGridBytes(comm, hierLlCh);
+  if (protocol == NCCL_PROTO_LL) {
+    if (nBytes > maxLlSingleGridBytes) {
+      // Beyond a single 8 KiB/chunk LL grid, prefer GDR SimpleBulk over multi-grid HOSTMEM LL.
+      lat += 1e3f;
+    }
+  } else {
+    const int hierCh = comm->hier2d.nChannels > 0 ? comm->hier2d.nChannels : comm->nChannels;
+    const size_t minHierBytes = (size_t)hierCh *
+        comm->maxThreads[NCCL_ALGO_HIER2D][protocol] *
+        comm->threadThresholds[NCCL_ALGO_HIER2D][protocol];
+    if (nBytes < minHierBytes) {
+      // Below full-channel saturation, prefer Hier2D LL or native Ring/Tree.
+      lat += 1e3f;
+    } else if (coll == ncclFuncAllReduce && nBytes >= comm->nRanks / 16.0 * 65536) {
+      // Match Ring's plateau ramp-up factor (higher on 16-GPU non-switch topologies) so Tree wins below crossover.
+      lat *= (comm->localRanks >= 16 && comm->icnRmtType != PCCL_ICNLINK_SWITCH) ? 2.6f : 1.9f;
+    }
   }
   *time = lat + (nBytes) / (1000 * bw);
   if (comm->rank == 0) {
