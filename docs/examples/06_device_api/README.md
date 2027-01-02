@@ -49,6 +49,53 @@ enabling users to perform inter-GPU communication within their own kernels.
   - Combined LSA and GIN synchronization
   - Production-ready optimized communication patterns
 
+### [04_lsa_peer_read](04_lsa_peer_read/)
+
+Compare a C++ kernel with a kernel linked against Device API bitcode. Both use the same host code
+to register a window, prepare a device communicator and check one integer read from the next LSA rank.
+
+## Does a PPU kernel need PCCL bitcode?
+
+The PCCL callers below can compile the installed C++ device headers with `hgcc`.
+They can continue to use that path. A frontend that emits external device calls instead can
+link the [optional bitcode library](../../../bindings/ir/Makefile) before PPU code generation.
+The choice depends on how the compiler obtains the function definitions, independently of when it runs.
+
+- **PCCL examples and pccl-tests.** `hgcc` compiles kernel source ahead of time.
+  LSA AllReduce uses team barriers and peer window pointers. GIN AllToAll uses puts, signals and flushes.
+  [LSA example](01_allreduce_lsa/main.cu) · [GIN example](02_alltoall_gin/main.cu)
+  · [pccl-tests kernel](https://github.com/t-head/pccl-tests/blob/71828e2dbb691222c317eb6a437591c818a58ce4/src/all_reduce.cu#L87-L102)
+- **DeepEP-for-sail.** Its JIT supplies the PCCL include directory to `hgcc` and generates a PPU kernel image.
+  The host creates a DevComm and registers a window. Device code uses teams, GIN signals and flushes through C++ headers.
+  [JIT include path](https://github.com/t-head/DeepEP-for-sail/blob/f17b9b0a073cbc540c00648c6c1a536bda3efb39/csrc/jit/compiler.hpp#L78-L83)
+  · [Kernel compilation](https://github.com/t-head/DeepEP-for-sail/blob/f17b9b0a073cbc540c00648c6c1a536bda3efb39/csrc/jit/compiler.hpp#L385-L431)
+  · [Host setup](https://github.com/t-head/DeepEP-for-sail/blob/f17b9b0a073cbc540c00648c6c1a536bda3efb39/csrc/kernels/backend/pccl.cu#L95-L134)
+  · [Device calls](https://github.com/t-head/DeepEP-for-sail/blob/f17b9b0a073cbc540c00648c6c1a536bda3efb39/deep_ep/include/deep_ep/common/comm.cuh#L140-L162)
+
+Triton-for-sail can link caller-supplied device libraries through `extern_libs`.
+Its PPU backend configures `libdevice.ppu.bc` by default. A separate example of
+PPU bitcode consumption is sailSHMEM's perftest, which links its own per-architecture
+SHMEM library. Neither path identifies a PCCL operation that needs an external definition.
+[Triton defaults](https://github.com/t-head/triton-for-sail/blob/a8861d6b3fb073168478dd352c61e8c96fd95d13/third_party/ppu/backend/compiler.py#L177-L192)
+· [Triton link step](https://github.com/t-head/triton-for-sail/blob/a8861d6b3fb073168478dd352c61e8c96fd95d13/third_party/ppu/backend/compiler.py#L452-L457)
+· [sailSHMEM link step](https://github.com/t-head/sailshmem/blob/b74e170ade2046cd64b0627d5211d5f8afb562a8/perftest/CMakeLists.txt#L216-L232)
+
+NCCL **v2.30.7-1** has a consumer with that requirement. Its CuTe DSL FFI attaches
+`libnccl_device.bc` to device calls. The two-rank example issues a GIN put on one
+rank and waits for a signal on the other. The optional upstream build
+(`make ir.build` or `make EMIT_LLVM_IR=1`) compiles the wrapper implementation
+with Clang in CUDA device-only mode for a selected SM. It produces the bitcode in
+`build/lib/` and the declaration header `nccl_device_wrapper.h` in `build/include/`.
+[Build rules](https://github.com/NVIDIA/nccl/blob/v2.30.7-1/Makefile)
+· [IR recipe](https://github.com/NVIDIA/nccl/blob/v2.30.7-1/bindings/ir/Makefile)
+· [Wrapper declarations](https://github.com/NVIDIA/nccl/blob/v2.30.7-1/bindings/ir/nccl_device_wrapper.h)
+· [FFI link](https://github.com/NVIDIA/nccl/blob/v2.30.7-1/bindings/nccl4py/nccl/core/device/cute/_helpers.py)
+· [Put and wait example](https://github.com/NVIDIA/nccl/blob/v2.30.7-1/bindings/nccl4py/examples/cute/main.py)
+
+PCCL follows the 2.30.7 device wrapper interface. It uses the SAIL SDK's device compiler
+and LLVM tools for a single PPU target. Both the native and compatibility libraries contain PPU IR.
+The [example](04_lsa_peer_read/) shows how to link them and describes the host ABI boundary.
+
 ## Choosing the Right Pattern
 
 *Scenario* : Custom kernels fusing computation and communication.
@@ -110,6 +157,7 @@ if (props.nLsaTeams != 1) {
 make 01_allreduce_lsa
 make 02_alltoall_gin
 make 03_alltoall_hybrid
+make 04_lsa_peer_read
 ```
 
 ### **Individual Examples**

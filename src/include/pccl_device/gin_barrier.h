@@ -20,8 +20,23 @@ struct pcclGinBarrierHandle;
 PCCL_EXTERN_C __host__ pcclResult_t pcclGinBarrierCreateRequirement(pcclComm_t, pcclTeam_t, int nBarriers, pcclGinBarrierHandle_t* outHandle, pcclDevResourceRequirements_t* outReq);
 
 #if PCCL_CHECK_HGGCCC
-enum class pcclGinFenceLevel {
-  Relaxed
+enum class pcclGinFenceLevel : uint32_t {
+  None = 0,
+  Relaxed = None,
+  Put = 1u << 0, // Include preceding puts to this rank, including self-puts.
+  Get = 1u << 1  // Drain preceding gets before returning.
+};
+
+PCCL_HOST_DEVICE_INLINE constexpr pcclGinFenceLevel operator|(pcclGinFenceLevel a, pcclGinFenceLevel b) {
+  return static_cast<pcclGinFenceLevel>(static_cast<uint32_t>(a) | static_cast<uint32_t>(b));
+}
+PCCL_HOST_DEVICE_INLINE constexpr pcclGinFenceLevel operator&(pcclGinFenceLevel a, pcclGinFenceLevel b) {
+  return static_cast<pcclGinFenceLevel>(static_cast<uint32_t>(a) & static_cast<uint32_t>(b));
+}
+
+struct pcclGinAllContexts {
+  pcclDevComm const& comm;
+  PCCL_HOST_DEVICE_INLINE explicit constexpr pcclGinAllContexts(pcclDevComm const& comm) : comm(comm) {}
 };
 
 template<typename Coop>
@@ -33,6 +48,7 @@ struct pcclGinBarrierSession: pcclGinBarrierSession_internal<Coop> {
   PCCL_DEVICE_INLINE pcclGinBarrierSession(Coop, pcclGin, pcclTeamTagRail, uint32_t index);
   PCCL_DEVICE_INLINE pcclGinBarrierSession(Coop, pcclGin, pcclTeamTagWorld, uint32_t index);
 
+  PCCL_DEVICE_INLINE pcclGinBarrierSession(Coop, pcclGinAllContexts, pcclTeam, pcclGinBarrierHandle, uint32_t index);
   PCCL_DEVICE_INLINE ~pcclGinBarrierSession();
 
   pcclGinBarrierSession(pcclGinBarrierSession const&) = delete; // Sessions are not copyable

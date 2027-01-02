@@ -11,7 +11,9 @@ include ../../../makefiles/common.mk
 BUILDDIR ?= .
 PCCL_SOURCE_HOME ?= $(PCCL_ROOT)
 NCCL_INSPECTOR_ENABLE_WARN ?= 0
-INC := -Ipccl -I$(PCCL_SOURCE_HOME)/build/include -I$(PCCL_SOURCE_HOME)/src/include -I$(PCCL_SOURCE_HOME)/src/include/plugin -I$(PCCL_SOURCE_HOME)/src/include/plugin/profiler -I$(PCCL_SOURCE_HOME)/src
+PCCL_BUILD_INCLUDE ?= $(PCCL_SOURCE_HOME)/build/include
+INC := -Ipccl -I$(PCCL_BUILD_INCLUDE) -I$(PCCL_SOURCE_HOME)/src/include \
+       -I$(PCCL_SOURCE_HOME)/src/include/plugin -I$(PCCL_SOURCE_HOME)/src/include/plugin/profiler -I$(PCCL_SOURCE_HOME)/src
 CXXFLAGS += -DNCCL_INSPECTOR_ENABLE_WARN=$(NCCL_INSPECTOR_ENABLE_WARN)
 PLUGIN_SO := libpccl-profiler-inspector.so
 VERSION_FILE := version.cc

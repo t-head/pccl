@@ -6,12 +6,17 @@
 # See LICENSE.txt for more license information
 #
 
-.PHONY : all clean
+.PHONY : all clean ir.build ir.clean
+
+EMIT_LLVM_IR ?= 0
 
 ifeq ($(NO_EXT_KERNEL), 1)
 default : src.build plugins.gin.build
 else
 default : src.build plugins.gin.build plugins.kernel.build plugins.tuner.build plugins.profiler.build
+endif
+ifneq ($(EMIT_LLVM_IR),0)
+default src.install: ir.build
 endif
 install : src.install
 src.install : plugins.gin.build
@@ -20,7 +25,7 @@ BUILDDIR ?= $(abspath ./build)
 ABSROOTDIR := $(abspath $(ROORDIR))
 ABSBUILDDIR := $(abspath $(BUILDDIR))
 TARGETS := src pkg
-clean: ${TARGETS:%=%.clean} plugins.gin.clean plugins.kernel.clean plugins.tuner.clean plugins.profiler.clean
+clean: ir.clean ${TARGETS:%=%.clean} plugins.gin.clean plugins.kernel.clean plugins.tuner.clean plugins.profiler.clean
 test.build: src.build
 LICENSE_FILES := LICENSE.txt
 LICENSE_TARGETS := $(LICENSE_FILES:%=$(BUILDDIR)/%)
@@ -30,6 +35,7 @@ FILE_PREFIX_MAP := $(shell \
   $(CXX) -ffile-prefix-map=/tmp=. -x c /dev/null -c -o /dev/null 2>/dev/null \
   && echo "-ffile-prefix-map" || echo "-fdebug-prefix-map")
 
+export PCCL_BUILD_INCLUDE := $(ABSBUILDDIR)/include
 export PCCL_SRC_ROOT := $(abspath .)
 export FILE_PREFIX_MAP := $(FILE_PREFIX_MAP)
 
@@ -40,6 +46,12 @@ ${BUILDDIR}/%.txt: %.txt
 
 src.%:
 	${MAKE} -C src $* BUILDDIR=${ABSBUILDDIR}
+
+ir.build: src.build
+	$(MAKE) -C bindings/ir build BUILDDIR=$(ABSBUILDDIR)
+
+ir.clean:
+	$(MAKE) -C bindings/ir clean BUILDDIR=$(ABSBUILDDIR)
 
 plugins.kernel.build: | src.build
 	${MAKE} -C plugins/kernel build BUILDDIR=${ABSBUILDDIR}/lib/

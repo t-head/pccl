@@ -34,6 +34,13 @@ PCCL_DEVICE_INLINE pcclGinBarrierSession<Coop>::pcclGinBarrierSession(
 }
 
 template<typename Coop>
+PCCL_DEVICE_INLINE pcclGinBarrierSession<Coop>::pcclGinBarrierSession(
+    Coop coop, pcclGinAllContexts all, pcclTeam team, pcclGinBarrierHandle handle, uint32_t index)
+    : pcclGinBarrierSession(coop, pcclGin(all.comm, 0), team, handle, index) {
+  this->fenceAllContexts = true;
+}
+
+template<typename Coop>
 PCCL_DEVICE_INLINE pcclGinBarrierSession<Coop>::~pcclGinBarrierSession() {
 }
 
@@ -47,14 +54,9 @@ PCCL_DEVICE_INLINE pcclResult_t pcclGinBarrierSession_internal<Coop>::syncIntern
   if PCCL_IF_CONSTEXPR (EnableTimeout) {
     startCycle = clock64();
   }
-  #pragma unroll 1
-  for (int i=this->coop.thread_rank(); i < this->team.nRanks-1; i += this->coop.size()) {
-    // Use a rotating pattern to avoid hot spots
-    int peer = 1 + this->team.rank + i;
-    if (this->team.nRanks <= peer) peer -= this->team.nRanks;
-
+  auto signalAndWait = [&](pcclGin const& net, int peer) {
     // Initiate signal
-    this->net.signal(
+    net.signal(
       this->team, peer, pcclGin_SignalInc{this->signal + this->team.rank}, pcclCoopThread(), pcclGin_None(),
       pccl::utility::releaseOrderOf(ord) != hggc::memory_order_relaxed
         ? hggc::thread_scope_thread
@@ -62,16 +64,16 @@ PCCL_DEVICE_INLINE pcclResult_t pcclGinBarrierSession_internal<Coop>::syncIntern
     );
 
     // Load and update barrier state in memory. The load/store should be covered by the GIN signal latency.
-    uint32_t* shadowPtr = (uint32_t*)this->net.getSignalShadowPtr(this->signal + peer);
+    uint32_t* shadowPtr = (uint32_t*)net.getSignalShadowPtr(this->signal + peer);
     int waitVal = ++*shadowPtr;
 
     if PCCL_IF_CONSTEXPR (EnableTimeout) {
       while (true) {
-        uint64_t got = this->net.readSignal(this->signal + peer, 32, pccl::utility::acquireOrderOf(ord));
+        uint64_t got = net.readSignal(this->signal + peer, 32, pccl::utility::acquireOrderOf(ord));
         if (pccl::utility::rollingLessEq(static_cast<uint64_t>(waitVal), got, 32)) break;
         if (clock64() - startCycle >= timeoutCycles) {
           ret = pcclTimeout;
-          goto exit;
+          return;
         }
       }
     } else {
@@ -80,7 +82,7 @@ PCCL_DEVICE_INLINE pcclResult_t pcclGinBarrierSession_internal<Coop>::syncIntern
       uint64_t pollStart = clock64();
       uint64_t pollCount = 0;
       while (true) {
-        uint64_t got = this->net.readSignal(this->signal + peer, 32, pccl::utility::acquireOrderOf(ord));
+        uint64_t got = net.readSignal(this->signal + peer, 32, pccl::utility::acquireOrderOf(ord));
         if (pccl::utility::rollingLessEq(static_cast<uint64_t>(waitVal), got, 32)) break;
         pollCount++;
         if (pollCount == 1 || (pollCount % 100000000ULL == 0)) {
@@ -92,12 +94,42 @@ PCCL_DEVICE_INLINE pcclResult_t pcclGinBarrierSession_internal<Coop>::syncIntern
         }
       }
 #else
-      this->net.waitSignal(pcclCoopThread(), this->signal + peer, waitVal, 32, pccl::utility::acquireOrderOf(ord));
+      net.waitSignal(pcclCoopThread(), this->signal + peer, waitVal, 32, pccl::utility::acquireOrderOf(ord));
 #endif
     }
+  };
+
+  // A signal on a different context can overtake an earlier put. Each
+  // context has its own signal and shadow slots, even for the same peer.
+  const bool put = (fence & pcclGinFenceLevel::Put) != pcclGinFenceLevel::None;
+  const int peers = this->team.nRanks - (put ? 0 : 1);
+  const int contexts = this->fenceAllContexts ? this->net.comm.ginContextCount : 1;
+  #pragma unroll 1
+  for (int i = this->coop.thread_rank(); i < contexts * peers; i += this->coop.size()) {
+    int step = this->fenceAllContexts ? i % peers : i;
+    int peer = 1 + this->team.rank + step;
+    if (peer >= this->team.nRanks) peer -= this->team.nRanks;
+    if (this->fenceAllContexts) {
+      pcclGin net(this->net.comm, i / peers, this->net.resourceSharingMode);
+      signalAndWait(net, peer);
+    } else {
+      signalAndWait(this->net, peer);
+    }
+    if (ret != pcclSuccess) break;
   }
-  goto exit; // Silence a compiler warning.
-exit:
+
+  // flush is collective over coop. Even on a per-thread timeout keep all
+  // participants on the same path through its synchronizations.
+  if ((fence & pcclGinFenceLevel::Get) != pcclGinFenceLevel::None) {
+    auto order = pccl::utility::acquireOrderOf(ord);
+    if (this->fenceAllContexts) {
+      for (int ctx = 0; ctx < contexts; ++ctx) {
+        pcclGin(this->net.comm, ctx, this->net.resourceSharingMode).flush(this->coop, order);
+      }
+    } else {
+      this->net.flush(this->coop, order);
+    }
+  }
   this->coop.sync();
   return ret;
 }

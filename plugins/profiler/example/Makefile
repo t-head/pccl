@@ -9,7 +9,8 @@
 include ../../../makefiles/common.mk
 BUILDDIR ?= .
 PCCL_SOURCE_HOME ?= $(PCCL_ROOT)
-INCDIR ?= pccl $(PCCL_SOURCE_HOME)/build/include $(PCCL_SOURCE_HOME)/src/include/plugin/profiler $(PCCL_SOURCE_HOME)/src/include
+PCCL_BUILD_INCLUDE ?= $(PCCL_SOURCE_HOME)/build/include
+INCDIR ?= pccl $(PCCL_BUILD_INCLUDE) $(PCCL_SOURCE_HOME)/src/include/plugin/profiler $(PCCL_SOURCE_HOME)/src/include
 
 SRC_FILES := $(wildcard *.cc)
 DST_DIR   := $(BUILDDIR)
