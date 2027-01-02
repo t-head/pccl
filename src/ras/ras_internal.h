@@ -471,6 +471,7 @@ struct rasClient {
 struct rasNcclComm {
   uint64_t timeout;                       // timeout ns
   uint64_t lastTimeoutIndex;              // last seq trigger dump
+  uint64_t lastPpuSnapIndex;              // Last monitor sequence that triggered a PPU snapshot.
   uint64_t lastUpdateTime;                // last time update work fifo (host monitor only)
   uint64_t lastHostIndex[MAXCHANNELS];    // last workFifoTail per channel (host monitor only)
   uint64_t lastDevIndex[MAXCHANNELS];     // last device index we know (means hang seq for device monitor, while completed count for host monitor)
@@ -491,6 +492,7 @@ extern char rasLine[SOCKET_NAME_MAXLEN+1];
 int64_t ncclParamRasTimeoutFactor();
 int64_t pcclParamStateMonitorTimeoutMs();
 int64_t pcclParamStateMonitorLogEveryMs();
+int64_t pcclParamStateMonitorDumpWhenExceptionDisable();
 
 ncclResult_t rasMsgAlloc(struct rasMsg** msg, size_t msgLen);
 void rasMsgFree(struct rasMsg* msg);
@@ -576,6 +578,10 @@ void rasClientEventLoop(struct rasClient* client, int pollIdx);
 const char* rasGpuDevsToString(uint64_t hggcDevs, uint64_t hgmlDevs, char* buf, size_t size);
 void rasClientSupportTerminate();
 
+// diagnostics_ppu_snap.cc
+void rasPpuSnapProgress(int64_t now, int64_t* nextWakeup);
+void rasPpuSnapCancelPending();
+
 // monitor.cc
 struct pcclCommDiagCollector;
 void rasStateMonitor();
@@ -591,7 +597,7 @@ void rasStateMonitorAbort(const struct rasCollRequest* req, bool *pDone);
 
 
 // comm_state.cc — monitor trigger and report persistence
-void rasDiagTriggerFromMonitor(uint64_t commHash, uint64_t seq);
+void rasDiagTriggerFromMonitor(const struct rasDiagnosticsContext* ctx);
 struct rasDiagnosticsCommStateRecord;
 // Called inside the CommState check's exception boundary.
 ncclResult_t rasDiagWriteCommStateReport(const struct rasDiagnosticsCommStateRecord* records,
