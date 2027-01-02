@@ -50,7 +50,7 @@ static uint64_t readDevCompletedKernelIdx(struct ncclChannel* channel, uint8_t m
 static void populateDiagChannel(struct rasDiagChannel* dc, ncclComm_t comm, int channelId) {
   struct ncclChannel* channel = &comm->channels[channelId];
   memset(dc, 0, sizeof(*dc));
-  dc->workFifoTail = comm->channelKernelIdx[channelId];
+  dc->workFifoTail = __atomic_load_n(&comm->channelKernelIdx[channelId], __ATOMIC_ACQUIRE);
 
   bool hasRing = (channelId < comm->nChannels) && (channel->ring.userRanks != nullptr);
   if (hasRing) {
@@ -328,6 +328,7 @@ ncclResult_t rasDiagCollectCommStateSnapshot(ncclComm_t comm, struct pcclCommDia
     bool hangValid = false, completedValid = false;
     uint64_t hang = readDevHangReportedKernelIdx(channel, &hangValid);
     uint64_t completed = readDevCompletedKernelIdx(channel, monitorLevel, &completedValid);
+    if (completedValid && readExtKernelProgress(comm, c, &completed) != hggcSuccess) completedValid = false;
     collector->collectChannelState(collector->ctx, comm, c, hang, hangValid, completed, completedValid);
     NCCLCHECK(rasDiagCollectorResult(collector, comm));
 

@@ -62,7 +62,7 @@ ncclResult_t configHostParams(int nRanks, extTopo topo, struct extKernelHostPara
   hostParams->rsBoundHigh = topoConfigs[topo].rsBoundHigh;
   hostParams->oneShotLLBoundHigh = topoConfigs[topo].oneShotLLBoundHigh;
   hostParams->twoShotSwitchPoint = topoConfigs[topo].twoShotSwitchPoint;
-  hostParams->maxBlockNum = topoConfigs[topo].maxBlockNum;
+  int64_t maxBlockNum = topoConfigs[topo].maxBlockNum;
   hostParams->maxThreadNum = MAX_BLOCK_SIZE;
   hostParams->useUsrConfigBlockNum = false;
   hostParams->useUsrConfigThreadNum = false;
@@ -72,8 +72,12 @@ ncclResult_t configHostParams(int nRanks, extTopo topo, struct extKernelHostPara
   // process user config;
   if (pcclParamCustomAllReduceBlocks() > 0) {
     hostParams->useUsrConfigBlockNum = true;
-    hostParams->maxBlockNum = pcclParamCustomAllReduceBlocks();
+    maxBlockNum = pcclParamCustomAllReduceBlocks();
   }
+  // Each monitored block needs a completion slot. Apply the 32-block cap
+  // to user overrides even when monitoring is disabled so that toggling
+  // StateMonitor does not change the grid size.
+  hostParams->maxBlockNum = std::min<int64_t>(maxBlockNum, PCCL_EXT_PROGRESS_SLOTS);
 
   if (pcclParamCustomAllReduceThreads() > 0) {
     hostParams->useUsrConfigThreadNum = true;
@@ -407,20 +411,20 @@ ncclResult_t pluginConfigWorkspace(void** buffers, int nGpus, void* params) {
   return ncclSuccess;
 }
 
-ncclResult_t pluginExecute(void* params, hggcStream_t stream) {
+static pcclResult_t pluginExecuteMonitored(void* params, hggcStream_t stream, const pcclExtKernelMonitor* monitor) {
   struct extKernelDevParams* devParams = reinterpret_cast<struct extKernelParams*>(params)->devParams;
   struct extKernelHostParams* hostParams = &reinterpret_cast<struct extKernelParams*>(params)->hostParams;
   switch (hostParams->currentFunc) {
     case ncclFuncAllGather: {
-      NCCLCHECK(customAllGatherImpl(*devParams, *hostParams, stream));
+      NCCLCHECK(customAllGatherImpl(*devParams, *hostParams, stream, monitor));
       break;
     }
     case ncclFuncReduceScatter: {
-      NCCLCHECK(customReduceScatterImpl(*devParams, *hostParams, stream));
+      NCCLCHECK(customReduceScatterImpl(*devParams, *hostParams, stream, monitor));
       break;
     }
     case ncclFuncAllReduce: {
-      NCCLCHECK(customAllReduceImpl(*devParams, *hostParams, stream));
+      NCCLCHECK(customAllReduceImpl(*devParams, *hostParams, stream, monitor));
       break;
     }
     default:
@@ -430,6 +434,9 @@ ncclResult_t pluginExecute(void* params, hggcStream_t stream) {
   return ncclSuccess;
 }
 
+ncclResult_t pluginExecute(void* params, hggcStream_t stream) {
+  return pluginExecuteMonitored(params, stream, nullptr);
+}
 
 void dumpBarrierToFile(FILE* file, const char* barrierName, uint32_t* hostBarriers, uint32_t* devBarriers, ssize_t flagSize, int nRanks) {
   fprintf(file, "%s Barrier:\n", barrierName);
@@ -496,5 +503,6 @@ pcclExtKernel_v1_t pcclExtKernelPlugin_v1 = {
   .kernelPluginBuildParams = pluginBuildParams,
   .kernelPluginExecute = pluginExecute,
   .kernelPluginDump = pluginDump,
-  .kernelPluginDestroy = pluginDestroy
+  .kernelPluginDestroy = pluginDestroy,
+  .kernelPluginExecuteMonitored = pluginExecuteMonitored
 };

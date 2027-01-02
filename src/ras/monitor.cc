@@ -189,11 +189,12 @@ void rasStateMonitorAtHost() {
       if (channels[c].id < 0) continue;
 
       hggcError_t err = hggcEitInterface::getInstance().wrapHggcMemDump(currentDevIndex+c, (HGdeviceptr)(channels[c].hostDevIndexLevel2), sizeof(uint64_t));
+      if (err == hggcSuccess) err = readExtKernelProgress(comm, c, currentDevIndex + c);
       if (err != hggcSuccess) {
         INFO(NCCL_RAS, "RAS detect driver error %s.", hggcGetErrorString(err));
         return;
       }
-      currentHostIndex[c] = comm->channelKernelIdx[c];
+      currentHostIndex[c] = __atomic_load_n(&comm->channelKernelIdx[c], __ATOMIC_ACQUIRE);
       nChannels++;
     }
 
