@@ -11,13 +11,9 @@
 
 #include "pccl_tuner.h"
 
-// Tuning plugin to override NCCL's default algorithm/protocol tuning.
+// Optional per-communicator tuner. A load or initialization failure leaves
+// the internal tuner active.
+void ncclTunerPluginLoad(ncclComm_t comm);
+void ncclTunerPluginUnload(ncclComm_t comm);
 
-// Attempts to load NCCL tuner from environmental variable.
-// Returns ncclSuccess if the correct tuner symbol has been found and
-// successfully loaded.  Otherwise returns an error and also logs the error.
-ncclResult_t ncclLoadTunerPlugin(ncclTuner_t** tuner);
-
-// Cleans up NCCL tuner plugin.
-ncclResult_t ncclCloseTunerPlugin(ncclTuner_t** tuner);
 #endif

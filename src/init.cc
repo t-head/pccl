@@ -1595,15 +1595,7 @@ static ncclResult_t initTransportsRank(ncclComm_t comm, ncclComm_t parent, uint6
     goto fail;
   }
 
-  NCCLCHECKGOTO(ncclLoadTunerPlugin(&comm->tuner), res, fail);
-  if (comm->tuner) {
-    ncclResult_t res = comm->tuner->init(comm->ppuType, comm->nRanks, comm->nNodes, ncclDebugLogForPlugin);
-    if (res != ncclSuccess) {
-      ERROR("TUNER PLUGIN INIT FAIL");
-      comm->tuner->destroy();
-      NCCLCHECK(ncclCloseTunerPlugin(&comm->tuner));
-    }
-  }
+  ncclTunerPluginLoad(comm);
 
   nChannelsOrig = comm->nChannels;
   NCCLCHECKGOTO(ncclCalloc(&allTopoRanks, comm->nRanks), res, fail);
@@ -1901,6 +1893,7 @@ exit:
   NCCLCHECK(ncclFree(pxnPeers));
   return res;
 fail:
+  ncclTunerPluginUnload(comm);
   goto exit;
 }
 
@@ -2755,10 +2748,7 @@ static ncclResult_t commCleanup(ncclComm_t comm) {
     HGGCCHECK(hggcSetDevice(commDevice));
   }
 
-  if (comm->tuner) {
-    NCCLCHECK(comm->tuner->destroy());
-  }
-  if (comm->sharedRes) NCCLCHECK(ncclLoadTunerPlugin(&comm->tuner));
+  ncclTunerPluginUnload(comm);
 
   if (comm->extKernel) {
     NCCLCHECK(destroyExtKernelPlugin(comm));

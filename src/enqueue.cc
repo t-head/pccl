@@ -6,6 +6,9 @@
  * See LICENSE.txt for more license information
  *************************************************************************/
 
+#include <cmath>
+#include <limits>
+
 #include "enqueue.h"
 #include "dispatch_internal.h"
 #include "argcheck.h"
@@ -691,18 +694,83 @@ static bool algoSupportsRedOp(ncclTaskColl* info, int algorithm) {
   return true;
 }
 
-static ncclResult_t defaultGetAlgoInfo(ncclComm_t comm, ncclTaskColl* info) {
-  float minTime = 3600000000.0; // Hopefully no operation will take an hour to complete.
-  // Find algorithm / protocol.
+// The v4 ABI uses float** for a contiguous, row-major array.
+struct alignas(float*) CollCostTable {
+  float cost[NCCL_NUM_ALGORITHMS][NCCL_NUM_PROTOCOLS];
+};
+
+static ncclResult_t tunerRegBuff(ncclComm_t comm, ncclTaskColl* info, int* regBuff) {
+  // Graph capture can only trigger registration with a backend enabled in ncclRegisterCollBuffers.
+  if (comm->planner.persistent && ncclParamGraphRegister() &&
+      (ncclCuMemEnable() || ncclLegacyCudaRegister())) {
+    *regBuff = 1;
+    return ncclSuccess;
+  }
+  size_t eltSize = ncclTypeSize(info->datatype);
+  size_t sendBytes = eltSize * ncclFuncSendCount(info->func, comm->nRanks, info->count);
+  size_t recvBytes = eltSize * ncclFuncRecvCount(info->func, comm->nRanks, info->count);
+  ncclReg *sendReg, *recvReg;
+  bool sendValid = false, recvValid = false;
+  NCCLCHECK(ncclRegFind(comm, info->sendbuff, sendBytes, &sendReg));
+  NCCLCHECK(ncclRegFind(comm, info->recvbuff, recvBytes, &recvReg));
+  NCCLCHECK(ncclRegLocalIsValid(sendReg, &sendValid));
+  NCCLCHECK(ncclRegLocalIsValid(recvReg, &recvValid));
+  *regBuff = sendValid && recvValid;
+  return ncclSuccess;
+}
+
+static int channelLimit(ncclComm_t comm, int algorithm) {
+  return algorithm == NCCL_ALGO_FC ? std::min(comm->nChannels, comm->fcnChannels) : comm->nChannels;
+}
+
+// Keep the internal choice intact until the entire plugin result is valid.
+static bool applyTunerV4(ncclComm_t comm, ncclTaskColl* info, const CollCostTable& base, int* channels) {
+  int regBuff;
+  if (tunerRegBuff(comm, info, &regBuff) != ncclSuccess) return false;
+  // Count each task once because the tuner can still change its channel count.
+  // This can underestimate pipeline depth when grouped collectives span multiple channels.
+  int numPipeOps = DIVUP(comm->planner.nTasksColl, std::max(1, comm->nChannels));
+  CollCostTable proposal = base;
+  int nc = 0;
+  ncclResult_t result = comm->tuner->getCollInfo(comm->tunerContext, info->func, info->nBytes, numPipeOps,
+      reinterpret_cast<float**>(proposal.cost), NCCL_NUM_ALGORITHMS, NCCL_NUM_PROTOCOLS, regBuff, &nc);
+  if (result != ncclSuccess) return false;
+
+  int algo = NCCL_ALGO_UNDEF, proto = NCCL_PROTO_UNDEF;
+  float best = 0;
+  for (int a = 0; a < NCCL_NUM_ALGORITHMS; a++) {
+    for (int p = 0; p < NCCL_NUM_PROTOCOLS; p++) {
+      float cost = proposal.cost[a][p];
+      if (cost == NCCL_ALGO_PROTO_IGNORE) continue;
+      if (base.cost[a][p] == NCCL_ALGO_PROTO_IGNORE || !std::isfinite(cost) || cost < 0) return false;
+      if (algo == NCCL_ALGO_UNDEF || cost < best) {
+        algo = a;
+        proto = p;
+        best = cost;
+      }
+    }
+  }
+  if (algo == NCCL_ALGO_UNDEF || nc < 0 || nc > channelLimit(comm, algo)) return false;
+  info->algorithm = algo;
+  info->protocol = proto;
+  *channels = nc;
+  return true;
+}
+
+static ncclResult_t topoGetAlgoInfo(ncclComm_t comm, ncclTaskColl* info) {
+  CollCostTable table;
+  float minTime = std::numeric_limits<float>::infinity();
   info->algorithm = NCCL_ALGO_UNDEF;
   info->protocol = NCCL_PROTO_UNDEF;
-  for (int a=0; a<NCCL_NUM_ALGORITHMS; a++) {
-    if (a == NCCL_ALGO_COLLNET) continue;
-    /* PAT reduceScatter doesn't support scaling yet */
-    if (!algoSupportsRedOp(info, a)) continue;
-    for (int p=0; p<NCCL_NUM_PROTOCOLS; p++) {
+  for (int a = 0; a < NCCL_NUM_ALGORITHMS; a++) {
+    if (a == NCCL_ALGO_COLLNET || !algoSupportsRedOp(info, a)) {
+      if (comm->tuner) std::fill_n(table.cost[a], NCCL_NUM_PROTOCOLS, NCCL_ALGO_PROTO_IGNORE);
+      continue;
+    }
+    for (int p = 0; p < NCCL_NUM_PROTOCOLS; p++) {
       float time;
       NCCLCHECK(ncclTopoGetAlgoTime(comm, info->func, a, p, info->nBytes, info->nChannels, &time));
+      if (comm->tuner) table.cost[a][p] = time >= 0 && std::isfinite(time) ? time : NCCL_ALGO_PROTO_IGNORE;
       if (time >= 0 && time < minTime) {
         info->algorithm = a;
         info->protocol = p;
@@ -711,12 +779,21 @@ static ncclResult_t defaultGetAlgoInfo(ncclComm_t comm, ncclTaskColl* info) {
     }
   }
 
-  if (info->algorithm == NCCL_ALGO_UNDEF || info->protocol == NCCL_PROTO_UNDEF) {
+  if (info->algorithm == NCCL_ALGO_UNDEF) {
     ERROR("Error : no algorithm/protocol available");
     return ncclInternalError;
   }
+  int tunerChannels = 0;
+  if (comm->tuner) {
+    if (!applyTunerV4(comm, info, table, &tunerChannels)) {
+      WARN("Tuner v4 failed or returned an invalid choice for %s, using internal tuning", ncclFuncStr[info->func]);
+    }
+    minTime = table.cost[info->algorithm][info->protocol];
+  }
 
-  if (comm->rank == 0) TRACE(NCCL_TUNING, "%ld Bytes -> Algo %d proto %d time %f", info->nBytes, info->algorithm, info->protocol, minTime);
+  if (comm->rank == 0) {
+    TRACE(NCCL_TUNING, "%ld Bytes -> Algo %d proto %d time %f", info->nBytes, info->algorithm, info->protocol, minTime);
+  }
   TRACE(NCCL_COLL, "%ld Bytes -> Algo %d proto %d time %f", info->nBytes, info->algorithm, info->protocol, minTime);
 
   int nc = (info->nChannels > 0) ? info->nChannels :
@@ -740,57 +817,48 @@ static ncclResult_t defaultGetAlgoInfo(ncclComm_t comm, ncclTaskColl* info) {
     nt += WARP_SIZE;
   }
   if (info->algorithm == NCCL_ALGO_PAT) nt = NCCL_MAX_NTHREADS;
-  info->nChannels = nc;
+  info->hasTunerChannels = tunerChannels > 0;
+  info->nChannels = tunerChannels > 0 ? tunerChannels : nc;
   info->nThreads = nt;
   return ncclSuccess;
 }
 
-// Use the default topo-based tuner if tuner plugin is not successful.
-// Call the plugin first. Let it set algo+proto, and/or nChannels.
-// Then, defaultGetAlgoInfo will set algo/proto if not set, then nChannels and nThreads based on algo/proto.
-// Finally, nChannels will be overridden by the plugin setting.
+// The original PCCL v1 API returns a complete launch configuration. A zero
+// channel count means no match, even when the other outputs were written.
+static bool applyTunerV1(ncclComm_t comm, ncclTaskColl* info) {
+  int algo = NCCL_ALGO_RING, proto = NCCL_PROTO_LL, nc = 0, nt = 0;
+  ncclResult_t result = comm->tunerV1->getCollInfo(info->func, comm->nRanks, info->nBytes,
+                                                   0, 0, 0, &algo, &proto, &nc, &nt);
+  if (result == ncclSuccess && nc == 0) return false;
+  if (result != ncclSuccess || algo < 0 || algo >= NCCL_NUM_ALGORITHMS || algo == NCCL_ALGO_COLLNET ||
+      proto < 0 || proto >= NCCL_NUM_PROTOCOLS || !algoSupportsRedOp(info, algo) ||
+      comm->bandwidths[info->func][algo][proto] <= 0 || (algo == NCCL_ALGO_PAT && nt != NCCL_MAX_NTHREADS) ||
+      nc <= 0 || nc > channelLimit(comm, algo) || nt <= 0 || nt > NCCL_MAX_NTHREADS || nt % WARP_SIZE) {
+    WARN("Tuner v1 failed or returned an invalid configuration for %s, using internal tuning",
+         ncclFuncStr[info->func]);
+    return false;
+  }
+  info->algorithm = algo;
+  info->protocol = proto;
+  info->nChannels = nc;
+  info->nThreads = nt;
+  return true;
+}
+
 static ncclResult_t getAlgoInfo(ncclComm_t comm, ncclTaskColl* info, ncclSimInfo_t* simInfo = NULL) {
+  info->hasTunerChannels = false;
   if (comm->nRanks == 1) {
 #ifdef KERNEL_LOOPBACK
     info->nChannels = 1;
     info->nThreads = NCCL_MIN_NTHREADS;
 #endif
-    // Single-rank: no inter-rank communication is performed, so the estimated
-    // time is 0. Keep this aligned with NCCL upstream, where the single-rank
-    // cost is explicitly set to 0.0 in updateCollCostTable.
+    // A single rank requires no inter-rank communication.
     if (simInfo) simInfo->estimatedTime = 0.f;
     return ncclSuccess;
   }
 
-  info->algorithm = NCCL_ALGO_RING;
-  info->protocol = NCCL_PROTO_LL;
-  int nChannels = 0;
-
-  if (comm->tuner != NULL) {
-    NCCLCHECK(comm->tuner->getCollInfo(
-          info->func, comm->nRanks, info->nBytes,
-          0, 0, 0,
-          &info->algorithm, &info->protocol, &nChannels, &info->nThreads));
-
-    if (nChannels > 0 && (info->algorithm < 0 || info->algorithm >= NCCL_NUM_ALGORITHMS ||
-        info->algorithm == NCCL_ALGO_COLLNET ||
-        info->protocol < 0 || info->protocol >= NCCL_NUM_PROTOCOLS)) {
-      WARN("Tuner plugin selected unsupported v1 algorithm %d or protocol %d; using the internal tuner instead",
-          info->algorithm, info->protocol);
-      nChannels = 0;
-    }
-
-    if (nChannels > 0 && !algoSupportsRedOp(info, info->algorithm)) {
-      WARN("Tuner plugin selected %s for %s, which does not support the requested reduction op; using the internal tuner instead",
-          ncclAlgoStr[info->algorithm], ncclFuncStr[info->func]);
-      nChannels = 0;
-    }
-  }
-  // if plugin do not provide valid config, use default;
-  if (nChannels <= 0) {
-    NCCLCHECK(defaultGetAlgoInfo(comm, info));
-  } else {
-    info->nChannels = nChannels;
+  if (!comm->tunerV1 || !applyTunerV1(comm, info)) {
+    NCCLCHECK(topoGetAlgoInfo(comm, info));
   }
   // record dispatch strategy tuning info
   comm->collType = info->func;
@@ -798,7 +866,7 @@ static ncclResult_t getAlgoInfo(ncclComm_t comm, ncclTaskColl* info, ncclSimInfo
 
   if (simInfo) {
     // Estimate the time of the finally chosen (algorithm, protocol) by reusing
-    // the same internal model as defaultGetAlgoInfo (ncclTopoGetAlgoTime).
+    // the same internal model as topoGetAlgoInfo (ncclTopoGetAlgoTime).
     // This guarantees a sensible non-zero value regardless of whether the
     // tuner plugin participated in algo selection, and keeps the estimate
     // self-consistent with how algo/proto were selected.
@@ -1716,7 +1784,8 @@ static ncclResult_t scheduleCollTasksToPlan(ncclComm_t comm, struct ncclKernelPl
     int taskChannels = head->nChannels;
 
     if (planner->nTasksColl > 1 || channelUsed > 0) {
-      taskChannels = std::min(std::max(1, (int)DIVUP(head->nBytes, channelSize)), comm->nChannels); // assign number of channels
+      int limit = head->hasTunerChannels ? head->nChannels : comm->nChannels;
+      taskChannels = std::min(std::max(1, (int)DIVUP(head->nBytes, channelSize)), limit);
       channelUsed += taskChannels;
     }
     if (!plan->usingExtKernel) {

@@ -209,10 +209,13 @@ int ncclMinNchannels(ncclComm_t comm) {
   int minNchannels = 0;
   if (ncclParamMinNrings() != -2) minNchannels = ncclParamMinNrings();
   if (ncclParamMinNchannels() != -2) minNchannels = ncclParamMinNchannels();
-  if (comm->tuner != NULL) {
+  if (comm->tunerV1 && comm->tunerV1->getChannels) {
     int tunerMaxChannels = -1;
-    NCCLCHECK(comm->tuner->getChannels(&tunerMaxChannels));
-    minNchannels = std::max(minNchannels, tunerMaxChannels);
+    if (comm->tunerV1->getChannels(&tunerMaxChannels) == ncclSuccess) {
+      minNchannels = std::max(minNchannels, tunerMaxChannels);
+    } else {
+      WARN("Tuner v1 getChannels failed, using the default channel count");
+    }
   }
   if ((minNchannels > MAXCHANNELS)) {
     WARN("User asked for a minimum of %d channels, limiting to %d\n", minNchannels, MAXCHANNELS);

@@ -1,87 +1,66 @@
 /*************************************************************************
  * SPDX-FileCopyrightText: Copyright (c) 2023 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
  * SPDX-FileCopyrightText: Copyright (c) 2023, Meta Platforms, Inc. and affiliates.
+ * SPDX-FileCopyrightText: Modifications Copyright (c) 2026 T-Head (Shanghai) Semiconductor Co., Ltd. All rights reserved.
  * SPDX-License-Identifier: BSD-3
  *
  * See LICENSE.txt for more license information
  *************************************************************************/
 
 #include <dlfcn.h>
-#include <errno.h>
-#include <stdlib.h>
-#include <pthread.h>
+#include <string.h>
 
-#include "core.h"
+#include "comm.h"
 #include "debug.h"
-#include "pccl_tuner.h"
+#include "param.h"
+#include "tuner.h"
 
-pthread_mutex_t tunerPluginLock = PTHREAD_MUTEX_INITIALIZER;
-static int tunerPluginRefCount = -1;
-static void* tunerPluginLib = nullptr;
-ncclTuner_t* tunerSymbol = nullptr;
+void ncclTunerPluginLoad(ncclComm_t comm) {
+  const char* name = pcclGetEnvWithDualPrefix("PCCL_TUNER_PLUGIN");
+  if (!name || !*name || !strcmp(name, "none")) return;
 
-ncclResult_t ncclLoadTunerPlugin(ncclTuner_t** tuner) {
-  // Initialize to nullptr by default if plugin tuner cannot be loaded.
-  *tuner = nullptr;
-  if (tunerPluginRefCount == -2) return ncclSuccess;
-
-  pthread_mutex_lock(&tunerPluginLock);
-  if (tunerPluginRefCount == -1) {
-    tunerPluginRefCount = -2; // Default: no plugin, don't try again later
-
-    const char* name = pcclGetEnvWithDualPrefix("PCCL_TUNER_PLUGIN");
-    if (name) {
-      INFO(NCCL_TUNING, "PCCL_TUNER_PLUGIN set to %s", name);
-      tunerPluginLib = dlopen(name, RTLD_LAZY | RTLD_LOCAL);
-    }
-    if (tunerPluginLib == nullptr) {
-      // dlopen does not guarantee to set errno, but dlerror only gives us a
-      // string, so checking errno doesn't hurt to try to provide a better
-      // error message
-      if (name != nullptr) {
-        if (errno == ENOENT) {
-          INFO(NCCL_TUNING, "Tuner: no plugin found '%s', using default tuner instead.", name);
-        } else {
-          INFO(NCCL_TUNING, "Tuner: plugin load '%s' returned error (%d : %s), using default tuner instead.", name, errno, dlerror());
-        }
-      }
-   } else {
-      tunerSymbol = (ncclTuner_t*)dlsym(tunerPluginLib, NCCL_TUNER_PLUGIN_SYMBOL);
-      if (tunerSymbol == nullptr) {
-        INFO(NCCL_TUNING, "Tuner: failed to find " NCCL_TUNER_PLUGIN_SYMBOL " in plugin (%s), using default tuner instead.", name);
-        dlclose(tunerPluginLib);
-        tunerPluginLib = nullptr;
-      } else {
-        INFO(NCCL_TUNING, "Opened tuner: '%s'", tunerSymbol->name);
-        tunerPluginRefCount = 0;
-      }
-    }
+  // Keep one dlopen reference per communicator. The loader keeps the code
+  // resident until the last destroy, including when v4 contexts overlap.
+  void* lib = dlopen(name, RTLD_NOW | RTLD_LOCAL);
+  if (!lib) {
+    INFO(NCCL_TUNING, "Tuner: cannot load %s (%s), using internal tuner", name, dlerror());
+    return;
   }
 
-  if (tunerPluginRefCount >= 0) {
-    *tuner = tunerSymbol;
-    INFO(NCCL_INIT, "Using tuner plugin: '%s'", tunerSymbol->name);
-    tunerPluginRefCount++;
+  auto* v4 = static_cast<ncclTuner_t*>(dlsym(lib, NCCL_TUNER_PLUGIN_SYMBOL));
+  auto* v1 = v4 ? nullptr : static_cast<ncclTuner_v1_t*>(dlsym(lib, NCCL_TUNER_PLUGIN_SYMBOL_V1));
+  void* context = nullptr;
+  ncclResult_t result;
+  if (v4 && v4->init && v4->getCollInfo && v4->destroy) {
+    result = v4->init(comm->nRanks, comm->nNodes, ncclDebugLogForPlugin, &context);
+  } else if (v1 && v1->init && v1->getCollInfo && v1->destroy) {
+    result = v1->init(comm->ppuType, comm->nRanks, comm->nNodes, ncclDebugLogForPlugin);
+    if (result != ncclSuccess) v1->destroy(); // Legacy initialization contract.
+  } else {
+    WARN("Tuner: no usable v4 or v1 interface in %s, using internal tuner", name);
+    dlclose(lib);
+    return;
   }
-  pthread_mutex_unlock(&tunerPluginLock);
-  return ncclSuccess;
+  if (result != ncclSuccess) {
+    WARN("Tuner v%d init failed for %s (%d), using internal tuner", v4 ? 4 : 1, name, result);
+    dlclose(lib);
+    return;
+  }
+
+  comm->tunerPluginLib = lib;
+  comm->tuner = v4;
+  comm->tunerV1 = v1;
+  comm->tunerContext = context;
+  INFO(NCCL_TUNING, "Using tuner plugin v%d from %s", v4 ? 4 : 1, name);
 }
 
-ncclResult_t ncclCloseTunerPlugin(ncclTuner_t** tuner) {
-  if (*tuner == nullptr) return ncclSuccess;
-  pthread_mutex_lock(&tunerPluginLock);
-  if (--tunerPluginRefCount == 0) {
-    if (tunerPluginLib == nullptr) {
-      WARN("Tuner plugin refcount is 0, yet tunerPluginLib ptr is NULL\n");
-    } else {
-      INFO(NCCL_TUNING, "Closing tuner: '%s'", tunerSymbol->name);
-      dlclose(tunerPluginLib);
-    }
-    tunerPluginLib = nullptr;
-    tunerSymbol = nullptr;
-    *tuner = nullptr;
-    tunerPluginRefCount = -1;
-  }
-  pthread_mutex_unlock(&tunerPluginLock);
-  return ncclSuccess;
+void ncclTunerPluginUnload(ncclComm_t comm) {
+  if (!comm->tunerPluginLib) return;
+  ncclResult_t result = comm->tuner ? comm->tuner->destroy(comm->tunerContext) : comm->tunerV1->destroy();
+  if (result != ncclSuccess) WARN("Tuner plugin destroy failed (%d)", result);
+  dlclose(comm->tunerPluginLib);
+  comm->tunerPluginLib = nullptr;
+  comm->tuner = nullptr;
+  comm->tunerV1 = nullptr;
+  comm->tunerContext = nullptr;
 }
