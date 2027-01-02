@@ -2,18 +2,30 @@
 
 ## Review scope
 
-- On the first review, examine the full pull request diff. On re-review, use
-  the net changes between the last revision you finished reviewing and the
-  current PR head, including all intervening commits.
-- Report only issues that those changes introduce, newly expose, or materially
-  worsen. If the previous revision is unavailable, comment only when you can
-  verify that the latest update caused or worsened the issue.
-- Read unchanged code as needed to trace the impact. If a problem occurs there,
-  comment on the change that caused it and explain how it affects that path.
-- Check whether attempted fixes resolve the original issue and whether they
-  introduce regressions. Do not repeat a finding unless the issue recurs or
-  the current changes materially worsen it.
-- If there are no new actionable findings, leave no new inline comments.
+Review the full PR on the first pass. For follow-up reviews, check the net
+change from Copilot's last completed review to the current PR head.
+
+- Use the commit of the latest submitted Copilot review on this PR,
+  including a review with no inline comments. Compare it directly with
+  the current head across all intervening commits, even after a force-push.
+- The PR description can link that review and include a short
+  `git diff -U0 <reviewed-sha> <head-sha>` excerpt. Check both revisions
+  and the actual edits before using it. Ignore stale context. If the
+  reviewed snapshot is unavailable, require independent evidence that
+  the update caused the problem. The full PR diff alone is insufficient.
+- Start with the edits in this update. Treat all other lines as context,
+  even if GitHub marks them as additions. Only comment inline on causal
+  edits also present in the current PR diff. If the snapshots are identical
+  or no edits overlap, leave no new inline comments. Check removals for
+  regressions without reopening unrelated edits in the remaining files.
+- Check the same input in both versions. Skip problems with unchanged
+  impact, even if you missed them earlier or the line was rewritten.
+  Match existing threads by cause and impact, including outdated and
+  resolved threads. Check whether each problem still exists at the
+  current head. Report a regression when a fix is undone.
+- For each new finding, explain how the edit introduced, exposed or
+  materially worsened the problem, including effects in unchanged files.
+  Apply these checks to tests and documentation too.
 
 ## Review criteria
 
